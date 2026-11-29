@@ -13,8 +13,8 @@
 //
 // A compiled-in manifest (GameManifests()) passed to the installer's functions
 // stands for all of them: they take the region the files themselves say
-// (default.xex's hash or size, the install marker). A test's own manifest is
-// taken as it is.
+// (default.xex's hash, size and the install marker: install/locate.h). A
+// test's own manifest is taken as it is.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -50,15 +50,14 @@ namespace install
     // files; they all take a Manifest so tests can pass a small one instead.
     const Manifest& GameManifest();
 
-    // Every compiled-in manifest, USA first. Their default.xex hashes, sizes
-    // and versions all differ (static_asserts in manifest.cpp).
+    // Every compiled-in manifest, USA first. Their default.xex hashes and
+    // versions all differ (static_asserts in manifest.cpp); sizes may not.
     std::span<const Manifest* const> GameManifests();
     bool IsGameManifest(const Manifest& manifest);  // one of GameManifests()
 
-    // The compiled-in manifest with that default.xex SHA-256 (lower-case hex),
-    // default.xex size, or version; nullptr if none.
+    // The compiled-in manifest with that default.xex SHA-256 (lower-case hex)
+    // or version; nullptr if none. A file's region: install/locate.h.
     const Manifest* ManifestForXexHash(std::string_view sha256);
-    const Manifest* ManifestForXexSize(uint64_t size);
     const Manifest* ManifestForVersion(std::string_view version);
 
     // A release SpeedBreaker supports whose code this build doesn't link

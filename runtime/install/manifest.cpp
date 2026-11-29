@@ -86,18 +86,16 @@ namespace install
         static_assert(std::size(pal_es::s_files) == pal_es::s_count, "manifest_pal_es.inc: file count does not match MANIFEST_INFO");
         static_assert(SumSizes(pal_es::s_files) == pal_es::s_bytes, "manifest_pal_es.inc: sizes do not add up to MANIFEST_INFO's total");
         static_assert(XexOf(pal_es::s_files), "manifest_pal_es.inc: no default.xex entry");
-        // The regions are told apart by default.xex (hash, or size where no
-        // hashing is done) and by the version an install's marker records.
+        // The regions are told apart by default.xex's hash and by the version
+        // an install's marker records. Sizes may be shared: install/locate.cpp
+        // settles those.
         static_assert(XexOf(usa::s_files)->sha256 != XexOf(pal_es::s_files)->sha256, "two regions with one default.xex");
-        static_assert(XexOf(usa::s_files)->size != XexOf(pal_es::s_files)->size, "two regions' default.xex of one size");
         static_assert(usa::s_version != pal_es::s_version, "two regions with one manifest version");
         static_assert(std::size(pal_de::s_files) == pal_de::s_count, "manifest_pal_de.inc: file count does not match MANIFEST_INFO");
         static_assert(SumSizes(pal_de::s_files) == pal_de::s_bytes, "manifest_pal_de.inc: sizes do not add up to MANIFEST_INFO's total");
         static_assert(XexOf(pal_de::s_files), "manifest_pal_de.inc: no default.xex entry");
         static_assert(XexOf(pal_de::s_files)->sha256 != XexOf(usa::s_files)->sha256
             && XexOf(pal_de::s_files)->sha256 != XexOf(pal_es::s_files)->sha256, "two regions with one default.xex");
-        static_assert(XexOf(pal_de::s_files)->size != XexOf(usa::s_files)->size
-            && XexOf(pal_de::s_files)->size != XexOf(pal_es::s_files)->size, "two regions' default.xex of one size");
         static_assert(pal_de::s_version != usa::s_version && pal_de::s_version != pal_es::s_version,
             "two regions with one manifest version");
 
@@ -178,14 +176,6 @@ namespace install
     {
         for (const Manifest* m : s_manifests)
             if (m->Xex().sha256 == sha256)
-                return m;
-        return nullptr;
-    }
-
-    const Manifest* ManifestForXexSize(uint64_t size)
-    {
-        for (const Manifest* m : s_manifests)
-            if (m->Xex().size == size)
                 return m;
         return nullptr;
     }

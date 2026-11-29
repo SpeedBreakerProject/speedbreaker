@@ -58,8 +58,7 @@ static void Manifests()
     CHECK(pal->Xex().sha256 == "aad15fc218d034de3131f746e0b763dd8049a40dd676efc87667fcaf4fc72694", "PAL default.xex");
     CHECK(ManifestForXexHash(usa.Xex().sha256) == &usa && ManifestForXexHash(pal->Xex().sha256) == pal, "by hash");
     CHECK(ManifestForXexHash("00") == nullptr, "an unknown hash: none");
-    CHECK(ManifestForXexSize(3936256) == &usa && ManifestForXexSize(3940352) == pal, "by size");
-    CHECK(ManifestForXexSize(16) == nullptr, "an unknown size: none");
+    CHECK(usa.Xex().size == 3936256 && pal->Xex().size == 3940352, "default.xex sizes");
     CHECK(usa.files.size() == 49 && pal->files.size() == 49, "49 files each");
     CHECK(pal->totalBytes == 7006136115ull && usa.totalBytes == 7123373273ull, "sizes");
     // The PAL disc's movies are Spanish, PAL; none of the USA's names.
@@ -92,14 +91,14 @@ static void Manifests()
     if (de)
     {
         CHECK(de->titleId == usa.titleId && de->files.size() == 49, "its title and 49 files");
-        CHECK(ManifestForXexSize(3944448) == de && ManifestForVersion(de->version) == de, "by size and version");
+        CHECK(de->Xex().size == 3944448 && ManifestForVersion(de->version) == de, "its size, by version");
         size_t german = 0;
         for (const ManifestFile& f : de->files)
             german += f.path.ends_with("_german_pal.wmv");
         CHECK(german == 33, "German movies: %zu", german);
     }
 #else
-    CHECK(!de && !ManifestForXexSize(3944448), "without its code: no German manifest");
+    CHECK(!de, "without its code: no German manifest");
     CHECK(without.regionName == "Europe (PAL, German)" && without.discName == "German (PAL)" && without.codeFolder == "ppc-pal-de",
         "refused, naming the disc and its code");
 #endif
@@ -205,6 +204,24 @@ static void GermanInstalls(const fs::path& root)
 #else
     (void)root;
 #endif
+}
+
+// A default.xex by itself (main.cpp's argument): its region by size.
+static void XexBySize(const fs::path& root)
+{
+    const Manifest& usa = GameManifest();
+    const Manifest* pal = ManifestForVersion("2e42eb3950fcc436");
+    fs::path xex = root / "by-size" / "default.xex";
+    StandIn(xex.parent_path(), usa.Xex().size, nullptr);
+    CHECK(ManifestForXex(xex, std::nullopt) == &usa, "the USA size: USA");
+    fs::resize_file(xex, 1234);
+    CHECK(!ManifestForXex(xex, std::nullopt), "no region's size: none");
+    CHECK(!ManifestForXex(root / "missing.xex", std::nullopt), "no file: none");
+    if (pal)
+    {
+        fs::resize_file(xex, pal->Xex().size);
+        CHECK(ManifestForXex(xex, std::nullopt) == pal, "the Spanish size: Spanish");
+    }
 }
 
 // The PAL-safety rule (install/placement.h's KeepOtherRegion): a disc of one
@@ -410,6 +427,7 @@ int main(int argc, char** argv)
         return 1;
     }
     fs::path root = fs::absolute(tmpl);
+    XexBySize(root);
     Installs(root, argv[0]);
     KeepRegions(root);
     GermanInstalls(root);

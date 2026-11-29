@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <iterator>
 #include <set>
 
@@ -26,6 +27,8 @@
 #endif
 
 #include <platform/file_io.h>
+
+#include "sha256.h"
 
 namespace install
 {
@@ -79,10 +82,12 @@ namespace install
             uint64_t size = fs::file_size(xex, ec);
             if (ec)
                 return std::nullopt;
-            const Manifest& manifest = Pick(requested, ManifestForXexSize(size));
+            std::optional<std::string> marker = ReadInstallMarker(dir);
+            const Manifest* region = IsGameManifest(requested) ? ManifestForXex(xex, marker) : nullptr;
+            const Manifest& manifest = Pick(requested, region);
             if (size != manifest.Xex().size)
                 return std::nullopt;
-            if (requireMarker && ReadInstallMarker(dir) != std::optional<std::string>(manifest.version))
+            if (requireMarker && marker != std::optional<std::string>(manifest.version))
                 return std::nullopt;
             if (used)
                 *used = &manifest;
@@ -150,6 +155,29 @@ namespace install
         }
     }
 
+    const Manifest* ManifestForXex(const std::filesystem::path& xex, const std::optional<std::string>& marker)
+    {
+        std::error_code ec;
+        uint64_t size = fs::file_size(xex, ec);
+        if (ec)
+            return nullptr;
+        std::vector<const Manifest*> sized;
+        for (const Manifest* m : GameManifests())
+            if (m->Xex().size == size)
+                sized.push_back(m);
+        if (sized.size() < 2)
+            return sized.empty() ? nullptr : sized.front();
+        for (const Manifest* m : sized)
+            if (marker == std::optional<std::string>(m->version))
+                return m;
+        std::ifstream f(xex, std::ios::binary);
+        char buffer[1 << 16];
+        Sha256 sha;
+        while (f.read(buffer, sizeof buffer), f.gcount() > 0)
+            sha.Update(buffer, size_t(f.gcount()));
+        return f.eof() ? ManifestForXexHash(ToHex(sha.Finish())) : nullptr;
+    }
+
     const Manifest* InstalledRegion(const std::filesystem::path& dir)
     {
         if (!ReadInstallMarker(dir))
@@ -174,7 +202,8 @@ namespace install
                 return Found(env, *xex, InstallOrigin::Environment, *manifest);
             std::string sizes;
             for (const Manifest* m : IsGameManifest(requested) ? GameManifests() : std::span<const Manifest* const>(&manifest, 1))
-                sizes += std::format("{}{}", sizes.empty() ? "" : " or ", m->Xex().size);
+                if (const std::string s = std::to_string(m->Xex().size); sizes.find(s) == std::string::npos)
+                    sizes += (sizes.empty() ? "" : " or ") + s;  // a shared size once
             fprintf(stderr, "[install] NFSMW_GAME_DIR=%s has no default.xex of %s bytes; ignoring it\n", env, sizes.c_str());
         }
         if (std::optional<fs::path> xex = UsableXex("game/files", false, requested, &manifest))

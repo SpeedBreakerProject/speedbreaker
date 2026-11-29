@@ -33,7 +33,7 @@ namespace install
         std::filesystem::path xex;
         InstallOrigin origin = InstallOrigin::User;
         bool marker = false;            // holds Install's marker for the current manifest
-        const Manifest* manifest = nullptr;  // the region it is (for a compiled-in manifest, the one whose default.xex size it has)
+        const Manifest* manifest = nullptr;  // the region it is (for a compiled-in manifest, ManifestForXex's)
     };
 
     // The first usable game directory of:
@@ -49,8 +49,15 @@ namespace install
     // (RecoverInterruptedInstall).
     // A compiled-in manifest (the default) finds any region's install: the
     // first location with one is used, and `manifest` says which it is.
-    // Cheap: a few stat calls and one small read; no hashing.
+    // Cheap: a few stat calls and small reads; a hash only as ManifestForXex
+    // says.
     std::optional<GameInstall> FindGameInstall(const Manifest& manifest = GameManifest());
+
+    // The compiled-in manifest of the default.xex at `xex`, by its size:
+    // one region each, unless two releases share a size. For those,
+    // the version `marker` records (the installer hashed what it installed),
+    // else the file's SHA-256 (about 4 MB read). nullptr: none.
+    const Manifest* ManifestForXex(const std::filesystem::path& xex, const std::optional<std::string>& marker);
 
     // The region of the installer's own install in `dir`: its marker (any
     // manifest version, current or not) beside a default.xex of a
