@@ -446,6 +446,38 @@ namespace
             for (const Language& l : kLanguages)
                 CHECK(BootLanguageFor(lr, kGerman, l.id, true) == (lr == kBootCall ? l.id : kGerman), "German boot %s lr %08X", l.token, lr);
     }
+
+    // The European (PAL, English) disc: every language's text, English speech
+    // only (COPSPEECH_EN), its movies as <name>_english_pal.wmv (and three
+    // the USA disc lacks). English is its own language; every other one falls
+    // back to English as the game does on the USA disc, with no redirect.
+    void TestEnglishDisc()
+    {
+        CHECK(DiscLanguage("pal-uk") == kEnglish, "DiscLanguage");
+        std::vector<uint8_t> index;
+        PutHash(index, ArchiveHash("SOUND\\SPEECH\\COPSPEECH_EN.BIG"));
+        for (const Language& l : kLanguages)
+            PutHash(index, ArchiveHash(std::string("LANGUAGES\\") + l.disc + ".BIN"));
+        std::vector<std::string> movies = { "intro_movie_english_pal.wmv" };
+        for (const std::string& m : UsaMovies())
+            movies.push_back(m.substr(0, m.size() - std::string("_english_ntsc.wmv").size()) + "_english_pal.wmv");
+
+        Files en = Scan(L(kEnglish), movies, index, true);
+        CHECK(en.text && en.pal && en.ownMovies && en.speech && !en.movieRedirect && !en.speechRedirect, "English on the English disc");
+        CHECK(Note(L(kEnglish), en) == "Menus, race text, movies and speech in English.", "%s", Note(L(kEnglish), en).c_str());
+        for (const Language& l : kLanguages)
+        {
+            if (l.id == kEnglish)
+                continue;
+            Files f = Scan(l, movies, index, true);
+            CHECK(f.text && f.pal && !f.ownMovies && f.englishMovies && !f.movieRedirect, "%s: English movies", l.token);
+            CHECK(!f.speechRedirect && (f.speech || f.speechToEnglish) && SpeechIn(l, f) == "English", "%s: English speech", l.token);
+        }
+        // Its boot passes 0 (English): the chosen language applies.
+        for (uint32_t lr : kCallers)
+            for (const Language& l : kLanguages)
+                CHECK(BootLanguageFor(lr, kEnglish, l.id, true) == (lr == kBootCall ? l.id : kEnglish), "English boot %s lr %08X", l.token, lr);
+    }
 }
 
 int main()
@@ -458,6 +490,7 @@ int main()
     TestFiles();
     TestPalDisc();
     TestGermanDisc();
+    TestEnglishDisc();
 
 #ifdef _WIN32
     // Windows has no mkdtemp (settings_keys_test's way): a folder named

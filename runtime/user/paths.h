@@ -162,8 +162,13 @@ std::string MigrateUserFolders();
 // The saves: the USA release's in save/, the European (PAL, Spanish) one's
 // in save-pal-es/ (region/region.h): its saves carry another game ID, and
 // the releases are kept apart rather than one reading another's. The
-// European (PAL, German) one's go to save-pal-de/ the same way.
+// European (PAL, German) and (PAL, English) ones go to save-pal-de/
+// and save-pal-uk/ the same way.
 inline std::filesystem::path GetSavePath(bool)
 {
-    return GetUserPath() / (region::IsPalDe() ? "save-pal-de" : region::IsPalEs() ? "save-pal-es" : "save");
+    return GetUserPath() / (
+        region::IsPalUk() ? "save-pal-uk"
+        : region::IsPalDe() ? "save-pal-de"
+        : region::IsPalEs() ? "save-pal-es"
+        : "save");
 }

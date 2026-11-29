@@ -4,12 +4,15 @@
 #include <cassert>
 #include <iterator>
 
-// The German disc's list is always checked (static_asserts below), but it is a
-// game manifest only in a build that links the German code (SB_PAL_DE,
-// runtime/CMakeLists.txt): without it, that disc is refused up front
+// The German and English discs' lists are always checked (static_asserts below),
+// but each is a game manifest only in a build that links its code (SB_PAL_DE,
+// SB_PAL_UK, runtime/CMakeLists.txt): without it, that disc is refused up front
 // (ReleaseWithoutCode) rather than installed and then not run.
 #ifndef SB_PAL_DE
 #define SB_PAL_DE 0
+#endif
+#ifndef SB_PAL_UK
+#define SB_PAL_UK 0
 #endif
 
 namespace install
@@ -37,6 +40,12 @@ namespace install
 #include "manifest_pal_de.inc"
             };
         }
+        namespace pal_uk
+        {
+            constexpr ManifestFile s_files[] = {
+#include "manifest_pal_uk.inc"
+            };
+        }
 #undef MANIFEST_INFO
 #undef MANIFEST_FILE
 
@@ -57,6 +66,10 @@ namespace install
         namespace pal_de
         {
 #include "manifest_pal_de.inc"
+        }
+        namespace pal_uk
+        {
+#include "manifest_pal_uk.inc"
         }
 #undef MANIFEST_INFO
 #undef MANIFEST_FILE
@@ -87,8 +100,8 @@ namespace install
         static_assert(SumSizes(pal_es::s_files) == pal_es::s_bytes, "manifest_pal_es.inc: sizes do not add up to MANIFEST_INFO's total");
         static_assert(XexOf(pal_es::s_files), "manifest_pal_es.inc: no default.xex entry");
         // The regions are told apart by default.xex's hash and by the version
-        // an install's marker records. Sizes may be shared: install/locate.cpp
-        // settles those.
+        // an install's marker records. Sizes may be shared (the Spanish and
+        // English default.xex have one): install/locate.cpp settles those.
         static_assert(XexOf(usa::s_files)->sha256 != XexOf(pal_es::s_files)->sha256, "two regions with one default.xex");
         static_assert(usa::s_version != pal_es::s_version, "two regions with one manifest version");
         static_assert(std::size(pal_de::s_files) == pal_de::s_count, "manifest_pal_de.inc: file count does not match MANIFEST_INFO");
@@ -98,6 +111,14 @@ namespace install
             && XexOf(pal_de::s_files)->sha256 != XexOf(pal_es::s_files)->sha256, "two regions with one default.xex");
         static_assert(pal_de::s_version != usa::s_version && pal_de::s_version != pal_es::s_version,
             "two regions with one manifest version");
+        static_assert(std::size(pal_uk::s_files) == pal_uk::s_count, "manifest_pal_uk.inc: file count does not match MANIFEST_INFO");
+        static_assert(SumSizes(pal_uk::s_files) == pal_uk::s_bytes, "manifest_pal_uk.inc: sizes do not add up to MANIFEST_INFO's total");
+        static_assert(XexOf(pal_uk::s_files), "manifest_pal_uk.inc: no default.xex entry");
+        static_assert(XexOf(pal_uk::s_files)->sha256 != XexOf(usa::s_files)->sha256
+            && XexOf(pal_uk::s_files)->sha256 != XexOf(pal_es::s_files)->sha256
+            && XexOf(pal_uk::s_files)->sha256 != XexOf(pal_de::s_files)->sha256, "two regions with one default.xex");
+        static_assert(pal_uk::s_version != usa::s_version && pal_uk::s_version != pal_es::s_version
+            && pal_uk::s_version != pal_de::s_version, "two regions with one manifest version");
 
         constexpr Manifest s_usa{ usa::s_version, usa::s_titleId, usa::s_files, usa::s_bytes, "usa", "USA" };
         constexpr Manifest s_palEs{ pal_es::s_version, pal_es::s_titleId, pal_es::s_files, pal_es::s_bytes, "pal-es",
@@ -105,10 +126,21 @@ namespace install
 #if SB_PAL_DE
         constexpr Manifest s_palDe{ pal_de::s_version, pal_de::s_titleId, pal_de::s_files, pal_de::s_bytes, "pal-de",
             "Europe (PAL, German)" };
-        constexpr const Manifest* s_manifests[] = { &s_usa, &s_palEs, &s_palDe };
-#else
-        constexpr const Manifest* s_manifests[] = { &s_usa, &s_palEs };
 #endif
+#if SB_PAL_UK
+        constexpr Manifest s_palUk{ pal_uk::s_version, pal_uk::s_titleId, pal_uk::s_files, pal_uk::s_bytes, "pal-uk",
+            "Europe (PAL, English)" };
+#endif
+        constexpr const Manifest* s_manifests[] = {
+            &s_usa,
+            &s_palEs,
+#if SB_PAL_DE
+            &s_palDe,
+#endif
+#if SB_PAL_UK
+            &s_palUk,
+#endif
+        };
 
         char Lower(char c)
         {
@@ -193,6 +225,10 @@ namespace install
 #if !SB_PAL_DE
         if (sha256 == XexOf(pal_de::s_files)->sha256)
             return { "Europe (PAL, German)", "German (PAL)", "ppc-pal-de" };
+#endif
+#if !SB_PAL_UK
+        if (sha256 == XexOf(pal_uk::s_files)->sha256)
+            return { "Europe (PAL, English)", "English (PAL)", "ppc-pal-uk" };
 #endif
         (void)sha256;
         return {};

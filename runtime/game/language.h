@@ -30,7 +30,10 @@
 // (Files::movieRedirect, speechRedirect). The European (PAL, German) disc's
 // executable is taken the same way, with German (2) as the disc's own
 // language (DiscLanguage): its boot passes 2, and its disc holds German
-// movies and speech (copspeech_ge). None of this applies to the USA disc, which always has English's.
+// movies and speech (copspeech_ge). The European (PAL, English) disc's
+// executable boots in English (0) and its disc holds English movies and
+// speech, so there only the "_pal" names differ from the USA disc. None of
+// this applies to the USA disc, which always has English's.
 // Files says what the installed files have for a language (the text pack
 // and the speech bank in NFS/ZDIR.BIN, its movies in Movies/), and Note /
 // LogLine say it in words. Measured with the USA disc's files in Spanish and
@@ -78,7 +81,7 @@ namespace game::language
         { 12, "polish", "Polish", "POLISH", "en" },
         { 13, "finnish", "Finnish", "FINNISH", "en" },
     };
-    constexpr int32_t kEnglish = 0;
+    constexpr int32_t kEnglish = 0;  // the European (PAL, English) disc's own too
     constexpr int32_t kGerman = 2;   // the European (PAL, German) disc's own
     constexpr int32_t kSpanish = 4;  // the European (PAL, Spanish) disc's own: its boot passes 4
 
@@ -87,7 +90,11 @@ namespace game::language
     // (main.cpp). -1 for the USA disc, whose default stays English.
     constexpr int32_t DiscLanguage(std::string_view region)
     {
-        return region == "pal-es" ? kSpanish : region == "pal-de" ? kGerman : -1;
+        return (
+            region == "pal-es" ? kSpanish
+            : region == "pal-de" ? kGerman
+            : region == "pal-uk" ? kEnglish
+            : -1);
     }
 
     constexpr const Language* Find(int32_t id)
@@ -279,8 +286,8 @@ namespace game::language
         const Language* speechRedirect = nullptr;
     };
 
-    // `palBuild`: a PAL executable runs (Spanish or German), which asks for
-    // "_pal" movies itself.
+    // `palBuild`: a PAL executable runs (Spanish, German or English),
+    // which asks for "_pal" movies itself.
     inline Files Scan(const Language& l, const std::vector<std::string>& movies, const std::vector<uint8_t>& zdir,
         bool palBuild = false)
     {

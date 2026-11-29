@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """USA -> another region's guest addresses, for Most Wanted's PAL discs: the
-Spanish one (pal-es, the default) and the German one (pal-de).
+Spanish one (pal-es, the default), the German one (pal-de) and the English
+one (pal-uk).
 
 The PAL (Spanish) default.xex is the USA build's source tree built for Europe:
 22,679 functions, aligned 1:1 with the USA's (all but 19 the same code modulo
@@ -8,13 +9,13 @@ the addresses in it), laid out in 17 pieces shifted by 0..+0x200; .data and
 .bss keep their addresses, .rdata items shift by 0..+0xD0. This maps any USA
 address the recompiler config or the runtime names to the PAL one, and checks
 the PAL bytes there are the USA's (instructions compared with branch
-displacements and address halves masked). The German default.xex is mapped
-the same way; how close it is to the USA's is only known once this has run on
-it (an address it can't map is an error naming it).
+displacements and address halves masked). The German and English default.xex
+are mapped the same way; how close each is to the USA's is only known once this
+has run on it (an address it can't map is an error naming it).
 
     python3 survey/region_map.py toml   <usa dir> <pal dir> <funcmap.tsv> [--region pal-de]
         writes config/pal-es/{nfsmw.toml,switch_tables.toml} from config/
-        (config/pal-de/ with --region pal-de)
+        (config/pal-de/ with --region pal-de, config/pal-uk/ with pal-uk)
     python3 survey/region_map.py table  <usa dir> <pal dir> <funcmap.tsv> [--region pal-de]
         writes runtime/region/pal_es_addresses.inc (pal_de_addresses.inc):
         every guest address the runtime's sources name
@@ -323,6 +324,13 @@ PAL_DE_EXTRA_FUNCTIONS = [
     (0x823AF0F8, 0xE0, 0x823AF108, 11, 0x823AF1D0),
 ]
 
+# The English build has the same two, 0x28 bytes after the Spanish ones (found
+# by find_extra_functions on its image, and checked against it).
+PAL_UK_EXTRA_FUNCTIONS = [
+    (0x823AF040, 0xE0, 0x823AF050, 11, 0x823AF118),
+    (0x823AF120, 0xE0, 0x823AF130, 11, 0x823AF1F8),
+]
+
 
 class Region:
     """What differs between the PAL releases this maps to."""
@@ -343,6 +351,8 @@ REGIONS = {
                      'PAL_ES_EXTRA_FUNCTIONS', PAL_ES_EXTRA_FUNCTIONS),
     'pal-de': Region('pal-de', 'PAL (German)', 'Europe/PAL, German', hook_addresses.PAL_DE_XEX_SHA256,
                      'PAL_DE_EXTRA_FUNCTIONS', PAL_DE_EXTRA_FUNCTIONS),
+    'pal-uk': Region('pal-uk', 'PAL (English)', 'Europe/PAL, English', hook_addresses.PAL_UK_XEX_SHA256,
+                     'PAL_UK_EXTRA_FUNCTIONS', PAL_UK_EXTRA_FUNCTIONS),
 }
 
 

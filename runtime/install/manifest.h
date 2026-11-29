@@ -3,10 +3,11 @@
 // The known-good discs: every file's disc-relative path, size and SHA-256,
 // generated from a verified dump by scripts/gen_install_manifest.py, one per
 // supported release (region): manifest.inc (USA), manifest_pal_es.inc
-// (Europe, the PAL disc with Spanish speech and movies) and manifest_pal_de.inc
-// (Europe, the German PAL disc; compiled in only by a build that links its
-// code, SB_PAL_DE: a build without it refuses that disc up front,
-// ReleaseWithoutCode). Each region's code is
+// (Europe, the PAL disc with Spanish speech and movies), manifest_pal_de.inc
+// (Europe, the German PAL disc) and manifest_pal_uk.inc (Europe, the English
+// PAL disc). Those two are compiled in only by a build that links their code
+// (SB_PAL_DE, SB_PAL_UK): a build without it refuses that disc up front,
+// ReleaseWithoutCode. Each region's code is
 // recompiled from that one default.xex, so its hash doubles as the
 // supported-version check and says which region a disc or install is (the
 // title ID is the same in all).
@@ -37,8 +38,8 @@ namespace install
         uint32_t titleId;           // from default.xex's execution info (0x454107D9)
         std::span<const ManifestFile> files;
         uint64_t totalBytes;
-        std::string_view region = {};      // "usa", "pal-es", "pal-de": recorded in the install marker
-        std::string_view regionName = {};  // for the player: "USA", "Europe (PAL, Spanish)", "Europe (PAL, German)"
+        std::string_view region = {};      // "usa", "pal-es", "pal-de", "pal-uk": recorded in the install marker
+        std::string_view regionName = {};  // for the player: "USA", "Europe (PAL, Spanish)", "Europe (PAL, English)"
 
         // The default.xex entry (the one file every manifest must have).
         const ManifestFile& Xex() const;
@@ -51,7 +52,8 @@ namespace install
     const Manifest& GameManifest();
 
     // Every compiled-in manifest, USA first. Their default.xex hashes and
-    // versions all differ (static_asserts in manifest.cpp); sizes may not.
+    // versions all differ (static_asserts in manifest.cpp); two sizes don't
+    // (the Spanish and English default.xex).
     std::span<const Manifest* const> GameManifests();
     bool IsGameManifest(const Manifest& manifest);  // one of GameManifests()
 
@@ -61,7 +63,8 @@ namespace install
     const Manifest* ManifestForVersion(std::string_view version);
 
     // A release SpeedBreaker supports whose code this build doesn't link
-    // (the German disc without SB_PAL_DE), by its default.xex SHA-256: its
+    // (the German disc without SB_PAL_DE, the English one without SB_PAL_UK),
+    // by its default.xex SHA-256: its
     // region name ("Europe (PAL, German)"), the disc's name in the installer's
     // refusal ("German (PAL)": "the German (PAL) disc") and the folder its
     // code is generated into ("ppc-pal-de"). Empty when the hash is none of

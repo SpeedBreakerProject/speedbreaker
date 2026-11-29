@@ -294,8 +294,8 @@ namespace
 }
 
 // The installed disc's release, before settings load: a PAL disc's own
-// language (Spanish, German) is the Language row's default there (a
-// settings.toml a save wrote keeps the language it holds). Cheap: the
+// language (Spanish, German, English) is the Language row's default there
+// (settings.toml a save wrote keeps the language it holds). Cheap: the
 // installs' default.xex sizes, a hash only where two regions share one
 // (install/locate.h).
 static void SetReleaseDefaults(int argc, char** argv)
@@ -643,8 +643,8 @@ int main(int argc, char** argv)
             report::RefreshGuestSymbols();
             // A first run that installed a PAL disc just now loaded the
             // settings before the disc was known: its language (Spanish,
-            // German) becomes the default and this run's (SetReleaseDefaults
-            // does it before loading on later runs).
+            // German, English) becomes the default and this run's
+            // (SetReleaseDefaults does it before loading on later runs).
             const int32_t language = game::language::DiscLanguage(known->region);
             if (language >= 0 && settings::IsDefault(settings::Id::GameLanguage)
                 && !settings::EnvOverride(settings::Id::GameLanguage) && settings::GetInt(settings::Id::GameLanguage) != language)

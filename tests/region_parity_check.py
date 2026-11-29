@@ -73,6 +73,12 @@ ALLOWED = {
     ('pal-de', 'function', (0x823AF0F8, 0xE0)): 'PAL-only leaf: the number format strings by language',
     ('pal-de', 'switch', 0x823AF028): 'the jump table of the PAL-only leaf at 0x823AF018',
     ('pal-de', 'switch', 0x823AF108): 'the jump table of the PAL-only leaf at 0x823AF0F8',
+    # The English disc: the two PAL-only leaves, 0x28 bytes after the Spanish ones
+    # (survey/region_map.py PAL_UK_EXTRA_FUNCTIONS).
+    ('pal-uk', 'function', (0x823AF040, 0xE0)): 'PAL-only leaf: the date format strings by language',
+    ('pal-uk', 'function', (0x823AF120, 0xE0)): 'PAL-only leaf: the number format strings by language',
+    ('pal-uk', 'switch', 0x823AF050): 'the jump table of the PAL-only leaf at 0x823AF040',
+    ('pal-uk', 'switch', 0x823AF130): 'the jump table of the PAL-only leaf at 0x823AF120',
     # tests/region_addresses_check.py checks pal-es with no --region (its
     # default), so its ctest line names no region.
     ('pal-es', 'wiring', 'tests/CMakeLists.txt'): 'region_addresses_check\'s default region',

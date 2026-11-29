@@ -40,8 +40,8 @@ namespace install
         constexpr const char* kGameName = "Need for Speed: Most Wanted";
 
         // The releases the compiled-in manifests were generated from
-        // (config/nfsmw.toml, config/pal-es/, config/pal-de/): "the USA and
-        // the European (PAL, Spanish) Xbox 360 releases".
+        // (config/nfsmw.toml, config/pal-es/, pal-de/, pal-uk/):
+        // "the USA and the European (PAL, Spanish) Xbox 360 releases".
         std::string Releases()
         {
             std::vector<std::string> names;

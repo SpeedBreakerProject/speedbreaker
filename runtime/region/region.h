@@ -1,27 +1,28 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
 // Which release of the game runs: the USA disc's default.xex, the European
-// (PAL, Spanish) one or the European (PAL, German) one, chosen at startup by
-// the installed default.xex's SHA-256 (install/manifest.h) before any guest
-// code runs.
+// (PAL, Spanish) one, the European (PAL, German) one or the European (PAL,
+// English) one, chosen at startup by the installed default.xex's SHA-256
+// (install/manifest.h) before any guest code runs.
 //
 // The PAL default.xex is the USA build's source built for Europe: the same
 // functions but 19, laid out in 17 pieces shifted by up to 0x200 bytes, .data
-// and .bss where they were (the Spanish one; the German one is mapped the
-// same way, by its own tables). Each PAL release's own recompiled code
-// (ppc-pal-es/ or ppc-pal-de/, generated from the player's PAL disc with
-// config/pal-es/ or config/pal-de/, put in namespace pal_es or pal_de by
-// scripts/region_ppc.py) links beside the USA's (ppc/) when the build has it
-// (SB_PAL_ES=1, SB_PAL_DE=1). The runtime is written against the USA
-// addresses:
+// and .bss where they were (the Spanish one; the German and English ones are
+// mapped the same way, by their own tables). Each PAL release's own recompiled
+// code (ppc-pal-es/, ppc-pal-de/ or ppc-pal-uk/, generated from the player's
+// PAL disc with config/pal-es/, config/pal-de/ or config/pal-uk/, put in
+// namespace pal_es, pal_de or pal_uk by scripts/region_ppc.py) links beside
+// the USA's (ppc/) when the build has it (SB_PAL_ES=1, SB_PAL_DE=1,
+// SB_PAL_UK=1). The runtime is written against the USA addresses:
 //   - a hook is SB_HOOK(sub_X) { ... SB_ORIGINAL(sub_X)(ctx, base); ... }:
 //     each PAL code's calls to its own copy of the function reach the same
 //     hook (a forwarder overrides the PAL copy), and SB_ORIGINAL calls the
 //     running region's recompiled body;
 //   - a guest address the runtime names (a global, a return address, a
 //     constant) goes through region::Addr(usa), the running region's
-//     (pal_es_addresses.inc, pal_de_addresses.inc: survey/region_map.py maps
-//     every one the sources name and checks the PAL bytes there match;
+//     (pal_es_addresses.inc, pal_de_addresses.inc, pal_uk_addresses.inc:
+//     survey/region_map.py maps every one the sources name and checks the
+//     PAL bytes there match;
 //     tests/region_addresses_check.py keeps each table complete).
 // With the USA release running, Addr is the address itself and SB_ORIGINAL the
 // USA body: the USA game behaves exactly as before.
@@ -39,6 +40,7 @@ namespace region
         Usa,
         PalEs,
         PalDe,
+        PalUk,
     };
 
     namespace detail
@@ -63,6 +65,11 @@ namespace region
         return detail::g_release == Release::PalDe;
     }
 
+    inline bool IsPalUk()
+    {
+        return detail::g_release == Release::PalUk;
+    }
+
     // Any European (PAL) executable: it boots in its disc's own language and
     // asks for "_pal" movies itself (game/language.h).
     inline bool IsPal()
@@ -73,8 +80,9 @@ namespace region
     // Whether this build has the release's recompiled code.
     bool Available(Release release);
 
-    // "usa", "pal-es", "pal-de" (install/manifest.h's region ids); "USA",
-    // "Europe (PAL, Spanish)", "Europe (PAL, German)".
+    // "usa", "pal-es", "pal-de", "pal-uk" (install/manifest.h's region ids);
+    // "USA", "Europe (PAL, Spanish)", "Europe (PAL, German)",
+    // "Europe (PAL, English)".
     std::string_view Id(Release release);
     std::string_view Name(Release release);
     // The release with that manifest region id, if any.
@@ -99,14 +107,15 @@ namespace region
     uint64_t CodeBase();
     uint64_t CodeSize();
 
-    // The PAL tables themselves (tests). The German one is empty in a build
-    // without its code (no SB_PAL_DE).
+    // The PAL tables themselves (tests). The German and English ones are
+    // empty in a build without their code (no SB_PAL_DE, SB_PAL_UK).
     struct AddressPair
     {
         uint32_t usa, pal;
     };
     const AddressPair* PalEsTable(size_t& count);
     const AddressPair* PalDeTable(size_t& count);
+    const AddressPair* PalUkTable(size_t& count);
 }
 
 #define SB_CAT2(a, b) a##b
@@ -148,7 +157,23 @@ namespace region
 #define SB_PAL_DE_ORIGINAL(name)
 #endif
 
-#if SB_PAL_ES || SB_PAL_DE
+#if SB_PAL_UK
+#include "pal_uk_names.h"
+#define SB_PAL_UK_SUB(name) SB_CAT(SB_PAL_UK_, name)
+#define SB_PAL_UK_IMP(name) SB_CAT(__imp__, SB_PAL_UK_SUB(name))
+#define SB_PAL_UK_FORWARD(name) \
+    namespace pal_uk \
+    { \
+        PPC_FUNC(SB_PAL_UK_IMP(name)); \
+        PPC_FUNC(SB_PAL_UK_SUB(name)) { ::name(ctx, base); } \
+    }
+#define SB_PAL_UK_ORIGINAL(name) ::region::IsPalUk() ? pal_uk::SB_PAL_UK_IMP(name) :
+#else
+#define SB_PAL_UK_FORWARD(name)
+#define SB_PAL_UK_ORIGINAL(name)
+#endif
+
+#if SB_PAL_ES || SB_PAL_DE || SB_PAL_UK
 // A hook of the recompiled function `name` (sub_<USA address>), followed by
 // its body: declares the original in every release, and makes each PAL
 // code's own copy of the function (weak) call this hook.
@@ -157,10 +182,11 @@ namespace region
     PPC_FUNC(name); \
     SB_PAL_ES_FORWARD(name) \
     SB_PAL_DE_FORWARD(name) \
+    SB_PAL_UK_FORWARD(name) \
     PPC_FUNC(name)
 
 // The running release's recompiled body of the hooked function `name`.
-#define SB_ORIGINAL(name) (SB_PAL_ES_ORIGINAL(name) SB_PAL_DE_ORIGINAL(name) __imp__##name)
+#define SB_ORIGINAL(name) (SB_PAL_ES_ORIGINAL(name) SB_PAL_DE_ORIGINAL(name) SB_PAL_UK_ORIGINAL(name) __imp__##name)
 #else
 #define SB_HOOK(name) \
     extern "C" PPC_FUNC(__imp__##name); \

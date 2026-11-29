@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """A PAL release's addresses for the runtime's hooks (runtime/region/region.h):
-the Spanish one's (pal-es, the default) or the German one's (pal-de):
+the Spanish one's (pal-es, the default), the German one's (pal-de) or the
+English one's (pal-uk):
 
-    python3 tests/region_addresses_check.py <repo> [<usa dir> <pal dir> <funcmap.tsv>] [--region pal-de]
+    python3 tests/region_addresses_check.py <repo> [<usa dir> <pal dir> <funcmap.tsv>] [--region pal-de|pal-uk]
 
 Without the images (the default; no game data needed):
   - every guest address the runtime's sources name (runtime/region/
@@ -71,7 +72,7 @@ def main():
     region = 'pal-es'
     if '--region' in args:
         i = args.index('--region')
-        if i + 1 >= len(args) or args[i + 1] not in ('pal-es', 'pal-de'):
+        if i + 1 >= len(args) or args[i + 1] not in ('pal-es', 'pal-de', 'pal-uk'):
             sys.exit(__doc__)
         region = args[i + 1]
         del args[i:i + 2]
