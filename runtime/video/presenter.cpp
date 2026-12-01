@@ -29,10 +29,12 @@
 #include "vblank_lock.h"
 #include "refresh_multiple.h"
 #include "refresh_notice.h"
+#include "steam_device.h"
 #include "display_tone.h"
 #include "hdr_output.h"
 #include "fsr1.h"
 #include "upscale.h"
+#include "ui_mask_use.h"
 #include <ui/ui.h>
 #if defined(__APPLE__) && TARGET_OS_IOS
 #include <platform/ios_ui.h>
@@ -43,6 +45,7 @@
 #include <user/settings.h>
 #include <report/report.h>
 #include <platform/thermal.h>
+#include <report/cpu_use.h>
 #include <platform/quit_signals.h>
 #ifdef _WIN32
 #include "repeats.h"
@@ -177,7 +180,7 @@ namespace video
         // each pass's post-processing GPU time per frame (anti-aliasing and
         // the UI included, as in [perf]): the same scenes, the same clocks.
         const bool s_upscaleAb = [] { const char* v = std::getenv("NFSMW_UPSCALE_AB"); return v && v[0] == '1'; }();
-        uint64_t s_abFrames[3]{}, s_abNs[3]{}, s_abAaNs[3]{};  // by upscale::Pass; main thread
+        uint64_t s_abFrames[upscale::kPassCount]{}, s_abNs[upscale::kPassCount]{}, s_abAaNs[upscale::kPassCount]{};  // by upscale::Pass; main thread
         std::vector<VkSemaphore> s_renderDone;  // one per swapchain image
         std::mutex s_queueMutex;
         VulkanContext s_context{};
@@ -225,6 +228,7 @@ namespace video
         // vblank it was handed over in: with the real picture of its step
         // handed over in the same vblank, that would be after it.
         uint64_t s_submitSeq = 0, s_pendingSeq = 0, s_betweenSeq = 0;
+        uint64_t s_lastSeq = 0;  // the shown image's s_submitSeq (NFSMW_SHARP_UI_AB's capture lines)
 #if !defined(__APPLE__)
         int64_t s_lastRealAt = 0;
 #endif
@@ -1574,6 +1578,45 @@ void setSpan()
     spanHi = (vec2(sx.y, sy.y) - 0.5) / p.size;
 }
 
+// Movie Upscaling's Lanczos pass (bicubic == 2, video/upscale.h): Lanczos-2
+// over the 4x4 texels around the sample, clamped to the 2x2 it falls
+// between (no ringing), without sharpening.
+float lanczos2(float x)
+{
+    x = abs(x);
+    if (x < 1e-4)
+        return 1.0;
+    if (x >= 2.0)
+        return 0.0;
+    float px = 3.14159265 * x;
+    return 2.0 * sin(px) * sin(px * 0.5) / (px * px);
+}
+vec3 lanczos(vec2 t, vec2 texel)
+{
+    vec2 pos = t * p.size;
+    vec2 c = floor(pos - 0.5) + 0.5;
+    vec2 f = pos - c;
+    vec3 sum = vec3(0.0), lo = vec3(1e30), hi = vec3(-1e30);
+    float total = 0.0;
+    for (int j = -1; j <= 2; j++)
+    {
+        float wy = lanczos2(float(j) - f.y);
+        for (int i = -1; i <= 2; i++)
+        {
+            float wt = lanczos2(float(i) - f.x) * wy;
+            vec3 s = at((c + vec2(float(i), float(j))) * texel);
+            sum += s * wt;
+            total += wt;
+            if (i >= 0 && i <= 1 && j >= 0 && j <= 1)
+            {
+                lo = min(lo, s);
+                hi = max(hi, s);
+            }
+        }
+    }
+    return clamp(sum / total, lo, hi);
+}
+
 // Catmull-Rom bicubic from 9 bilinear taps: the middle two weights of each
 // axis are folded into one bilinear fetch.
 vec3 catmullRom(vec2 t, vec2 texel)
@@ -1595,6 +1638,11 @@ vec3 catmullRom(vec2 t, vec2 texel)
 void main()
 {
     setSpan();
+    if (p.bicubic == 2u)
+    {
+        color = vec4(lanczos(uv, 1.0 / p.size), 1.0);
+        return;
+    }
     if (p.bicubic == 0u)
     {
         color = vec4(at(uv), 1.0);
@@ -1641,6 +1689,45 @@ vec2 spanOf(float t, float lo, float hi, float size)
     return t < lo ? vec2(0.0, lo) : t < hi ? vec2(lo, hi) : vec2(hi, size);
 }
 
+// Movie Upscaling's Lanczos pass (bicubic == 2, video/upscale.h): Lanczos-2
+// over the 4x4 texels around the sample, clamped to the 2x2 it falls
+// between (no ringing), without sharpening.
+float lanczos2(float x)
+{
+    x = abs(x);
+    if (x < 1e-4)
+        return 1.0;
+    if (x >= 2.0)
+        return 0.0;
+    float px = 3.14159265 * x;
+    return 2.0 * sin(px) * sin(px * 0.5) / (px * px);
+}
+vec3 lanczos(vec2 t, vec2 texel)
+{
+    vec2 pos = t * p.size;
+    vec2 c = floor(pos - 0.5) + 0.5;
+    vec2 f = pos - c;
+    vec3 sum = vec3(0.0), lo = vec3(1e30), hi = vec3(-1e30);
+    float total = 0.0;
+    for (int j = -1; j <= 2; j++)
+    {
+        float wy = lanczos2(float(j) - f.y);
+        for (int i = -1; i <= 2; i++)
+        {
+            float wt = lanczos2(float(i) - f.x) * wy;
+            vec3 s = at((c + vec2(float(i), float(j))) * texel);
+            sum += s * wt;
+            total += wt;
+            if (i >= 0 && i <= 1 && j >= 0 && j <= 1)
+            {
+                lo = min(lo, s);
+                hi = max(hi, s);
+            }
+        }
+    }
+    return clamp(sum / total, lo, hi);
+}
+
 void main()
 {
     vec2 sx = vec2(0.0), sy = vec2(0.0);
@@ -1651,6 +1738,11 @@ void main()
         sy = spanOf(pos.y, p.band.z, p.band.w, p.size.y);
         spanLo = (vec2(sx.x, sy.x) + 0.5) / p.size;
         spanHi = (vec2(sx.y, sy.y) - 0.5) / p.size;
+    }
+    if (p.bicubic == 2u)
+    {
+        color = vec4(lanczos(uv, 1.0 / p.size), 1.0);
+        return;
     }
     if (p.bicubic == 0u)
     {
@@ -1753,6 +1845,14 @@ vec3 srgbToLinear(vec3 c)
     return mix(hi, lo, lessThanEqual(c, vec3(0.04045)));
 }
 
+vec3 linearToSrgb(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));
+}
+
 // hdr::LocalScale: the share of the added light this pixel keeps, so that
 // its neighbourhood (kHdrAverageCs's 3x3 cells' mean v^8, between cell
 // centres) adds at most localBudget of SDR white; 0 turns it off.
@@ -1804,11 +1904,20 @@ void main()
     float peak = framePeak(p.peak, st.smoothed);
     vec3 scene = expand(srgbToLinear(texture(sceneTex, uv).rgb), peak, localScale(uv, peak));
     vec4 ui = texture(uiTex, uv);
-    // ImGui blends into a transparent target with SRC_ALPHA, so the stored
-    // RGB is premultiplied: undo that, decode sRGB, premultiply in linear.
-    vec3 uiStraight = ui.a > 0.0 ? ui.rgb / ui.a : vec3(0.0);
-    vec3 uiLinear = srgbToLinear(uiStraight) * ui.a;
-    vec3 outLinear = scene * (1.0 - ui.a) + uiLinear;
+    // hdr::BlendUi: ImGui blends into a transparent target with SRC_ALPHA,
+    // so the stored RGB is premultiplied, sRGB-encoded. It goes over the
+    // scene as in SDR (where ImGui draws on the UNORM swapchain): blended in
+    // sRGB-encoded values, not linear light, which let a dark translucent
+    // panel show the game far brighter in HDR. The scene up to SDR white is
+    // encoded, the UI blended over it, decoded; the light above SDR white is
+    // removed where the UI covers the pixel (hdr::UiHighlightShare, gone
+    // from coverage 1/16 = hdr::kUiSdrCoverage up, smoothstep below it for
+    // anti-aliased fringes): the overlay stays at standard brightness, so
+    // the scene under it is SDR, and the UI's own white stays SDR white.
+    // With no UI (a = 0) the highlights keep their full strength.
+    vec3 sdr = min(scene, vec3(1.0));
+    vec3 uiOver = clamp(linearToSrgb(sdr) * (1.0 - ui.a) + ui.rgb, 0.0, 1.0);
+    vec3 outLinear = srgbToLinear(uiOver) + (scene - sdr) * (1.0 - smoothstep(0.0, 0.0625, ui.a));
     if (p.pq != 0u)
         outLinear = nitsToPq(rec709ToRec2020(outLinear) * p.sdrWhiteNits);
     color = vec4(outLinear, 1.0);
@@ -2393,7 +2502,7 @@ void main()
 
         // A scale pipeline (the plain one or the tone variant) for the
         // swapchain's format; VK_NULL_HANDLE if it can't be made.
-        VkPipeline MakeScalePipeline(VkShaderModule fs, VkPipelineLayout layout)
+        VkPipeline MakeScalePipeline(VkShaderModule fs, VkPipelineLayout layout, bool blend = false)
         {
             VkPipelineShaderStageCreateInfo stages[2] = {
                 { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, s_post.vs, "main", nullptr },
@@ -2413,6 +2522,16 @@ void main()
             ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             VkPipelineColorBlendAttachmentState att{};
             att.colorWriteMask = 0xF;
+            if (blend)  // UI-C's pass: over the scale pass's picture by its alpha (the UI mask), the target's alpha kept
+            {
+                att.blendEnable = VK_TRUE;
+                att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+                att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                att.colorBlendOp = VK_BLEND_OP_ADD;
+                att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+                att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+                att.alphaBlendOp = VK_BLEND_OP_ADD;
+            }
             VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
             cb.attachmentCount = 1;
             cb.pAttachments = &att;
@@ -2956,7 +3075,7 @@ void main()
                     uint32_t bicubic;
                     float band[4];
                     uint32_t bandOn;
-                } pc = { float(w), float(h), sharpen, pass == upscale::Pass::Bicubic ? 1u : 0u,
+                } pc = { float(w), float(h), sharpen, pass == upscale::Pass::Bicubic ? 1u : pass == upscale::Pass::Lanczos ? 2u : 0u,
                     { float(band.x0), float(band.x1), float(band.y0), float(band.y1) }, bandOn ? 1u : 0u };
                 static_assert(sizeof(pc) == 36);
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -2967,14 +3086,181 @@ void main()
         // The pass a frame takes (video/upscale.h), FSR 1 only where its
         // pipelines are ready (made here the first time); a line in the log
         // when the pass or the sizes change.
-        upscale::Pass ChoosePass(bool tone, uint32_t w, uint32_t h, int32_t dw, int32_t dh, VkPipeline& rcas)
+        // UI-C (Sharper UI's presenter pass): the renderer's UI mask for the
+        // picture being shown (gpu/renderer.cpp, R8 at the frame's size; null:
+        // none), and the pass that draws EASU over the scale pass's picture
+        // where it is set (video/fsr1.cpp UiEasuGlsl). It applies with
+        // Sharper UI on (NFSMW_UI_MASK=0: off), to a picture the bicubic pass
+        // enlarges by a non-integer factor (2x2's 2560x1440 at 4K: x1.5),
+        // without HDR; under Hor+/Vert+ its EASU keeps each tap in the pixel's
+        // span of the band's three, as the scale pass does (no seam at the
+        // band's edge). Elsewhere the picture is as before.
+        // NFSMW_UI_MASK_SHOW=1 paints the mask red instead.
+        VkImageView s_pendingUiMask = VK_NULL_HANDLE, s_frameUiMask = VK_NULL_HANDLE;
+        uint64_t s_pendingUiMaskSeq = 0;
+        // NFSMW_UI_MASK_LAZY (video/ui_mask_use.h): whether the UI pass applied
+        // to the last picture drawn, and its size (ui_mask::Pack), for the
+        // renderer's UiMaskUseful.
+        std::atomic<uint64_t> s_uiMaskUse{ 0 };
+        struct UiPassState
+        {
+            bool tried = false, ready = false;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkShaderModule fs = VK_NULL_HANDLE, toneFs = VK_NULL_HANDLE;
+            VkPipeline plain = VK_NULL_HANDLE, tone = VK_NULL_HANDLE;
+            VkFormat format = VK_FORMAT_UNDEFINED;
+        } s_ui;
+        struct UiPush
+        {
+            uint32_t con[16];
+            int32_t band[4];
+            int32_t origin[2], outSize[2], srcSize[2];
+            uint32_t show, bandOn;
+        };
+        static_assert(sizeof(UiPush) == 112);
+
+        bool UiMaskOn()
+        {
+            static const bool env = [] { const char* v = std::getenv("NFSMW_UI_MASK"); return !(v && v[0] == '0'); }();
+            return env && settings::GetBool(settings::Id::SharpUi);
+        }
+
+        // The pass's pipeline (plain, or through the tone table), made the first time.
+        VkPipeline UiPassPipeline(bool tone)
+        {
+            if (!s_ui.tried)
+            {
+                s_ui.tried = true;
+                VkDescriptorSetLayoutBinding bindings[3] = {
+                    { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                    { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                    { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
+                };
+                VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+                dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                dslci.bindingCount = 3;
+                dslci.pBindings = bindings;
+                VkPushConstantRange range{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(UiPush) };
+                VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                plci.setLayoutCount = 1;
+                plci.pSetLayouts = &s_ui.set;
+                plci.pushConstantRangeCount = 1;
+                plci.pPushConstantRanges = &range;
+                const std::string glsl = fsr1::UiEasuGlsl();
+                const std::string toneGlsl = ToneVariant(glsl.c_str());
+                s_ui.ready = Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_ui.set), "UI pass set layout") &&
+                    Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_ui.layout), "UI pass layout") &&
+                    (s_ui.fs = PostModule(glsl.c_str(), 1)) && !toneGlsl.empty() && (s_ui.toneFs = PostModule(toneGlsl.c_str(), 1));
+                fprintf(stderr, "[video] UI pass (Sharper UI, EASU over the UI mask): %s\n", s_ui.ready ? "ready" : "unavailable");
+            }
+            if (!s_ui.ready)
+                return VK_NULL_HANDLE;
+            if (s_ui.format != TargetFormat())
+            {
+                // (A new format: the old pipelines may be in flight; kept. Rare.)
+                s_ui.format = TargetFormat();
+                s_ui.plain = MakeScalePipeline(s_ui.fs, s_ui.layout, true);
+                s_ui.tone = MakeScalePipeline(s_ui.toneFs, s_ui.layout, true);
+            }
+            return tone ? s_ui.tone : s_ui.plain;
+        }
+
+        // Whether the pass applies to this picture.
+        bool UiPassApplies(VkImageView mask, upscale::Pass pass, bool /*bandOn: followed (the pass keeps its spans)*/, uint32_t w, uint32_t h,
+            int32_t dw, int32_t dh)
+        {
+            // (An integer enlargement keeps texels whole: as before. The rule: video/ui_mask_use.h.)
+            return mask && ui_mask::PassApplies(UiMaskOn(), pass == upscale::Pass::Bicubic, s_swapHdr, w, h, dw, dh);
+        }
+
+        // Inside the picture's rendering pass, after DrawPicture.
+        void DrawUiPass(VkCommandBuffer cmd, bool tone, VkImageView src, VkImageView mask, uint32_t w, uint32_t h, int32_t dx, int32_t dy,
+            int32_t dw, int32_t dh, const video::FrameBand& band, bool bandOn)
+        {
+            VkPipeline pipeline = UiPassPipeline(tone);
+            if (!pipeline)
+                return;
+            VkViewport viewport{ float(dx), float(dy), float(dw), float(dh), 0.0f, 1.0f };
+            VkRect2D scissor{ { dx, dy }, { uint32_t(dw), uint32_t(dh) } };
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            VkDescriptorImageInfo in{ s_post.sampler, src, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo table{ s_post.sampler, tone ? s_tone.view : src, tone ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo weights{ s_post.sampler, mask, VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet writes[3] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &table, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &weights, nullptr, nullptr },
+            };
+            s_post.pushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ui.layout, 0, 3, writes);
+            static const bool show = [] { const char* v = std::getenv("NFSMW_UI_MASK_SHOW"); return v && v[0] == '1'; }();
+            UiPush pc{};
+            const std::array<uint32_t, 16> con = fsr1::EasuConstants(w, h, uint32_t(dw), uint32_t(dh));
+            std::copy(con.begin(), con.end(), pc.con);
+            pc.origin[0] = dx;
+            pc.origin[1] = dy;
+            pc.outSize[0] = dw;
+            pc.outSize[1] = dh;
+            pc.srcSize[0] = int32_t(w);
+            pc.srcSize[1] = int32_t(h);
+            pc.show = show ? 1u : 0u;
+            pc.band[0] = band.x0;
+            pc.band[1] = band.x1;
+            pc.band[2] = band.y0;
+            pc.band[3] = band.y1;
+            // NFSMW_UI_BAND_SPANS=0 (a diagnostic, the banded pass's cost): its
+            // taps ignore the band (gathers only; band-edge pixels then differ).
+            static const bool spans = [] { const char* v = std::getenv("NFSMW_UI_BAND_SPANS"); return !(v && v[0] == '0'); }();
+            pc.bandOn = bandOn && spans ? 1u : 0u;
+            vkCmdPushConstants(cmd, s_ui.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+        }
+
+        // Movie Upscaling (video/upscale.h ChooseWithMovie): while a movie
+        // plays at 1x, its Sharper pass, with `sharpen` its RCAS strength
+        // (kMovieRcas); otherwise Sharpening.
+        upscale::Pass ChoosePass(bool tone, uint32_t w, uint32_t h, int32_t dw, int32_t dh, VkPipeline& rcas, uint32_t aspectW,
+            uint32_t aspectH, float& sharpen)
         {
             rcas = VK_NULL_HANDLE;
-            upscale::Pass pass = upscale::Choose(settings::GetInt(settings::Id::Scaling), w, h, dw, dh);
+            sharpen = Sharpen();
+            const int32_t movieMode = settings::GetInt(settings::Id::MovieUpscaling);
+            const bool movie = upscale::MoviePlaying(game::LastMovieFrameNs(), NowNs());
+            const upscale::Pass plain = upscale::Choose(settings::GetInt(settings::Id::Scaling), w, h, dw, dh);
+            upscale::Pass pass = upscale::ChooseWithMovie(settings::GetInt(settings::Id::Scaling), movieMode, movie,
+                upscale::AtOneX(w, h, aspectW, aspectH), upscale::kFsr1Offered, w, h, dw, dh);
+            const bool moviePass = pass != plain;
+            if (moviePass && pass == upscale::Pass::Fsr1)
+                sharpen = upscale::kMovieRcas;
             if (pass == upscale::Pass::Fsr1 && EnsureFsr())
                 rcas = RcasPipeline(tone);
             if (pass == upscale::Pass::Fsr1 && !rcas)
-                pass = upscale::Pass::Bicubic;
+                pass = moviePass ? upscale::Pass::Lanczos : upscale::Pass::Bicubic;
+            static int whyLines = 0;
+            if (movie && !moviePass && movieMode == int32_t(upscale::MovieMode::Sharper) && whyLines < 8)
+            {
+                static std::string lastWhy;
+                const std::string why = std::format("a movie frame {}x{} (frame {}x{}) shown at {}x{}: {}", w, h, aspectW, aspectH, dw, dh,
+                    !upscale::AtOneX(w, h, aspectW, aspectH) ? "not at 1x" : !upscale::Enlarged(w, h, dw, dh) ? "not enlarged" : "?");
+                if (why != lastWhy)
+                {
+                    whyLines++;
+                    lastWhy = why;
+                    fprintf(stderr, "[video] movie upscaling: %s; the Upscaling setting's pass\n", why.c_str());
+                }
+            }
+            static bool lastMovie = false;
+            if (moviePass != lastMovie)
+            {
+                lastMovie = moviePass;
+                static int movieLines = 0;
+                if (movieLines++ < 64)
+                    fprintf(stderr, "[video] movie upscaling: %s\n", moviePass ? std::format("{} ({}x{} -> {}x{}{})", upscale::PassName(pass), w, h,
+                        dw, dh, pass == upscale::Pass::Fsr1 ? std::format(", RCAS at {:.2f}", sharpen) : std::string()).c_str()
+                        : "the movie ended or isn't enlarged at 1x: the Upscaling setting's pass");
+            }
             static upscale::Pass lastPass = upscale::Pass::Linear;
             static uint32_t lastW = 0, lastH = 0;
             static int32_t lastDw = 0, lastDh = 0;
@@ -2984,7 +3270,7 @@ void main()
                 lines++;
                 const bool fsrChosen = settings::GetInt(settings::Id::Scaling) == int32_t(settings::ScalingMode::Fsr1);
                 fprintf(stderr, "[video] upscaling: %s, %ux%u -> %dx%d%s\n", upscale::PassName(pass), w, h, dw, dh,
-                    pass == upscale::Pass::Fsr1 ? std::format(" (RCAS at {:.2f} of its strength)", upscale::RcasAmount(Sharpen())).c_str()
+                    pass == upscale::Pass::Fsr1 ? std::format(" (RCAS at {:.2f} of its strength)", upscale::RcasAmount(sharpen)).c_str()
                     : !fsrChosen ? ""
                     : upscale::Enlarged(w, h, dw, dh) ? " (FSR 1 unavailable)" : " (FSR 1 only enlarges)");
             }
@@ -3002,7 +3288,9 @@ void main()
         // format, without the UI), saved as
         // build/present_check_<k>_<name>.ppm: side-by-sides of one frame.
         // Passes: bicubic, linear, fsr1, each at Sharpening or with
-        // :<sharpening> (fsr1:0 is EASU alone). fsr1 where the frame isn't
+        // :<sharpening> (fsr1:0 is EASU alone), and lanczos (Movie
+        // Upscaling's pass where FSR 1 isn't offered; bicubic where the frame
+        // isn't enlarged), uic (bicubic, then UI-C's pass where it applies). fsr1 where the frame isn't
         // enlarged draws bicubic, as the setting does. "source": the frame
         // the passes start from (after the anti-aliasing), at its own size
         // (through the tone table when that is in use).
@@ -3012,6 +3300,9 @@ void main()
             int32_t mode;
             float sharpen;  // < 0: Sharpening's
             bool source = false;
+            bool lanczos = false;  // Movie Upscaling's Lanczos pass (enlarging; else bicubic)
+            bool ui = false;       // "uic": bicubic, then UI-C's pass where it applies (the frame's UI mask)
+            bool uiAfterAa = false;  // "uica" (a diagnostic): the same, its EASU from the anti-aliased frame instead
         };
         const std::vector<CompareEntry>& CompareList()
         {
@@ -3027,15 +3318,15 @@ void main()
                     std::string kind = item.substr(0, item.find(':'));
                     float sharpen = item.find(':') == std::string::npos ? -1.0f : std::strtof(item.c_str() + item.find(':') + 1, nullptr);
                     int32_t mode = kind == "fsr1" ? int32_t(upscale::Mode::Fsr1) : kind == "linear" || kind == "source" ? int32_t(upscale::Mode::Linear)
-                        : kind == "bicubic" ? int32_t(upscale::Mode::Bicubic) : -1;
+                        : kind == "bicubic" || kind == "lanczos" || kind == "uic" || kind == "uica" ? int32_t(upscale::Mode::Bicubic) : -1;
                     if (mode < 0)
                     {
-                        fprintf(stderr, "[video] NFSMW_UPSCALE_COMPARE: \"%s\" isn't bicubic, linear, fsr1[:<sharpening>] or source\n", item.c_str());
+                        fprintf(stderr, "[video] NFSMW_UPSCALE_COMPARE: \"%s\" isn't bicubic, linear, lanczos, fsr1[:<sharpening>] or source\n", item.c_str());
                         continue;
                     }
                     std::string name = item;
                     std::replace(name.begin(), name.end(), ':', '-');
-                    entries.push_back({ name, mode, sharpen, kind == "source" });
+                    entries.push_back({ name, mode, sharpen, kind == "source", kind == "lanczos", kind == "uic" || kind == "uica", kind == "uica" });
                 }
                 return entries;
             }();
@@ -3056,7 +3347,7 @@ void main()
         // Records each listed pass's picture of this frame and its copy to
         // the host. Outside a rendering pass.
         std::vector<CompareShot> RecordCompare(VkCommandBuffer cmd, bool tone, VkImageView scaleInput, uint32_t w, uint32_t h,
-            const video::FrameBand& band, bool bandOn, int32_t dx, int32_t dy, int32_t dw, int32_t dh)
+            const video::FrameBand& band, bool bandOn, int32_t dx, int32_t dy, int32_t dw, int32_t dh, VkImageView preAa = VK_NULL_HANDLE)
         {
             std::vector<CompareShot> shots;
             for (const CompareEntry& entry : CompareList())
@@ -3105,6 +3396,8 @@ void main()
 
                 VkPipeline rcas = VK_NULL_HANDLE;
                 upscale::Pass pass = upscale::Choose(entry.mode, w, h, width, height);
+                if (entry.lanczos && upscale::Enlarged(w, h, width, height))
+                    pass = upscale::Pass::Lanczos;
                 if (pass == upscale::Pass::Fsr1 && EnsureFsr())
                     rcas = RcasPipeline(tone);
                 if (pass == upscale::Pass::Fsr1 && !rcas)
@@ -3126,6 +3419,8 @@ void main()
                 s_context.cmdBeginRendering(cmd, &ri);
                 DrawPicture(cmd, pass, rcas, tone, scaleInput, w, h, band, bandOn, x, y, width, height,
                     entry.sharpen >= 0.0f ? std::min(entry.sharpen, 1.0f) : Sharpen());
+                if (entry.ui && preAa && UiPassApplies(s_frameUiMask, pass, bandOn, w, h, width, height))
+                    DrawUiPass(cmd, tone, entry.uiAfterAa ? scaleInput : preAa, s_frameUiMask, w, h, x, y, width, height, band, bandOn);
                 s_context.cmdEndRendering(cmd);
                 Barrier(cmd, shot.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -3433,6 +3728,17 @@ void main()
                 settings::Set(settings::Id::WindowWidth, w);
                 settings::Set(settings::Id::WindowHeight, h);
             }
+        }
+
+        // NFSMW_GPU_MARKERS=0|1|2 (gpu/gpu_markers.h, renderer.cpp): where the
+        // GPU was when it stopped. Unset: off.
+        uint32_t GpuMarkersLevel(const VkPhysicalDeviceProperties& props)
+        {
+            (void)props;
+            const char* v = std::getenv("NFSMW_GPU_MARKERS");
+            if (v && *v)
+                return uint32_t(std::clamp(std::atoi(v), 0, 2));
+            return 0;
         }
 
 #ifdef _WIN32
@@ -3778,8 +4084,11 @@ void main()
         bool presentId = false, presentWait = false, hostImport = false, shadingRate = false, displayTiming = false;
         bool pciBusInfo = false;  // (a property query only: not enabled)
         bool hdrMetadata = false;
+        bool checkpoints = false, deviceFault = false;  // GPU markers' helpers (gpu/gpu_markers.h)
         for (auto& e : avail)
         {
+            checkpoints |= strcmp(e.extensionName, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME) == 0;
+            deviceFault |= strcmp(e.extensionName, VK_EXT_DEVICE_FAULT_EXTENSION_NAME) == 0;
             pciBusInfo |= strcmp(e.extensionName, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME) == 0;
             displayTiming |= strcmp(e.extensionName, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME) == 0;
             if (strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
@@ -3810,6 +4119,29 @@ void main()
         }
         if (hostImport)
             devExts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+        // GPU markers (NFSMW_GPU_MARKERS; gpu/gpu_markers.h): where the GPU
+        // was when it stopped (GitHub #57, #99, #101). With them, the
+        // driver's own reports where the device has them: checkpoints
+        // (VK_NV_device_diagnostic_checkpoints: Intel's Windows driver for
+        // Gen9-Gen11 lists it, as NVIDIA's does) and a fault description
+        // (VK_EXT_device_fault). Off, the device is created as without them.
+        const uint32_t gpuMarkers = GpuMarkersLevel(props);
+        VkPhysicalDeviceFaultFeaturesEXT faultFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
+        if (gpuMarkers && checkpoints)
+            devExts.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+        if (gpuMarkers && deviceFault)
+        {
+            VkPhysicalDeviceFeatures2 features2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+            features2.pNext = &faultFeatures;
+            vkGetPhysicalDeviceFeatures2(s_physical, &features2);
+            faultFeatures.pNext = nullptr;
+            faultFeatures.deviceFaultVendorBinary = VK_FALSE;
+            deviceFault = faultFeatures.deviceFault == VK_TRUE;
+            if (deviceFault)
+                devExts.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        }
+        else
+            deviceFault = false;
         // NFSMW_SHADING_RATE=<w>x<h>: an experiment (presenter.h).
         uint32_t rateW = 0, rateH = 0;
         VkPhysicalDeviceFragmentShadingRateFeaturesKHR rateFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR };
@@ -3930,6 +4262,11 @@ void main()
             hostQueryReset.pNext = const_cast<void*>(dci.pNext);
             dci.pNext = &hostQueryReset;
         }
+        if (deviceFault)
+        {
+            faultFeatures.pNext = const_cast<void*>(dci.pNext);
+            dci.pNext = &faultFeatures;
+        }
         dci.pEnabledFeatures = &features;
         dci.queueCreateInfoCount = 1;
         dci.pQueueCreateInfos = &qci;
@@ -4027,6 +4364,16 @@ void main()
 #ifdef _WIN32
         s_context.integratedGpuDefaults = integratedGpuDefaults;
 #endif
+        s_context.gpuMarkers = gpuMarkers;
+        if (gpuMarkers && checkpoints)
+        {
+            s_context.cmdSetCheckpoint = (PFN_vkCmdSetCheckpointNV)vkGetDeviceProcAddr(s_device, "vkCmdSetCheckpointNV");
+            s_context.getQueueCheckpointData = (PFN_vkGetQueueCheckpointDataNV)vkGetDeviceProcAddr(s_device, "vkGetQueueCheckpointDataNV");
+            if (!s_context.cmdSetCheckpoint || !s_context.getQueueCheckpointData)
+                s_context.cmdSetCheckpoint = nullptr, s_context.getQueueCheckpointData = nullptr;
+        }
+        if (deviceFault)
+            s_context.getDeviceFaultInfo = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(s_device, "vkGetDeviceFaultInfoEXT");
         s_contextReady = true;
         s_settingsGeneration = settings::Generation();
         fprintf(stderr, "[video] %s, swapchain %ux%u%s\n", props.deviceName, s_swapExtent.width, s_swapExtent.height, GeometryNote().c_str());
@@ -4742,6 +5089,7 @@ void main()
         DeliverTestAppEvents();
         ui::Tick();
         platform::thermal::Poll();  // about once a second
+        cpuuse::Poll();             // NFSMW_CPU_LOG: where the CPU and the power go
         memstatus::Poll();          // iOS: the memory footprint, once a minute
 #if defined(__APPLE__) && TARGET_OS_IOS
         platform::ios::PollBattery();  // every 5 seconds
@@ -4869,6 +5217,8 @@ void main()
                 h = s_betweenHeight;
                 aspectW = s_betweenAspectW;
                 aspectH = s_betweenAspectH;
+                s_lastSeq = s_betweenSeq;
+                s_frameUiMask = VK_NULL_HANDLE;  // (an in-between picture: no UI mask)
                 s_betweenNew = false;
                 frameVblank = s_betweenVblank;
                 frameBetween = s_betweenT;
@@ -4883,6 +5233,8 @@ void main()
                 h = s_pendingHeight;
                 aspectW = s_pendingAspectW;
                 aspectH = s_pendingAspectH;
+                s_lastSeq = s_pendingSeq;
+                s_frameUiMask = s_pendingUiMaskSeq == s_pendingSeq ? s_pendingUiMask : VK_NULL_HANDLE;  // (UI-C)
                 s_pendingNew = false;
                 frameVblank = s_pendingVblank;
                 frameShift = s_pendingShift;
@@ -4915,6 +5267,7 @@ void main()
             if (!ui::WantsFrames())
             {
                 frontLock.unlock();
+                cpuuse::Count(cpuuse::kMainDelay);
                 SDL_Delay(2);
                 return true;
             }
@@ -4926,6 +5279,7 @@ void main()
             if (now - s_lastGameFrame < std::chrono::milliseconds(50) || now - s_lastPresent < std::chrono::milliseconds(15))
             {
                 frontLock.unlock();
+                cpuuse::Count(cpuuse::kMainDelay);
                 SDL_Delay(1);
                 return true;
             }
@@ -4955,7 +5309,8 @@ void main()
         RegionCapture gameCapture;
 
         Frame& f = s_frames[s_frameIndex];
-        vkWaitForFences(s_device, 1, &f.inFlight, VK_TRUE, UINT64_MAX);
+        if (vkWaitForFences(s_device, 1, &f.inFlight, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST)
+            gpu::renderer::ReportDeviceLost("vkWaitForFences (the presenter)");
         ReadHdrAverage();
         if (s_swapHdr)
         {
@@ -5005,10 +5360,10 @@ void main()
                     s_abFrames[k]++;
                     s_abNs[k] += uint64_t(double(ts[2] - ts[0]) * s_timestampPeriod);
                     s_abAaNs[k] += uint64_t(double(ts[1] - ts[0]) * s_timestampPeriod);
-                    if ((s_abFrames[0] + s_abFrames[1] + s_abFrames[2]) % 600 == 0)
+                    if ((s_abFrames[0] + s_abFrames[1] + s_abFrames[2] + s_abFrames[3]) % 600 == 0)
                     {
                         std::string text;
-                        for (upscale::Pass pass : { upscale::Pass::Bicubic, upscale::Pass::Fsr1, upscale::Pass::Linear })
+                        for (upscale::Pass pass : { upscale::Pass::Bicubic, upscale::Pass::Fsr1, upscale::Pass::Lanczos, upscale::Pass::Linear })
                         {
                             const int i = int(pass);
                             if (s_abFrames[i])
@@ -5029,6 +5384,8 @@ void main()
         }
         uint32_t imageIndex;
         VkResult acquire = vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, f.imageAvailable, VK_NULL_HANDLE, &imageIndex);
+        if (acquire == VK_ERROR_DEVICE_LOST)
+            gpu::renderer::ReportDeviceLost("vkAcquireNextImageKHR (the presenter)");
         // Either is for the next frame's CheckSwapchain, which runs before
         // its acquire (one decision a frame: the policy counts in frames).
         if (acquire == VK_SUBOPTIMAL_KHR)
@@ -5056,6 +5413,10 @@ void main()
         VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
+        if (s_context.gpuMarkers)
+            gpu::renderer::MarkPresent(cmd, true, std::format("the presenter's frame: {} into the window's {}x{} image{}, the UI over it",
+                gpuImage ? "the renderer's front image" : "a picture from the CPU", s_swapExtent.width, s_swapExtent.height,
+                AaEnabled() ? ", anti-aliased" : "").c_str());
 
         VkImage source = gpuImage;
         VkImageLayout sourceLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -5225,11 +5586,26 @@ void main()
             // The pass that draws the picture (video/upscale.h): FSR 1's
             // EASU first, outside the swapchain image's pass.
             VkPipeline rcas = VK_NULL_HANDLE;
-            upscale::Pass pass = scaleInput ? ChoosePass(tone, w, h, dw, dh, rcas) : upscale::Pass::Bicubic;
+            float passSharpen = Sharpen();
+            upscale::Pass pass = scaleInput ? ChoosePass(tone, w, h, dw, dh, rcas, aspectW, aspectH, passSharpen) : upscale::Pass::Bicubic;
             static uint64_t abCount = 0;
-            if (s_upscaleAb && pass == upscale::Pass::Fsr1 && (abCount++ & 1))
+            if (s_upscaleAb && (pass == upscale::Pass::Fsr1 || pass == upscale::Pass::Lanczos) && (abCount++ & 1))
+            {
                 pass = upscale::Pass::Bicubic;
+                passSharpen = Sharpen();
+            }
             f.pass = pass;
+            // NFSMW_UI_MASK_LAZY: tell the renderer whether this picture's
+            // size takes the UI pass (with a diagnostic that draws other
+            // passes or a compare grid, always: their frames may). Whatever
+            // Sharper UI's setting (the renderer reads that itself): turned
+            // on live, its first pictures have their mask.
+            if (scaleInput)
+            {
+                static const bool always = s_upscaleAb || std::getenv("NFSMW_UPSCALE_COMPARE") != nullptr;
+                const bool applies = always || ui_mask::PassApplies(true, pass == upscale::Pass::Bicubic, s_swapHdr, w, h, dw, dh);
+                s_uiMaskUse.store(ui_mask::Pack(w, h, applies), std::memory_order_relaxed);
+            }
             if (scaleInput && pass == upscale::Pass::Fsr1)
                 RecordEasu(cmd, scaleInput, w, h, dw, dh, band, bandOn);
             Barrier(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
@@ -5250,7 +5626,9 @@ void main()
             bool scenePassOpen = true;
             if (scaleInput)
             {
-                DrawPicture(cmd, pass, rcas, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, Sharpen());
+                DrawPicture(cmd, pass, rcas, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, passSharpen);
+                if (UiPassApplies(s_frameUiMask, pass, bandOn, w, h, dw, dh))
+                    DrawUiPass(cmd, tone, f.sourceView, s_frameUiMask, w, h, dx, dy, dw, dh, band, bandOn);
                 if (!captures.empty() && pictureRect.extent.width)
                 {
                     // The game's picture alone: pause the pass, copy it out,
@@ -5357,8 +5735,29 @@ void main()
                 return !v ? 0 : std::strcmp(v, "between") == 0 ? 1 : std::strcmp(v, "real") == 0 ? 2 : 0;
             }();
             const bool kindOk = checkKind == 0 || (checkKind == 1 ? frameBetween != 0.0f : frameBetween == 0.0f && s_lastFreshImage);
-            bool check = kindOk && (checkTimes.size() == 1 ? taken < 3 && presents % 30 == 0 && sinceLaunch >= checkTimes[0]
-                                                           : size_t(taken) < checkTimes.size() && sinceLaunch >= checkTimes[taken]);
+            // NFSMW_CHECK_MOVIE_FRAMES=<n,...> (instead of the times): the
+            // first fresh picture once the XMV player has rendered n frames,
+            // so two runs capture the same movie frame (Movie Upscaling's A/B).
+            static const std::vector<uint64_t> checkMovie = [] {
+                std::vector<uint64_t> frames;
+                if (const char* v = std::getenv("NFSMW_CHECK_MOVIE_FRAMES"))
+                    for (const char* p = v; *p;)
+                    {
+                        frames.push_back(std::strtoull(p, nullptr, 10));
+                        p = strchr(p, ',');
+                        if (!p)
+                            break;
+                        p++;
+                    }
+                return frames;
+            }();
+            bool check = !checkMovie.empty()
+                ? s_lastFreshImage && size_t(taken) < checkMovie.size() && game::MovieFramesRendered() >= checkMovie[taken]
+                : kindOk && (checkTimes.size() == 1 ? taken < 3 && presents % 30 == 0 && sinceLaunch >= checkTimes[0]
+                                                    : size_t(taken) < checkTimes.size() && sinceLaunch >= checkTimes[taken]);
+            if (check && !checkMovie.empty())
+                fprintf(stderr, "[video] NFSMW_CHECK_MOVIE_FRAMES: capture %d at movie frame %llu\n", taken,
+                    (unsigned long long)game::MovieFramesRendered());
             // NFSMW_UI_KEYS "Shot": this frame, named apart from the timed ones
             // (taken even when it can't be saved: the keys after it wait for it).
             bool shot = !check && ui::TakeShot();
@@ -5405,7 +5804,7 @@ void main()
                 Barrier(cmd, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
             if (captureIndex >= 0 && scaleInput)
-                compareShots = RecordCompare(cmd, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh);
+                compareShots = RecordCompare(cmd, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, f.sourceView);
             if (post && !gpuImage)
                 Barrier(cmd, s_source, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -5486,6 +5885,8 @@ void main()
                 Barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                     VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
         }
+        if (s_context.gpuMarkers)
+            gpu::renderer::MarkPresent(cmd, false, nullptr);
         vkEndCommandBuffer(cmd);
 
         VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -5497,7 +5898,11 @@ void main()
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &s_renderDone[imageIndex];
         std::unique_lock queueLock(s_queueMutex);
-        vkQueueSubmit(s_queue, 1, &si, f.inFlight);
+        if (VkResult r = vkQueueSubmit(s_queue, 1, &si, f.inFlight); r == VK_ERROR_DEVICE_LOST)
+        {
+            queueLock.unlock();
+            gpu::renderer::ReportDeviceLost("vkQueueSubmit (the presenter)");
+        }
         frontLock.unlock();
 
         VkPresentInfoKHR pi{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
@@ -5674,6 +6079,8 @@ void main()
         }
         VkResult present = vkQueuePresentKHR(s_queue, &pi);
         queueLock.unlock();
+        if (present == VK_ERROR_DEVICE_LOST)
+            gpu::renderer::ReportDeviceLost("vkQueuePresentKHR (the presenter)");
         if (s_presentTiming && (present == VK_SUCCESS || present == VK_SUBOPTIMAL_KHR))
         {
             std::lock_guard lock(s_timingMutex);
@@ -5792,6 +6199,27 @@ void main()
                     frameBetween != 0.0f ? std::format(" (an in-between picture at {:.3f})", frameBetween).c_str()
                                          : std::format(" (a game frame{})", frameShift != 0.0f ? std::format(", shift {:.3f}", frameShift) : std::string()).c_str());
                 gpu::renderer::LogOcclusionCounts(path.c_str());  // NFSMW_OCCLUSION=1: the counts behind it
+                static const bool sharpAb = [] { const char* v = std::getenv("NFSMW_SHARP_UI_AB"); return v && v[0] == '1'; }();
+                if (sharpAb)
+                {
+                    uint64_t seq;
+                    {
+                        std::lock_guard lock(s_pendingMutex);
+                        seq = s_lastSeq;
+                    }
+                    fprintf(stderr, "[sharp-ui-ab] %s: image %llu, Sharper UI %s\n", path.c_str(), (unsigned long long)seq, (seq >> 2) & 1 ? "on" : "off");
+                }
+                static const bool lazyAb = [] { const char* v = std::getenv("NFSMW_UI_MASK_LAZY_AB"); return v && v[0] == '1'; }();
+                if (lazyAb)
+                {
+                    uint64_t seq;
+                    {
+                        std::lock_guard lock(s_pendingMutex);
+                        seq = s_lastSeq;
+                    }
+                    fprintf(stderr, "[ui-mask-lazy-ab] %s: image %llu, NFSMW_UI_MASK_LAZY %s, UI mask %s\n", path.c_str(), (unsigned long long)seq,
+                        (seq >> 2) & 1 ? "on" : "off", s_frameUiMask ? "handed over" : "none");
+                }
             }
             else
                 fprintf(stderr, "[video] can't save a presented frame to %s: %s\n", path.c_str(), strerror(errno));
@@ -5809,6 +6237,24 @@ void main()
             s_swapPolicy.Reported(present == VK_ERROR_OUT_OF_DATE_KHR ? SurfaceResult::OutOfDate : SurfaceResult::Suboptimal);
         s_frameIndex = (s_frameIndex + 1) % FRAMES_IN_FLIGHT;
         return true;
+    }
+
+    void SubmitUiMask(VkImageView mask)
+    {
+        std::lock_guard lock(s_pendingMutex);
+        s_pendingUiMask = mask;
+        s_pendingUiMaskSeq = s_submitSeq + 1;  // the image submitted next
+    }
+
+    uint64_t SubmittedImages()
+    {
+        std::lock_guard lock(s_pendingMutex);
+        return s_submitSeq;
+    }
+
+    bool UiMaskUseful(uint32_t width, uint32_t height)
+    {
+        return ui_mask::Useful(s_uiMaskUse.load(std::memory_order_relaxed), width, height);
     }
 
     void SubmitFrontImage(VkImage image, uint32_t width, uint32_t height, uint32_t aspectWidth, uint32_t aspectHeight, float between,
@@ -5942,25 +6388,12 @@ void main()
         // Not on a Steam Deck (LCD "Jupiter", OLED "Galileo"; DMI product
         // name, vendor Valve): measured on the OLED at 90 Hz (2026-10-25) its
         // command processor took 17-23 ms a frame in busy scenes, lite in-between
-        // pictures were needed most of the time, and late pictures ghosted; the
-        // operator chose a steady 60 there (v020/smooth-steamos/INDEX.txt says how
-        // to try it again, e.g. on a later Deck). NFSMW_HFR_DECK=1 offers it anyway.
+        // pictures were needed most of the time, and late pictures ghosted, so a
+        // steady 60 stays there (NFSMW_HFR_DECK=1 offers it anyway, e.g. to try
+        // it again on a later Deck).
         static const bool deck = [] {
-            auto read = [](const char* path) {
-                std::string v;
-                if (FILE* f = fopen(path, "r"))
-                {
-                    char buf[64] = {};
-                    if (fgets(buf, sizeof buf, f))
-                        v = buf;
-                    fclose(f);
-                }
-                while (!v.empty() && (v.back() == '\n' || v.back() == ' '))
-                    v.pop_back();
-                return v;
-            };
-            const std::string vendor = read("/sys/class/dmi/id/sys_vendor"), product = read("/sys/class/dmi/id/product_name");
-            const bool isDeck = vendor == "Valve" && (product == "Jupiter" || product == "Galileo");
+            const std::string vendor = ReadDmiLine("/sys/class/dmi/id/sys_vendor"), product = ReadDmiLine("/sys/class/dmi/id/product_name");
+            const bool isDeck = IsSteamDeckDmi(vendor, product);  // video/steam_device.h
             const char* v = std::getenv("NFSMW_HFR_DECK");
             if (isDeck)
                 fprintf(stderr, "[hfr] a Steam Deck (%s): Smooth Motion %s\n", product.c_str(),

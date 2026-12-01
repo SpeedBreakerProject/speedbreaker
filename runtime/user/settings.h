@@ -60,13 +60,20 @@ namespace settings
         Mipmaps,
         InternalResolution,
         ShadowResolution,
+        ShadowEdges,     // the sun shadow's edges: Smooth (PCF) or Classic (gpu/shadow_auto.h ShadowEdgesSmooth)
+        SharpUi,         // Sharper UI: the front end's magnified art reconstructed (gpu/sharp_ui.h)
+        MovieUpscaling,  // how movies are enlarged while they play at 1x (video/upscale.h MoviePass)
         MotionBlur,    // the game's blur pass (gpu/renderer's ShaderOverride): Original, Off or Per-object
         WindowWidth,   // hidden: the window's size, remembered between runs
         WindowHeight,  // hidden
+        // Hidden: 1 once MigrateShadowResolution turned a pre-v0.2.4 file's
+        // Shadow Resolution 1x into Auto (0 in every other file).
+        ShadowResolutionVersion,
         // Audio
         MasterVolume,
         Mute,
         MuteInBackground,
+        Speakers71,  // 7.1 Speakers: the surrounds on both pairs of a 7.1 output (apu/speaker_layout.h)
         // Input
         StickDeadzone,
         TriggerDeadzone,
@@ -140,8 +147,10 @@ namespace settings
         // Advanced
         AsyncShaders,
         PerformanceOverlay,
+        UpdateCheck,  // Check for Updates at Startup (update/updater.h); the menu shows it after Check for Updates
         // Game (the [game] table)
         GameLanguage,  // game/language.cpp: the game's language, game::language's ids (English = 0)
+        BlackEdition,  // game/black_edition.h: the disc's Black Edition content (GitHub #100); at launch
         Count
     };
     constexpr size_t kCount = size_t(Id::Count);
@@ -166,8 +175,16 @@ namespace settings
     // screen area the picture covers (see renderer).
     constexpr int32_t kResolutionAuto = 0;
     // Shadow Resolution: the independent scale of the 1600x1600 sun shadow map,
-    // in half steps (2: 1x, 3: 1.5x, 4: 2x).
-    constexpr int32_t kShadowResolutionDefault = 2;
+    // in half steps (2: 1x, 3: 1.5x, 4: 2x); Auto (the default since v0.2.4,
+    // GitHub #90) is 2x while the scene renders at 2x or more, else 1x
+    // (gpu/shadow_auto.h).
+    constexpr int32_t kShadowResolutionAuto = 0;
+    constexpr int32_t kShadowResolutionDefault = kShadowResolutionAuto;
+    // Shadow Edges (GitHub #90): Smooth weights each sun shadow test across
+    // the map's texels (PCF: gpu/shader_translator.h), Classic tests as the
+    // 360 did; Auto is Classic on a Steam Deck, Smooth everywhere else
+    // (gpu/shadow_auto.h).
+    enum class ShadowEdgesMode : int32_t { Auto = 0, Smooth = 1, Classic = 2 };
     // Motion Blur: the game's own (1), none (0), or the per-object blur from motion vectors (2).
     constexpr int32_t kMotionBlurOriginal = 1;
     constexpr int32_t kMotionBlurOff = 0;
@@ -178,6 +195,10 @@ namespace settings
     // taller view (Vert+, down to 4:3). Only a screen within 1% of 16:9 keeps
     // the 16:9 frame (video::kTallMinStretch). Widescreen: 16:9 with bars.
     enum class AspectMode : int32_t { Auto = 0, Widescreen = 1 };
+    // Movie Upscaling (video/upscale.h): Original is the Upscaling setting's
+    // pass, as before; Sharper is FSR 1's EASU with a light RCAS where FSR 1
+    // is offered, a clamped Lanczos where it isn't (iPhone, iPad).
+    enum class MovieUpscalingMode : int32_t { Original = 0, Sharper = 1 };
     // Anisotropy: 1 (off), 2, 4, 8, 16, or one of these.
     constexpr int32_t kAnisotropyAuto = 0;   // 16x on a discrete GPU or an M-series iPad, 4x on other integrated ones
     constexpr int32_t kAnisotropyGame = -1;  // each texture's own setting, as on the 360
@@ -346,6 +367,15 @@ namespace settings
     // (user/version_check.h). "" when the file has none (a new player, or a
     // build from before versions were recorded).
     std::string LastVersion();
+    // Once, after Load and before the launch records its version (GitHub
+    // #90): a file whose last_version is before 0.2.4 and that holds Shadow
+    // Resolution 1x, the default before Auto (a save writes every option, so
+    // the old default reads as a choice), takes Auto, is marked with the
+    // hidden ShadowResolutionVersion 1 and is saved at once. 1.5x and 2x,
+    // files at 0.2.4 or later, files without a version and a marked file
+    // are left as they are, so a 1x chosen since stays 1x. True when it
+    // changed the file's value (logged).
+    bool MigrateShadowResolution();
     // The last Load() found a settings.toml (whether or not it loaded).
     bool FileFound();
     // Main thread, after Load(): records `version` as the one that ran last,

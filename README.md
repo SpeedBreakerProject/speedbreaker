@@ -62,19 +62,23 @@ and a settings menu you can open mid-race.
 
 - **Up to 4K.** The 3D scene renders at 1x, 1.5x, 2x or 3x the console's 720p (1.5x is 1080p,
   3x is 3840x2160). *Auto* picks a scale for your screen and device.
-- **Ultrawide done right.** On 21:9 screens the view gets wider instead of stretched, and the
-  HUD and the rear-view mirror stay in place. A 4:3 iPad, a 3:2 screen or the 16:10 screens of
-  the Steam Deck and many Macs show more above and below instead, and fill the screen at their
-  own resolution: a Steam Deck renders 1280x800 at 1x, pixel for pixel.
+- **Ultrawide done right.** On 21:9 screens the view gets wider instead of stretched, the HUD
+  and the rear-view mirror stay in place, and the sun's shadows reach the screen's edges. A 4:3
+  iPad, a 3:2 screen or the 16:10 screens of the Steam Deck and many Macs show more above and
+  below instead, and fill the screen at their own resolution: a Steam Deck renders 1280x800 at
+  1x, pixel for pixel.
 - **Up to 60 fps,** locked to your 60 Hz display. You can also pick a steady 30 at full game
   speed, or *Auto*, which drops to 30 only while a device is hot or can't hold 60. On a Mac with
   a 120 Hz screen, and on a SteamOS or Linux PC with a 120 Hz or 90 Hz one, *Smooth Motion* draws
   up to 120 fps (off by default; not on the Steam Deck).
 - **Two-player split screen** (Quick Race > Split Screen), with two controllers.
+- **Cops in Quick Race (new).** A Cops row in Custom Race's race options (Off by default) puts the
+  police in Circuit, Sprint, Lap Knockout and Speedtrap races, in single player.
 - **USB steering wheels (experimental).** Tested with a Logitech G29 on a Mac, force feedback
   included; the steering feel is still being tuned.
 - **Two discs: USA and European (PAL) Spanish.** One app plays either; the PAL disc brings its
   Spanish movies and police radio, and installs beside a USA install, each with its own saves.
+  The German (PAL) disc plays in a [build from source](#building-from-source) (new).
 - **Ten languages.** English, French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish
   and Finnish, from the disc's own text (Settings > Game > Language). On the USA disc the movies
   and the speech stay in English; on the PAL disc they're Spanish.
@@ -91,16 +95,18 @@ and a settings menu you can open mid-race.
 - **A guided installer.** It finds your disc image, checks that it is the right game, and
   verifies all 49 files as it copies them. An interrupted install never leaves a broken game.
 - **Your controller, or the keyboard.** Controllers work as an Xbox 360 pad, with hot-plugging
-  and rumble support. Every keyboard control can be reassigned in the settings.
+  and rumble support; with more than one connected, the one you last pressed is player 1. Every
+  keyboard control can be reassigned in the settings.
 - **A settings menu that pauses the game.** Open it with F1, Back + Start, or a three-finger
   tap. Every change applies at once, and *Quit Game* leaves the game from a controller too.
 - **Suspend and resume on iPhone and iPad.** Switch away and the game freezes; come back and it
   carries on where it stopped.
 - **One-button bug reports.** Logs, settings and a screenshot go into one zip file. Nothing is
   uploaded, and you decide what to send.
-- **Check for Updates.** One press in the settings asks GitHub whether a newer release is out,
-  shows what changed and opens the download page (or shows it as a QR code for your phone).
-  Nothing is checked online unless you press Check for Updates.
+- **Update notices.** Once at each launch, SpeedBreaker asks GitHub whether a newer release is
+  out; if so, a short notice says so, and the settings show what changed and open the download
+  page (or show it as a QR code for your phone). Only the question goes out. Turn it off with
+  Settings > Advanced > Check for Updates at Startup; Check for Updates still works by hand.
 
 <table>
   <tr>
@@ -129,9 +135,9 @@ belongs to its owners.</sub>
 | **Steam Deck** and **Steam Machine** (SteamOS) | [Download][dl-steamos-x86_64]<br>`SpeedBreaker-steamos-x86_64.tar.xz` | Steam Deck OLED (SteamOS 3.9.2). Steam Machine (SteamOS 3.8) on a 3440x1440 ultrawide. The Steam Deck LCD hasn't been tested yet. |
 | **Steam Frame** (SteamOS, arm64) | [Download][dl-steamos-arm64]<br>`SpeedBreaker-steamos-arm64.tar.xz` | Steam Frame (SteamOS 0.3.0). It plays as a big flat screen in the headset; it is not a VR mode. |
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
-| **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac build. |
+| **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.1-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | A laptop with Intel UHD Graphics (60 Hz). NVIDIA, AMD and recent Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.7-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
 | **Android** | Coming soon | |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
@@ -163,7 +169,10 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 - **Windows (beta):** Windows 10 or 11, 64-bit; a CPU with AVX2 (Intel Haswell from 2013 or
   newer, or any AMD Ryzen); a Vulkan 1.2 graphics card with a current driver.
 - **Mac:** Apple silicon and **macOS 15** (Sequoia) or later. The app won't open on older
-  versions of macOS, and there is no Intel Mac build.
+  versions of macOS. There is no Intel Mac download. An Intel Mac with macOS 15 or later and a CPU
+  with AVX2 (Haswell or newer) can [build it from source](#building-from-source), with MoltenVK
+  1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player runs it on one with an
+  AMD Radeon RX 6600 XT, and we have no Intel Mac to test on. Intel graphics haven't been tested.
 - **iPhone and iPad:** iOS or iPadOS 17 or later, on an A15-class chip or newer (iPhone 13 and
   later, M-series iPads), and a controller or keyboard. Devices with less memory than the tested
   ones are untested.
@@ -193,7 +202,7 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 - **Mac:** drag the new SpeedBreaker into Applications, choose **Replace**, then allow it once more with **Open Anyway** (see [Mac setup](#mac)).
 - **Steam Deck, Steam Machine, Steam Frame and Linux:** unpack the new download over the old folder (`~/Games/SpeedBreaker`); your Steam shortcut keeps working.
 - **Windows (beta):** extract the new zip into a new folder, run it from there, then delete the old folder.
-- **Everywhere:** your saves, settings and the installed game are kept, and no disc image is needed. Settings > Advanced > **Check for Updates** says when there's a new release, and so does GitHub's **Watch > Custom > Releases**.
+- **Everywhere:** your saves, settings and the installed game are kept, and no disc image is needed. SpeedBreaker says when there's a new release as it starts (Settings > Advanced > **Check for Updates at Startup**; **Check for Updates** asks by hand), and so does GitHub's **Watch > Custom > Releases**.
 
 ## Setup by platform
 
@@ -286,6 +295,10 @@ SpeedBreaker plays as a big flat screen in the headset. It is not a VR mode.
 - **Settings:** press **Menu + View** together.
 - **Frame rate:** set **Display > Frame Rate** to **30 fps** for smooth play. In the headset,
   the VR compositor shares the graphics chip. The game keeps its full speed at 30.
+- **Graphics driver:** `speedbreaker.sh` asks the Frame's graphics driver to draw straight to
+  memory instead of through the chip's tile memory, which is faster for this game (`last-run.log`
+  says so). To leave the driver its own choice, set the shortcut's launch options to
+  `NFSMW_TURNIP_SYSMEM=0 %command%`.
 - **Uninstall:** as on the [Steam Deck](#steam-deck-and-steam-machine).
 
 ### Linux
@@ -310,16 +323,18 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 ### Windows (beta)
 
-The Windows version is a **beta**: so far it has been tested on one laptop with Intel UHD
-Graphics and a 60 Hz screen. Download `SpeedBreaker-0.2.1-windows-x64-beta.zip` from the
-[Releases page][all-releases], right-click it, choose **Extract All**, and double-click
+The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
+Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
+Download `SpeedBreaker-0.2.7-windows-x64-beta.zip` from the [Releases page][all-releases],
+right-click it, choose **Extract All**, and double-click
 `SpeedBreaker.exe` in the extracted folder (not inside the zip). SpeedBreaker isn't signed, so
 Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
 (Smart App Control, where it's on, offers no Run anyway.) The installer then works as on the
 other platforms: it looks for your `.iso` in your user folder, Downloads, Desktop, Documents and
 Games and on your other drives, or takes one (or an extracted disc folder) you browse for, and
 puts the game in `%LOCALAPPDATA%\SpeedBreaker`, where your saves, settings and logs go too.
-`README.txt` in the zip has the details. **Check for Updates** isn't available on Windows yet.
+`README.txt` in the zip has the details. **Check for Updates** works on Windows too (new): it
+tells you about the next beta as well.
 
 Please [report](#reporting-a-bug) how it runs, especially on NVIDIA, AMD and Intel Arc
 graphics and on 120 or 144 Hz monitors, with "Windows beta" in the issue's title. Windows
@@ -404,10 +419,13 @@ is B, Square is X and Triangle is Y.
 | Right stick | Right stick | O / L up and down, K / ; left and right |
 | Stick clicks | Press a stick in | Z (left), C (right) |
 
-- One player, one controller: the first one connected is used, and you can plug one in at any
-  time. The keyboard always works as well.
+- One player: with more than one controller connected, the one you last pressed (a button, a
+  trigger or a stick) is player 1, so a docked Steam Deck answers the pad in your hands. Drift and
+  a resting trigger never count. You can plug one in at any time, and the keyboard always works
+  as well.
 - **Split screen** (Quick Race > Split Screen): the second controller joins at "Player 2 press
-  START" and drives the second half of the screen. If a player's controller disconnects, the
+  START" and drives the second half of the screen; player 1 keeps the controller used before
+  split screen began. If a player's controller disconnects, the
   game pauses and says so until it's back. It renders at most what Internal Resolution's Auto
   would for your screen, so it holds 60 fps; single player keeps your setting.
 - **A steering wheel** (experimental) is used instead of a controller while both are plugged in:
@@ -453,7 +471,7 @@ switcher).
 |---|---|---|
 | Fullscreen | On / Off | Off: a 1280x720 window you can resize. The game always starts as set here; on a Mac, the window's green button switches only until you quit, and the row then says NOW FULLSCREEN or NOW WINDOWED. Always on in SteamOS Game Mode. Not shown on iPhone and iPad, which are always full screen. |
 | V-Sync | On / Off | On. Off can tear, but shows frames sooner. |
-| Frame Rate | Auto / 60 fps / 30 fps | 60 fps on most devices. 30 fps keeps the game at full speed. Auto runs at 60, or at a steady 30 while the device is hot or can't hold 60. |
+| Frame Rate | Auto / 60 fps / 30 fps | 60 fps on most devices. 30 fps keeps the game at full speed. Auto runs at 60, or at a steady 30 while the game can't hold 60 (on iPhone, iPad and Mac also at once when the system reports the device as critically hot); at 30 it tries 60 again after a few minutes. |
 | Smooth Motion | On / Off | Off. On a Mac with a 120 Hz screen: up to 120 fps; on a SteamOS or Linux PC, 120 fps at 120 Hz and 90 at 90 Hz (it drops to an even 60 whenever pictures can't be shown on time; not on the Steam Deck). The game still runs at 60 steps a second, as on the console, and draws one more picture between each two; the controls answer a few milliseconds later. Heavy scenes ease off, down to an even 60 for a while. Takes effect the next time the game starts. Shown only where it works. |
 | Screen Resolution | Full / 75% | Full. iPhone and iPad only: 75% is slightly softer and saves graphics work. |
 | Aspect Ratio | Fill Screen / 16:9 | Fill Screen: wider screens get a wider view; 4:3, 3:2 and 16:10 screens (the Steam Deck, many Macs) a taller one. Since v0.1.9 the game renders the screen's own shape: a Steam Deck draws 1280x800 at 1x, a 1920x1200 screen 1920x1200 at 1.5x. 16:9 always shows the classic picture with bars. |
@@ -476,20 +494,30 @@ then Yes, puts it back.
 | Anti-Aliasing | On / Off | On |
 | Upscaling | Bicubic / Bilinear / FSR 1 | Bicubic. FSR 1 (AMD FidelityFX Super Resolution 1) keeps curves, wires and diagonals smooth when the picture is enlarged a lot, such as 1x on a 1440p or 4K screen; it is used only when the picture is enlarged, costs a little more GPU time, and makes foliage look slightly painted. Not on iPhone and iPad. |
 | Sharpening | 0.00 to 1.00 | 0.30 (0 turns it off). With FSR 1, the share of its sharpening pass's full strength. |
-| Anisotropic Filtering | Auto / Off / 2x / 4x / 8x / 16x / Original | Auto: 16x on dedicated graphics cards and M-series iPads, 4x elsewhere. Original uses each texture's own setting, as on the 360. |
+| Anisotropic Filtering | Auto / Off / 2x / 4x / 8x / 16x / Original | Auto: 16x on dedicated graphics cards and M-series iPads, and on a Mac at 1x Internal Resolution; 4x elsewhere. Original uses each texture's own setting, as on the 360. |
 | Mipmaps | On / Off | On, so distant textures don't shimmer |
 | Internal Resolution | Auto / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone and iPad, Auto always picks 1x. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
-| Shadow Resolution | 1x / 1.5x / 2x | 1x (1600x1600), as on the Xbox 360. 1.5x and 2x draw the sun's shadow map larger for sharper shadow edges, at more GPU time and memory. |
+| Shadow Resolution | Auto / 1x / 1.5x / 2x | Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x; always 1x on Steam Deck and Steam Frame. Auto shows the shadow map size it picked, for example "Auto (3200x3200)", or "Auto (3600x1600)" on a Mac. 1x (1600x1600) is the Xbox 360's map size, now spread over the whole picture so shadows reach its sides (a little softer than on the 360). 1.5x and 2x draw the sun's shadow map larger for sharper shadow edges, at more GPU time and memory. A 1x saved by an earlier version becomes Auto once, after the update. |
+| Shadow Edges | Auto / Smooth / Classic | Auto: Smooth everywhere except the Steam Deck. Smooth softens the stair steps along the edges of car, building and pole shadows; Classic keeps the edges as the Xbox 360 drew them. On the Steam Deck, Auto is Classic because the busiest city scenes would otherwise drop an occasional frame; you can still choose Smooth there. The change takes effect at once, without a restart. |
+| Sharper UI | On / Off | On. Above 1x Internal Resolution, the menus' and the HUD's text, icons and panels are enlarged with a sharper filter instead of a blur, so they look crisper on 1440p and 4K screens. Where the finished picture is then enlarged to the screen by an uneven factor (for example 1440p to 4K), the UI's pixels also take FSR 1's edge-aware upscale and skip the anti-aliasing pass. The art, layout and colors are the game's own; at 1x on a 16:9 screen it changes nothing. |
+| Movie Upscaling | Original / Sharper | Sharper: the game's 720p movies (the intro and the cutscenes) are enlarged with a sharper, edge-aware filter: FSR 1's upscale where the movie reaches the screen at 1x, the same filter as Sharper UI above 1x, and a Lanczos filter on iPhone and iPad at 1x. Original keeps the movies as before. |
 
 **Game:** Language (English): French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish or
 Finnish switch the menus and the race text (European languages show km/h) the next time the game
 starts. The text comes from the disc's own files; the movies and the speech stay in the disc's
 language (English on the USA disc, Spanish on the PAL one). The PAL disc starts in Spanish.
 The line under the row says what your installed files give the language you choose. Not shown on
-iPhone and iPad.
+iPhone and iPad. Black Edition (Off; on iPhone and iPad too) turns on the Black Edition content the
+original disc already holds, with no mod: ten more bonus cars, a circuit, two sprints and the Black
+Edition Challenge. It takes effect the next time the game starts. A save made with it on still
+loads with it off; that content is hidden again.
 
-**Audio:** Master Volume (100%), Mute (Off), and Mute in Background (Off), which silences the
-game while its window isn't in front.
+**Audio:** Master Volume (100%), Mute (Off), Mute in Background (Off), which silences the
+game while its window isn't in front, and 7.1 Speakers (Off). The game's sound is 5.1, so on a
+7.1 speaker system one pair of surround speakers stays silent; with 7.1 Speakers on, the two
+surround channels play on both the side and the rear pair, each a little quieter so the total
+stays the same. It changes nothing on outputs that aren't 7.1, and the line under the setting
+says whether yours is.
 
 **Input:** Stick Deadzone (8%; raise it if the car steers by itself), Trigger Deadzone (2%), and
 Vibration (On).
@@ -506,8 +534,10 @@ other than the G29: both ends of its turn, each pedal, then a button for each co
 
 **Advanced:** Asynchronous Shaders (On: an object is skipped for a frame or two while its shader
 compiles, instead of the game stuttering), Performance Overlay (Off: fps, frame times, and CPU
-and GPU time per frame), **Save Bug Report**, and **Check for Updates** (the only thing that goes
-online, and only when you press it). The page also shows which build you're running.
+and GPU time per frame), **Save Bug Report**, Check for Updates at Startup (On: once at each
+launch the game asks GitHub whether a newer release is out; only the question goes out), and
+**Check for Updates** (the same question, when you press it). Nothing else goes online. The page
+also shows which build you're running.
 
 </details>
 
@@ -533,8 +563,9 @@ online, and only when you press it). The page also shows which build you're runn
   pixels of 2x.
 - **On iPhone and iPad,** keep Internal Resolution at Auto (1x). On the tested iPad Pro (M2), 2x
   is too slow for races. The iPhone 18 Pro Max holds 60 fps at 1.5x, but on a cable it reached
-  iOS's "serious" heat level in about nine minutes (1x did in about six), and Frame Rate Auto then
-  drops to 30. Screen Resolution 75% saves more.
+  iOS's "serious" heat level in about nine minutes (1x did in about six). Since v0.2.6, Frame Rate
+  Auto keeps 60 there for as long as the game holds it, and drops to 30 when it can't. Screen
+  Resolution 75% saves more.
 - **Docked Deck or Steam Machine:** set the shortcut's Game Resolution to Native.
 - **See what's happening:** Settings > Advanced > Performance Overlay.
 
@@ -547,8 +578,10 @@ your own disc, and SpeedBreaker checks it file by file.
 **Which version of the game do I need?**
 The Xbox 360 **USA release (NTSC-U, English)** or the **European (PAL) release with Spanish
 movies and speech** (since v0.2.0). The installer checks your image and tells you which one it
-found, or that it's a different version. Other PAL discs (German and the rest), Japanese discs and
-re-releases have different code, so the installer refuses them for now. Installing one disc
+found, or that it's a different version. The **German (PAL) disc** runs in a build made from source
+with its code (`ppc-pal-de/`, [Building from source](#building-from-source) step 2); the downloads don't
+include it yet, and their installer says so. Other PAL discs, Japanese discs and re-releases have
+different code, so the installer refuses them for now. Installing one disc
 beside the other keeps both installs. Both discs hold the game's text in ten languages: pick one
 in Settings > Game > Language. Games on Demand packages aren't supported, and no title update is
 used.
@@ -556,7 +589,9 @@ used.
 **Does it work with the PC version of the game?**
 No. SpeedBreaker is built from the Xbox 360 version and installs only from the Xbox 360 USA or
 European (PAL) Spanish disc.
-PC copies of *Most Wanted*, including the Black Edition, aren't supported.
+PC copies of *Most Wanted*, including the Black Edition, aren't supported. Since v0.2.7, the
+Black Edition content that the Xbox 360 disc already holds can be turned on in Settings > Game >
+Black Edition.
 
 **Is this an emulator?**
 No. It's a static recompilation: the game's Xbox 360 code was translated ahead of time into a
@@ -567,16 +602,32 @@ game expects from the Xbox 360: its system software, graphics, audio and control
 No. 60 fps is the game's own cap.
 
 **Can I bring my Xbox 360 saves?**
-No. Xbox 360 saves can't be imported, so your career starts fresh.
+Yes, since v0.2.6, and saves from another install too. Quit SpeedBreaker, put the save in the
+save folder, and start the game again. It takes an Xbox 360 save package, the save file taken out
+of one, a save's folder copied without the small file that goes beside it, and the `454107D9`
+folder the Xenia emulator keeps its saves in. A save comes in only if it passes the game's own
+checks, the ones it runs on its own saves. The save folder is
+`~/Library/Application Support/SpeedBreaker/save` on a Mac, `~/.local/share/speedbreaker/save` on
+SteamOS and Linux (`data/save` in [portable mode](#steam-deck-and-steam-machine)), and
+`%LOCALAPPDATA%\SpeedBreaker\save` on Windows; with a German or Spanish PAL disc it's
+`save-pal-de` or `save-pal-es` instead of `save`. On iPhone and iPad, put it in **Files > On My
+iPhone (or iPad) > SpeedBreaker**, where the disc image goes. What you put in moves to an
+`imported` folder there, a save that's already there under the same name is never replaced, and
+`import-log.txt` there says what came in and what didn't.
 
 **The installer refused my image. Why?**
 It always says what to do. The usual causes:
 
 - *Another game, or an unsupported version:* it isn't the USA or the European (PAL) Spanish disc.
+  The German disc is refused by a build without its code (see above).
 - *Truncated image:* most often a copy cut off at 4 GB by a FAT32 drive. Copy it again from your
   own backup, onto a drive that can hold files over 4 GB.
 - *Not a disc image,* a Games on Demand package, or a video-only DVD image.
 - *Missing or corrupt files:* make a new backup from your disc.
+
+Since v0.2.7, when the installer finds nothing it can install, it also lists an `.iso` that isn't
+an Xbox 360 game's image, in grey, as "Not an Xbox 360 disc" or "Unsupported format", and says
+which disc SpeedBreaker needs.
 
 **My Mac says SpeedBreaker can't be opened.** Use **Open Anyway** in System Settings > Privacy &
 Security (see [Mac setup](#mac)), again after each update. SpeedBreaker needs macOS 15 (Sequoia)
@@ -645,7 +696,7 @@ SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
 2. A notice says where the zip file went: your **Desktop** (on SteamOS, pick it up in Desktop
    Mode, or in the Desktop app on a Steam Frame), the **SpeedBreaker** folder in the Files app on
    iPhone and iPad, or the data folder above when there is no Desktop. Its name says which
-   version you were running, for example `speedbreaker-bug-report-v0.2.1-<date>_<time>.zip`.
+   version you were running, for example `speedbreaker-bug-report-v0.2.7-<date>_<time>.zip`.
 3. Open an [issue][issues], attach the zip, and say what you were doing, what you expected, what
    happened, and roughly how long into the session it happened.
 
@@ -663,8 +714,9 @@ pull requests are handled.
 - **Languages:** the movies and the speech (the police radio, the voices in the scenes) stay in
   the disc's language in every language: English on the USA disc, Spanish on the PAL one. Fan
   translations aren't supported.
-- **Discs:** only the USA and the European (PAL) Spanish discs install; German and the other PAL
-  discs are still to come.
+- **Discs:** only the USA and the European (PAL) Spanish discs install with the downloads; the
+  German one needs a build from source with its code ([Building from source](#building-from-source) step 2), and the
+  other PAL discs are still to come.
 - **Smooth Motion on SteamOS and Linux:** offered only at 120 Hz and 90 Hz, and not on the Steam
   Deck, where busy scenes can't keep up and it would ghost.
 - **Steering wheels are experimental:** the steering feel is still being tuned; see
@@ -742,6 +794,12 @@ The supported executable is 3,936,256 bytes, with SHA-256
   `scripts/macos/build_deps.sh`, for macOS 15 like the release (step 3). Homebrew's bottles of
   them (`brew install sdl3 vulkan-loader vulkan-headers glslang spirv-tools`) also work, for an
   app that runs only on the macOS you build on (step 3).
+- **Intel Mac** (community-tested): `build_deps.sh` builds for Apple silicon only, so use
+  Homebrew's libraries (Homebrew is in `/usr/local` there): `brew install llvm lld cmake ninja
+  nasm sdl3 vulkan-loader vulkan-headers glslang spirv-tools`. Take MoltenVK 1.4.2 from the
+  [Khronos release](https://github.com/KhronosGroup/MoltenVK/releases); Homebrew's `molten-vk`
+  works too when `brew info molten-vk` says 1.4.2 or newer. With MoltenVK 1.2.x the movies play
+  solid green. In step 2, run `LLVM=/usr/local/opt/llvm/bin scripts/setup_tools.sh`.
 - **SteamOS:** build inside an Arch Linux distrobox (podman and distrobox ship with SteamOS). The
   development launcher, `scripts/steamos/speedbreaker.sh`, expects the container to be called
   `nfsmw-build`:
@@ -789,6 +847,15 @@ shasum -a 256 game/files-pal-es/default.xex
 # must print aad15fc218d034de3131f746e0b763dd8049a40dd676efc87667fcaf4fc72694
 tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-es/nfsmw.toml tools/XenonRecomp/XenonUtils/ppc_context.h
 python3 scripts/region_ppc.py ppc-pal-es pal_es
+
+# Optional, for the German (PAL) disc too, the same way (ppc-pal-de/; without it the build refuses
+# that disc). docs/REGION_PAL_DE.md says how its tables were made.
+mkdir -p game/files-pal-de ppc-pal-de
+tools/extract-xiso/build/extract-xiso -d game/files-pal-de -x /path/to/your-german-backup.iso
+shasum -a 256 game/files-pal-de/default.xex
+# must print 23ece29d18724ea28971d52f936964d127148bd2359ff24795da7442b9069bf4
+tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-de/nfsmw.toml tools/XenonRecomp/XenonUtils/ppc_context.h
+python3 scripts/region_ppc.py ppc-pal-de pal_de
 ```
 
 #### 3. Build
@@ -808,6 +875,14 @@ cmake -S . -B build/main -G Ninja -DCMAKE_BUILD_TYPE=Release \
 # (or, with Homebrew's libraries instead of build_deps.sh, an app for your own macOS only: the
 #  same cmake line with -DCMAKE_OSX_DEPLOYMENT_TARGET=<your macOS, e.g. 26.0> instead of the last
 #  two options; make_app.py names the version if it's wrong)
+
+# Intel Mac (Homebrew's LLVM and libraries in /usr/local; on a macOS newer than 15, add
+# -DCMAKE_OSX_DEPLOYMENT_TARGET=<your macOS>; SB_MOLTENVK names the Khronos release's
+# libMoltenVK.dylib, or Homebrew's as here)
+cmake -S . -B build/main -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=/usr/local/opt/llvm/bin/clang \
+  -DCMAKE_CXX_COMPILER=/usr/local/opt/llvm/bin/clang++ \
+  -DCMAKE_PREFIX_PATH=/usr/local -DSB_MOLTENVK=/usr/local/opt/molten-vk/lib/libMoltenVK.dylib
 
 ninja -C build/main SpeedBreaker
 ```

@@ -6,16 +6,21 @@
 // works too (a click selects a row, its arrows change it, the tabs turn
 // pages), and touch as the mouse (on iOS a drag scrolls the rows: ui.cpp).
 // Advanced also has Save Bug Report (report/bug_report.cpp), Check for
-// Updates (update_dialog.cpp), the build's identity (version and commit) and
-// the legal notice. The footer's last button is Quit Game, which asks first
-// (quit_game.h; not on iPhone or iPad).
+// Updates (update_dialog.cpp) with Check for Updates at Startup under it,
+// the build's identity (version and commit) and the legal notice. The
+// footer's last button is Quit Game, which asks first (quit_game.h; not on
+// iPhone or iPad); while a check (at startup or pressed) has found a newer
+// version, its first is "Update to v0.2.5", on every page, which opens the
+// update dialog with it.
 #include <stdafx.h>
 #include "ui.h"
 #include "quit_game.h"
 
+#include <apu/audio.h>       // the 7.1 Speakers row's note: the output's channels
 #include <game/language.h>  // the Language row's note: what the installed files give
 #include <gpu/renderer.h>    // Internal Resolution's labels: what each entry renders now
 #include <report/report.h>
+#include <update/updater.h>  // the footer's "Update to v0.2.5"
 #include <user/settings.h>
 #include <hid/key_map.h>     // the Controls page: one row per control, two keys each
 #include <hid/wheel.h>       // the Wheel page: the device, its pedals and what they read
@@ -97,8 +102,8 @@ namespace ui
         {
             if (c == Category::Wheel)
                 return hid::wheel::Found();
-            if (c == Category::Game)  // its one row, Language, isn't shown on iPhone and iPad
-                return !settings::Info(Id::GameLanguage).hidden;
+            if (c == Category::Game)  // Language isn't shown on iPhone and iPad; Black Edition is, everywhere
+                return !settings::Info(Id::GameLanguage).hidden || !settings::Info(Id::BlackEdition).hidden;
 #if defined(__APPLE__) && TARGET_OS_IOS
             if (c == Category::Controls)
                 return SDL_HasKeyboard();
@@ -173,16 +178,27 @@ namespace ui
         // log says), but Internal Resolution's entries name the size they
         // render for the picture on this screen now ("1x (1280x800)" on a
         // Steam Deck filled; the table's "1x (720p)" is a 16:9 screen's),
-        // and Auto what it picked. No window: the table's.
+        // and Auto what it picked. Shadow Resolution's Auto names the map
+        // size it picked ("Auto (3600x1600)" on a Mac, "Auto (3200x3200)" on
+        // other GPUs at 2x), Shadow Edges' Auto its look ("Auto (Classic)"
+        // on a Steam Deck). No window: the table's.
         std::string ValueText(const settings::Option& o, double value)
         {
             std::string text = settings::FormatValue(o.id, value);
-            if (o.id == Id::InternalResolution && text != "?")
+            if (text == "?")
+                return text;
+            if (o.id == Id::ShadowEdges && int32_t(value) == int32_t(settings::ShadowEdgesMode::Auto))
+                return std::format("{} ({})", text, gpu::renderer::SmoothShadowEdges(int32_t(value)) ? "Smooth" : "Classic");
+            if (o.id == Id::InternalResolution || (o.id == Id::ShadowResolution && int32_t(value) == settings::kShadowResolutionAuto))
             {
                 uint32_t regionW = 0, regionH = 0;
                 video::FrameRegion(regionW, regionH);
-                if (regionW && regionH)
+                if (!regionW || !regionH)
+                    return text;
+                if (o.id == Id::InternalResolution)
                     return video::ResolutionLabel(text, gpu::renderer::InternalResolutionScale(int32_t(value), regionW, regionH));
+                const gpu::RenderScale shadow = gpu::renderer::ShadowResolutionScale(int32_t(value), regionW, regionH);
+                return std::format("{} ({}x{})", text, shadow.x.Size(1600), shadow.y.Size(1600));
             }
             return text;
         }
@@ -830,6 +846,31 @@ namespace ui
                     ImGui::TextDisabled("Changes take effect the next time the game starts.");
                 return;
             }
+            // Black Edition: what it adds, then when it applies (at launch, as
+            // Language: the game's flag is set before any of its code runs).
+            if (o.id == Id::BlackEdition)
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                ImGui::TextWrapped("%s", o.description);
+                ImGui::PopStyleColor();
+                if (const char* env = settings::EnvOverride(o.id))
+                    ImGui::TextDisabled("%s sets this for this run: %s. The choice here is saved for later runs.", env,
+                        ValueText(o, settings::GetValue(o.id)).c_str());
+                else if (settings::RestartPending(o.id))
+                {
+                    PushAccentText();
+                    ImGui::TextUnformatted("Takes effect the next time the game starts.");
+                    PopAccentText();
+                }
+                else
+                    ImGui::TextDisabled("Changes take effect the next time the game starts.");
+                return;
+            }
+            // 7.1 Speakers: what it does, then (below) what this output is.
+            // (Other rows show only the line below: their descriptions have
+            // been left out of the help line since the Controls page, PR #12.)
+            if (o.id == Id::Speakers71)
+                ImGui::TextWrapped("%s", o.description);
             // The experiment's finer scale wins over Screen Resolution's.
             if (float scale = video::PresentScaleOverride(); o.id == Id::PresentScale && scale > 0.0f)
                 ImGui::TextDisabled("NFSMW_PRESENT_SCALE sets %.2f for this run.", double(scale));
@@ -848,6 +889,20 @@ namespace ui
                 ImGui::TextDisabled("This screen shows 60 pictures a second: nothing to add here.");
             else if (o.id == Id::Hdr || o.id == Id::HdrFormat || o.id == Id::HdrStrength || o.id == Id::HdrPaperWhite)
                 ImGui::TextDisabled("In use: %s.", video::HdrStatus());
+            // What this output is, so a 7.1 owner can tell it applies.
+            else if (o.id == Id::Speakers71)
+            {
+                const int channels = apu::OutputChannels();
+                if (apu::SurroundOnBothPairs())
+                    ImGui::TextDisabled("In use: 7.1, the surround channels on both pairs.");
+                else if (channels == 8)
+                    ImGui::TextDisabled("This output is 7.1 (8 channels).%s",
+                        settings::GetBool(o.id) ? "" : " Off: one of its surround pairs is silent.");
+                else if (channels > 0)
+                    ImGui::TextDisabled("This output has %d channel%s, not 7.1: nothing changes here.", channels, channels == 1 ? "" : "s");
+                else
+                    ImGui::TextDisabled("No sound output.");
+            }
             else if (o.apply == settings::Apply::Restart)
                 ImGui::TextDisabled("Changes take effect the next time the game starts.");
             else if (std::string note = o.id == Id::FrameRate ? video::AutoFrameRateNote() : std::string(); !note.empty())
@@ -999,7 +1054,7 @@ namespace ui
                             if (o.category == category && Shown(o))
                                 valueWidth = std::max(valueWidth, ValueWidth(o));
                     if (category == Category::Advanced)
-                        for (const char* text : { "Saving...", "Checking...", UpdateRowValue() })
+                        for (const char* text : { "Saving...", "Checking...", "Couldn't check (offline)", UpdateRowValue() })
                             valueWidth = std::max(valueWidth, ImGui::CalcTextSize(text).x);
                     if (category == Category::Wheel)
                         for (const char* text : { "Start", "17/17" })
@@ -1019,7 +1074,7 @@ namespace ui
                             }
                         else
                             for (const auto& o : settings::Options())
-                                if (o.category == category && Shown(o))
+                                if (o.category == category && Shown(o) && o.id != Id::UpdateCheck)
                                 {
                                     OptionRow(o, valueWidth, focusFirst);
                                     focusFirst = false;
@@ -1030,6 +1085,8 @@ namespace ui
                         {
                             BugReportRow(valueWidth);
                             UpdateRow(valueWidth);
+                            // The startup check's switch, under the button it adds to.
+                            OptionRow(settings::Info(Id::UpdateCheck), valueWidth, false);
                         }
                         ImGui::EndTable();
                     }
@@ -1071,6 +1128,17 @@ namespace ui
         for (const auto& o : settings::Options())
             if (o.category == s_category && (Shown(o) || (o.hidden && hiddenCounts)) && !settings::IsDefault(o.id))
                 anyChanged = true;
+        // A newer version (update/updater.h): first, so Down from the rows
+        // lands on it.
+        if (const std::string update = update::FooterLabel(); !update.empty())
+        {
+            PushAccentText();
+            const bool pressed = ImGui::Button(update.c_str());
+            PopAccentText();
+            if (pressed)
+                ShowUpdateDialog();
+            ImGui::SameLine();
+        }
         ImGui::BeginDisabled(!anyChanged);
         if (ImGui::Button("Reset page"))
             ImGui::OpenPopup("reset");
@@ -1092,8 +1160,13 @@ namespace ui
         {
             // (The Controls page leaves out "D-pad: choose": with Quit Game in the
             // footer its legend was wider than the window and lost "B: close".)
+            // Shorter where the footer's buttons leave less room (the update
+            // button), never cut: "B: close" stays.
             const char* legend = s_category == Category::Controls ? "A: set key   Y: clear   X: default   LB RB: page   B: close"
                                                                  : "D-pad: choose, change   LB RB: page   B: close";
+            for (const char* shorter : { "LB RB: page   B: close", "B: close" })
+                if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(legend).x > ImGui::GetWindowContentRegionMax().x)
+                    legend = shorter;
             float w = ImGui::CalcTextSize(legend).x;
             ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - w));
             ImGui::TextDisabled("%s", legend);

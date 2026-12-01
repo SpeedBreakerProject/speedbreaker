@@ -93,3 +93,12 @@ beta `[build] SpeedBreaker v<version> Windows beta <date> (<commit>): built
 ...`, also shown at the bottom of Settings > Advanced), whether this version
 is new since the last run (`[version] updated from v<a> to v<b>`, or `first
 run`), and describe the machine (`[system] ...`).
+
+## Motion blur integration
+
+Check Graphics > Motion Blur in Original, Off and Per-object modes after a
+renderer update. Change Internal Resolution, Shadow Edges, Sharper UI and Movie
+Upscaling without changing the blur mode: their shader variants must coexist.
+The motion variants keep their velocity texture and sample count while other
+variants compile. `shader_patch_test` covers blur statement replacement with
+both array registers and the AMD driver workaround's scalar registers.

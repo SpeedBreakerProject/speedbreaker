@@ -31,10 +31,21 @@ else()
 endif()
 
 sb_test(block_ranges_test)
+sb_test(shader_patch_test SOURCES ${RT}/gpu/shader_translator.cpp ${RT}/gpu/xenos/ucode.cpp)
 # Where guest memory and the upload ring go (gpu/memory_plan.h, header only).
 sb_test(memory_plan_test)
 # A discrete GPU's PCIe link for the logs (gpu/pcie_link.h, header only; issue #40).
 sb_test(pcie_link_test)
+# Linux's /proc/<pid>/task/<tid>/stat as the [cpu] line reads it (report/proc_stat.h,
+# header only; NFSMW_CPU_LOG on SteamOS, item #71): sample texts, and on Linux this
+# test's own thread.
+sb_test(proc_stat_test)
+# Which of item #71's waiting changes a run starts with (cpu/efficiency_choice.h,
+# header only): Apple all four, a Steam Deck cpspin + lateguard, the Steam Machine
+# cpspin + sleep0 + lateguard, the Steam Frame and other Linux none, NFSMW_EFFICIENCY
+# over all; efficiency.cpp is read to check it uses the rule with video/steam_device.h's
+# Deck and Steam Machine.
+sb_test(efficiency_choice_test ARGS ${RT}/cpu/efficiency.cpp)
 # Deferred shadow resolves (gpu/shadow_lend.h, header only): their decisions,
 # and a model of the renderer's against resolving every time.
 sb_test(shadow_lend_test)
@@ -54,14 +65,34 @@ sb_test(render_scale_test ARGS ${RT}/gpu/renderer.cpp)
 # only): each cut to its own rows at 1x, 1.5x, 2x, 3x and Vert+'s taller y
 # scales, meeting exactly; renderer.cpp is read to check it applies the rules.
 sb_test(split_views_test ARGS ${RT}/gpu/renderer.cpp)
+# The car's environment cube with the samples the game asks for
+# (gpu/cube_aa.h, header only; NFSMW_CUBE_AA, issue #89's rear-view mirror):
+# its target's size, the occlusion weight, the pixels each mode shades;
+# renderer.cpp is read to check it applies the rules.
+sb_test(cube_aa_test ARGS ${RT}/gpu/renderer.cpp)
+# The bloom chain at the scene's scale and the combine's B-spline reads
+# (gpu/bloom.h, header only; NFSMW_BLOOM, GitHub #106; unset: auto): the
+# names, the surfaces and reads each mode changes, the filter's weights, the
+# memory; renderer.cpp is read to check it applies the rules.
+sb_test(bloom_test ARGS ${RT}/gpu/renderer.cpp)
+# GPU markers (gpu/gpu_markers.h, header only; NFSMW_GPU_MARKERS, GitHub #57,
+# #99, #101): step numbers, the GPU's words, the checkpoints and the report
+# naming where the GPU stopped; renderer.cpp is read to check it marks every
+# step it records and reports a lost device instead of waiting on it.
+sb_test(gpu_markers_test ARGS ${RT}/gpu/renderer.cpp)
 # Which controller is which player in split screen (hid/player_slots.h,
 # header only) and the game's split-screen test (game/split_screen.h);
 # input.cpp is read to check users 1-3 follow it.
 sb_test(player_slots_test ARGS ${RT}/hid/input.cpp)
+# Player 1 follows the controller last pressed (hid/last_pad.h, header only;
+# GitHub #66); input.cpp is read to check it follows the rule.
+sb_test(last_pad_test ARGS ${RT}/hid/input.cpp)
 # The police vid-cam's side bars, the intro's black frames, the results
 # screen's backdrop and what fills the screen round them (gpu/edge_bars.h,
-# header only).
-sb_test(edge_bars_test)
+# header only), and the menu graffiti's raise at every screen shape (GitHub
+# #87; v0.2.6: 16:9 and Hor+ too); renderer.cpp is read to check it applies
+# the raise on both paths.
+sb_test(edge_bars_test ARGS ${RT}/gpu/renderer.cpp)
 # GitHub #19's menu borders (gpu/edge_bars.h, header only): the Showcase's
 # vignette stretched to the screen's edges, the Blacklist bio's black panel
 # filled all round, at every screen shape; renderer.cpp is read to check it
@@ -76,6 +107,11 @@ sb_test(fade_layers_test ARGS ${RT}/gpu/renderer.cpp)
 # pictures that leave a dark box, or a full-screen layer, short of the
 # picture's edges.
 sb_test(covers_test)
+# Saves brought in from outside (GitHub #83, #105; kernel/save_import.h,
+# header only): the game's save file checked as the game checks it, an Xbox
+# 360 package's file taken out, and the save folder: nothing that is there
+# is ever overwritten or deleted (a scratch folder in the build tree).
+sb_test(save_import_test ARGS ${CMAKE_CURRENT_BINARY_DIR}/save_import_scratch)
 # A saved pipeline cache from another GPU, driver or OS version, and the log
 # line that says so (gpu/pipeline_cache_header.h, header only).
 sb_test(pipeline_cache_header_test)
@@ -117,6 +153,47 @@ if(SB_GLSLANG_VALIDATOR)
         add_test(NAME fsr1_glsl_check_${shader} COMMAND ${SB_GLSLANG_VALIDATOR} -V --target-env vulkan1.1
             ${CMAKE_CURRENT_BINARY_DIR}/fsr1_glsl/${shader} -o ${CMAKE_CURRENT_BINARY_DIR}/fsr1_glsl/${shader}.spv)
         set_tests_properties(fsr1_glsl_check_${shader} PROPERTIES DEPENDS fsr1_test)
+    endforeach()
+endif()
+# Settings > Graphics > Sharper UI (gpu/sharp_ui.h: the draws it takes, its
+# rule, a CPU model of its filter, the translator's and renderer's use of
+# it) and Movie Upscaling (video/upscale.h, the presenter's use, the scale
+# shaders' Lanczos). It writes sharpTex2D as two fragment shaders to
+# sharp_ui_glsl for the check after it.
+sb_test(sharp_ui_test SOURCES ${RT}/video/fsr1.cpp ARGS ${RT} ${CMAKE_CURRENT_BINARY_DIR}/sharp_ui_glsl)
+target_include_directories(sharp_ui_test PRIVATE ${CMAKE_BINARY_DIR}/runtime/generated)
+# Sun shadow PCF (gpu/shader_translator.h, Shadow Edges: Smooth, GitHub #90): the
+# block maths' CPU model; with the game's dumped shaders in game/shaders (not
+# in git: skipped without them), exactly the 13 sun-shadow receivers rewritten,
+# every other shader's GLSL unchanged, mutations of a receiver left alone. It
+# writes the rewritten receivers' GLSL (plain, without the early out, and
+# NFSMW_SHADOW_AB's gated form) to shadow_pcf_glsl for the checks after it.
+sb_test(shadow_pcf_test SOURCES ${RT}/gpu/shader_translator.cpp ${RT}/gpu/xenos/ucode.cpp
+    ARGS ${ROOT}/game/shaders ${CMAKE_CURRENT_BINARY_DIR}/shadow_pcf_glsl)
+set_tests_properties(shadow_pcf_test PROPERTIES SKIP_RETURN_CODE 77)
+if(SB_GLSLANG_VALIDATOR AND EXISTS ${ROOT}/game/shaders/ps_793a572b6da508d4.bin)
+    foreach(hash 42220e24e11f5220 44c366e23ae5d695 48553c3b04eb9b2f 672e3ab309ec00b0 6c105e8dfb4c5220 781d5cda69b100b2
+            793a572b6da508d4 90a9b04dbce54afb 9a81af49c72455cc a0910baf65176645 d3f6eaa9311f5220 e53b1f5c8a7bdaa0 eb525efa9f5f9bd9)
+        foreach(form "" _full _ab)
+            add_test(NAME shadow_pcf_glsl_check_${hash}${form} COMMAND ${SB_GLSLANG_VALIDATOR} -V --target-env vulkan1.1
+                ${CMAKE_CURRENT_BINARY_DIR}/shadow_pcf_glsl/ps_${hash}${form}.frag -o ${CMAKE_CURRENT_BINARY_DIR}/shadow_pcf_glsl/ps_${hash}${form}.spv)
+            set_tests_properties(shadow_pcf_glsl_check_${hash}${form} PROPERTIES DEPENDS shadow_pcf_test)
+        endforeach()
+    endforeach()
+endif()
+# Anisotropic Filtering's Auto: 16x on a Mac at 1x at every screen shape (gpu/anisotropy_auto.h), as GetSampler applies it.
+sb_test(anisotropy_auto_test SOURCES ${RT}/video/picture_fit.cpp ARGS ${RT}/gpu/renderer.cpp)
+# Shadow Resolution's Auto: while the scene renders at 2x or more, the wider map (9/4 x 1) on Apple GPUs and 2x elsewhere (gpu/shadow_auto.h), as the renderer applies it (GitHub #90).
+sb_test(shadow_auto_test SOURCES ${RT}/video/picture_fit.cpp ${RT}/video/scale_budget.cpp ARGS ${RT}/gpu/renderer.cpp ${RT}/user/settings.cpp)
+# The sun shadow map's diagnostics (gpu/shadow_ab.h, header only): a scale per
+# axis (NFSMW_SHADOW_SCALE) and NFSMW_SHADOW_AB's plan.
+sb_test(shadow_ab_test ARGS ${RT}/gpu/renderer.cpp ${RT}/game/ultrawide.cpp)
+sb_test(ui_mask_use_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp)
+if(SB_GLSLANG_VALIDATOR)
+    foreach(shader sharp_premultiplied.frag sharp_straight.frag ui_easu.frag)
+        add_test(NAME sharp_ui_glsl_check_${shader} COMMAND ${SB_GLSLANG_VALIDATOR} -V --target-env vulkan1.1
+            ${CMAKE_CURRENT_BINARY_DIR}/sharp_ui_glsl/${shader} -o ${CMAKE_CURRENT_BINARY_DIR}/sharp_ui_glsl/${shader}.spv)
+        set_tests_properties(sharp_ui_glsl_check_${shader} PROPERTIES DEPENDS sharp_ui_test)
     endforeach()
 endif()
 # Upscaling's values in settings.toml (user/settings.cpp as the game links
@@ -179,6 +256,11 @@ sb_test(present_schedule_test)
 # doesn't stop the game's sound (GitHub issue #20: the sound stopped for good,
 # then the game hung after the race), and a working one is followed as before.
 sb_test(audio_cadence_test)
+# Settings > Audio > 7.1 Speakers (apu/speaker_layout.h, header only; GitHub
+# issue #91: a 7.1 receiver left its side pair silent): off, the frame is bit
+# for bit the 5.1 it was; on, with an 8-channel device, the game's surrounds
+# on both the back and the side pair at -3 dB each.
+sb_test(speaker_layout_test)
 # EA SND's mixer never drops sounds for time on a host (apu/ea_cpu_budget.h,
 # header only; GitHub issue #35: one sound, usually the engine, much quieter
 # until the next gear change): EA's budget rule as a model, the policy, and
@@ -198,6 +280,10 @@ sb_test(swapchain_policy_test SOURCES ${RT}/video/swapchain_policy.cpp)
 # pointer-keyed matrix cache and the hook's resend (game/front_end_matrix.h,
 # header only; the "EVENT HANDLER" label above the boot PSA).
 sb_test(front_end_matrix_test)
+# Quick Race's Cops row: where a race type's cops byte is beside the game's
+# own rows' bytes, and when the row is offered (game/quick_race_cops.h, header
+# part only).
+sb_test(quick_race_cops_test)
 # Settings > Display > Fullscreen against the window's own state
 # (video/fullscreen_policy.h, header only): the green button and other system
 # changes never change the saved setting, the menu does; presenter.cpp is read
@@ -208,6 +294,9 @@ sb_test(whole_vblanks_test)
 # The nitrous light trails' ring at the 360's 30 fps length (game/light_trails.h,
 # header only; GitHub issue #10).
 sb_test(light_trails_test)
+# The World Map cursor's step at the 360's 30 fps speed (game/map_cursor.h,
+# header only; GitHub issue #14).
+sb_test(map_cursor_test)
 # SPIKE (v017-hfr-spike): the in-between picture's pose blending (game/hfr_blend.h, header only).
 sb_test(hfr_blend_test)
 sb_test(hfr_schedule_test)
@@ -297,10 +386,22 @@ if(NOT WIN32)
         ${RT}/install/manifest.cpp ${RT}/install/result.cpp ${RT}/install/disc_source.cpp ${RT}/install/sha256.cpp
         ${RT}/user/portable.cpp ${RT}/platform/posix/file_io.cpp
         ARGS ${CMAKE_BINARY_DIR}/region_manifest_scratch)
+    # The same with the German code linked (SB_PAL_DE): three regions, and the
+    # German disc's installs.
+    add_executable(region_manifest_test_pal_de ${CMAKE_CURRENT_SOURCE_DIR}/region_manifest_test.cpp
+        ${RT}/install/placement.cpp ${RT}/install/installer.cpp ${RT}/install/locate.cpp
+        ${RT}/install/manifest.cpp ${RT}/install/result.cpp ${RT}/install/disc_source.cpp ${RT}/install/sha256.cpp
+        ${RT}/user/portable.cpp ${RT}/platform/posix/file_io.cpp)
+    target_include_directories(region_manifest_test_pal_de PRIVATE ${RT})
+    target_link_libraries(region_manifest_test_pal_de PRIVATE Threads::Threads)
+    target_compile_options(region_manifest_test_pal_de PRIVATE -O2 -UNDEBUG)
+    target_compile_definitions(region_manifest_test_pal_de PRIVATE SB_PAL_DE=1)
+    add_test(NAME region_manifest_test_pal_de COMMAND region_manifest_test_pal_de ${CMAKE_BINARY_DIR}/region_manifest_pal_de_scratch)
     if(APPLE AND NOT IOS)
         target_link_libraries(install_folder_test PRIVATE "-framework CoreFoundation")  # placement.cpp's iCloud check
         target_link_libraries(portable_test PRIVATE "-framework CoreFoundation")
         target_link_libraries(region_manifest_test PRIVATE "-framework CoreFoundation")
+        target_link_libraries(region_manifest_test_pal_de PRIVATE "-framework CoreFoundation")
     endif()
 endif()
 # The PAL (Spanish) release's hook addresses (runtime/region/region.h):
@@ -319,6 +420,27 @@ if(Python3_Interpreter_FOUND)
     else()
         add_test(NAME region_addresses_check COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py ${ROOT})
     endif()
+    # Region hook parity (no game data): every region in the tree
+    # (config/<region>/, runtime/region/<region>_*) has the USA's midasm hooks,
+    # leaf functions, jump tables and named addresses, and is wired in
+    # everywhere a region is; its ALLOWED list holds the intentional
+    # differences. A fix made for the USA disc can't miss a region quietly.
+    add_test(NAME region_parity_check COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_parity_check.py ${ROOT})
+    set_tests_properties(region_parity_check PROPERTIES SKIP_RETURN_CODE 77)  # Python < 3.11 (no tomllib)
+    # The same for the German disc's tables (-DSB_REGION_SURVEY with mw_de/:
+    # image.bin, xexsurvey.txt, funcmap.tsv beside mw_usa/ checks the bytes
+    # too).
+    if(SB_REGION_SURVEY AND EXISTS ${SB_REGION_SURVEY}/mw_de/funcmap.tsv)
+        add_test(NAME region_addresses_check_pal_de COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py
+            ${ROOT} ${SB_REGION_SURVEY}/mw_usa ${SB_REGION_SURVEY}/mw_de ${SB_REGION_SURVEY}/mw_de/funcmap.tsv --region pal-de)
+    else()
+        add_test(NAME region_addresses_check_pal_de COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py
+            ${ROOT} --region pal-de)
+    endif()
+    # survey/func_map.py (the function map region_map.py takes) and
+    # region_map.py's search for jump tables only another build has, on two
+    # made-up images.
+    add_test(NAME func_map_test COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/func_map_test.py ${ROOT})
     # scripts/region_ppc.py on both forms of XenonRecomp's output (a Mac's
     # wrapper form; Linux's and clang-cl's alias form, with LF or CRLF): the
     # same namespaced files from each.
@@ -332,6 +454,9 @@ if(NOT WIN32)
     if(SB_BASH)
         add_test(NAME launcher_prime_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_prime_test.sh
             ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
+        # Its Turnip part (TU_DEBUG=sysmem on the Steam Frame), alone.
+        add_test(NAME launcher_turnip_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_turnip_test.sh
+            ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
     endif()
 endif()
 # The entitlements in a Mach-O's code signature (platform/code_signature.h),
@@ -341,6 +466,11 @@ sb_test(code_signature_test SOURCES ${RT}/platform/code_signature.cpp)
 # (an iOS copy without Extended Virtual Addressing) and the low-memory notice
 # (kernel/memory_status.h).
 sb_test(memory_status_test SOURCES ${RT}/kernel/memory_status.cpp ${RT}/platform/code_signature.cpp)
+# It reads its own signature, and Apple's linkers sign only arm64 output by
+# default: an x86-64 Mac's copy is signed ad hoc too (PR #58, vorno-crole).
+if(APPLE)
+    target_link_options(memory_status_test PRIVATE -Wl,-adhoc_codesign)
+endif()
 # The version line in the log, and when the "What's new" note shows
 # (user/version_check.h, header only).
 sb_test(version_check_test)
@@ -362,6 +492,12 @@ set_target_properties(key_names_test PROPERTIES SKIP_BUILD_RPATH OFF)
 sb_test(settings_keys_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(settings_keys_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(settings_keys_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
+# Black Edition (#100): the game's flag written only when on (game/black_edition.h,
+# header part) and its setting, Settings > Game > Black Edition ([game]
+# black_edition, NFSMW_BLACK_EDITION; off by default, at the next launch).
+sb_test(black_edition_test SOURCES ${SB_SETTINGS_SOURCES})
+target_link_libraries(black_edition_test PRIVATE ${SB_SETTINGS_LIBS})
+target_include_directories(black_edition_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
 # Settings > Game > Language (game/language.h, header only, and the option in
 # user/settings.cpp): English untouched for every caller, the game's ten
 # languages, the movie suffix by the files present, what the files give.
@@ -375,9 +511,26 @@ sb_test(key_map_test)
 # pedals, the steering curve, the pedals' travel, the buttons and paddles,
 # NFSMW_WHEEL_BUTTONS, and the force-feedback levels.
 sb_test(wheel_map_test)
-# Check for Updates' logic: versions, GitHub's JSON, curl's output and the
-# release notes (update/check.cpp, self-contained).
+# Check for Updates' logic: versions, release tags and the Windows beta
+# order, GitHub's JSON (a release and a list of them), this device's file and
+# complete releases, curl's output, the release notes, and every row of
+# update-now's "Which version is newer" table (update/check.cpp, self-contained).
 sb_test(update_check_test SOURCES ${RT}/update/check.cpp)
+# The startup check's toast, frame by frame: once per version, not over a
+# panel, and taken down for good once Settings opens (update/startup_toast.h).
+sb_test(startup_toast_test)
+# The transport by hand (not a test: it goes online; point it at a local
+# stand-in): Windows' WinHTTP, Linux's curl. update_fetch_probe.cpp says how.
+if(WIN32)
+    add_executable(update_fetch_probe ${CMAKE_CURRENT_SOURCE_DIR}/update_fetch_probe.cpp ${RT}/update/check.cpp ${RT}/update/fetch_windows.cpp)
+    target_link_libraries(update_fetch_probe PRIVATE winhttp)
+elseif(NOT APPLE)
+    add_executable(update_fetch_probe ${CMAKE_CURRENT_SOURCE_DIR}/update_fetch_probe.cpp ${RT}/update/check.cpp ${RT}/update/fetch_curl.cpp)
+    target_link_libraries(update_fetch_probe PRIVATE Threads::Threads)
+endif()
+if(TARGET update_fetch_probe)
+    target_include_directories(update_fetch_probe PRIVATE ${RT})
+endif()
 # Settings > Quit Game: where it is offered (not on iPhone or iPad) and its
 # confirmation (ui/quit_game.h, header only); the runtime's code around it
 # is read: the button and prompt gated, the focus on Cancel, B and Escape

@@ -5,7 +5,9 @@
 // and the whole plan the renderer asks for (PlanFill) on the draws as
 // dumped. From the repo root:
 //   clang++ -std=c++20 -O2 -UNDEBUG -Iruntime tests/edge_bars_test.cpp -o build/edge_bars_test
-//   build/edge_bars_test
+//   build/edge_bars_test runtime/gpu/renderer.cpp
+// (renderer.cpp is read to check it applies the raise on both paths; without
+// it those checks are skipped.)
 // The match cases run again under deliberately wrong thresholds (Planted):
 // each must fail at least one case, so a threshold nobody tests can't drift.
 // The fill, cover, colour, band-row and plan code was checked the same way,
@@ -17,7 +19,10 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <fstream>
 #include <iterator>
+#include <sstream>
+#include <string>
 #include <utility>
 
 // On Windows gpu/renderer.cpp includes the header after <windows.h>, whose
@@ -412,6 +417,9 @@ static int BlackoutCases(const BlackoutRule& rule)
         MatchFrame("black frame", at(-kFrameX, kFrameX, -kFrameY, kFrameY, kFrameColour), s.sx, s.sy, true, rule);
         MatchFrame("black frame FD", at(-kFrameX, kFrameX, -kFrameY, kFrameY, kBar), s.sx, s.sy, true, rule);
         MatchFrame("black frame at ~57 s", at(-kFrameX, kFrameX, -kFrameY57, kFrameY57, 0xFE000000), s.sx, s.sy, true, rule);
+        // GitHub #87: the Rap Sheet's panel (RapSheetMain.fng, NFSMW_LOG_FRONTEND
+        // 2026-11-04: x -0.983..0.957, y +-0.985, FF000000), 0.013 left of centre.
+        MatchFrame("Rap Sheet panel", at(-0.983f, 0.957f, -0.985f, 0.985f, 0xFF000000), s.sx, s.sy, true, rule);
         // The overlay drawn with it there (B8 alpha, past the band in x).
         MatchFrame("~57 s overlay", at(-1.104f, 1.104f, -0.978f, 0.985f, 0xB8000000), s.sx, s.sy, false, rule);
         MatchFrame("~57 s overlay shape, opaque", at(-1.104f, 1.104f, -0.978f, 0.985f, 0xFF000000), s.sx, s.sy, false, rule);
@@ -442,12 +450,12 @@ static int BlackoutCases(const BlackoutRule& rule)
         auto frame = [&](float dx, float dy, float hx, float hy, uint32_t argb = kFrameColour) {
             return Rectangle(dx - hx, dx + hx, dy - hy, dy + hy, s.sx, s.sy, argb);
         };
-        MatchFrame("centre x +0.009", frame(0.009f, 0.0f, kFrameX, kFrameY), s.sx, s.sy, true, rule);
-        MatchFrame("centre x +0.011", frame(0.011f, 0.0f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
-        MatchFrame("centre x -0.011", frame(-0.011f, 0.0f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
-        MatchFrame("centre y -0.009", frame(0.0f, -0.009f, kFrameX, kFrameY), s.sx, s.sy, true, rule);
-        MatchFrame("centre y -0.011", frame(0.0f, -0.011f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
-        MatchFrame("centre y +0.011", frame(0.0f, 0.011f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
+        MatchFrame("centre x +0.019", frame(0.019f, 0.0f, kFrameX, kFrameY), s.sx, s.sy, true, rule);
+        MatchFrame("centre x +0.021", frame(0.021f, 0.0f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
+        MatchFrame("centre x -0.021", frame(-0.021f, 0.0f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
+        MatchFrame("centre y -0.019", frame(0.0f, -0.019f, kFrameX, kFrameY), s.sx, s.sy, true, rule);
+        MatchFrame("centre y -0.021", frame(0.0f, -0.021f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
+        MatchFrame("centre y +0.021", frame(0.0f, 0.021f, kFrameX, kFrameY), s.sx, s.sy, false, rule);
         MatchFrame("half width 0.895", frame(0.0f, 0.0f, 0.895f, kFrameY), s.sx, s.sy, false, rule);
         MatchFrame("half width 0.905", frame(0.0f, 0.0f, 0.905f, kFrameY), s.sx, s.sy, true, rule);
         MatchFrame("half width 0.985", frame(0.0f, 0.0f, 0.985f, kFrameY), s.sx, s.sy, true, rule);
@@ -1134,7 +1142,442 @@ static void BackdropTests()
     }
 }
 
-int main()
+// ---- Edge pieces (GitHub #87) ----
+// The Options screens' black graffiti header (one quad, its top edge 1.027 of
+// the band past the band's top at rest: the report's screenshot and
+// NFSMW_LOG_FRONTEND): under Vert+ drawn to its pivot (a quarter of its height
+// inside its edge) and a copy stretched from there reaches the screen's edge;
+// at 16:9 nothing. The Options hub's two graffiti tags (t0 1470B000, at rest
+// band y 0.582..0.974 and 0.361..0.950, a test-only per-draw log of the hub)
+// are no edge pieces: the game draws them as it does at 16:9.
+static void EdgePieceTests()
+{
+    printf("\nedge pieces:\n");
+    const float shapes[] = { 0.9f, 0.896207f, 0.8952f, 0.866667f, 0.84375f, 0.75f };
+    for (const float sy : shapes)
+    {
+        auto side = [&](float y0, float y1, const EdgePieceRule& r = {}) {
+            return MatchEdgePiece(Rectangle(0.25f, 1.0f, y0, y1, 1.0f, sy, 0xFF7F7F7F).v, 1.0f, sy, r);
+        };
+        CHECK(side(0.508f, 1.027f) == 1, "the Options header at sy %.4f", sy);
+        CHECK(side(-1.027f, -0.30f) == -1, "a bottom piece at sy %.4f", sy);
+        CHECK(side(1.027f, 0.30f) == 1, "the header, vertices the other way at sy %.4f", sy);
+        CHECK(side(0.582f, 0.974f) == 0, "the left tag at rest (inside the band) at sy %.4f", sy);
+        CHECK(side(0.361f, 0.950f) == 0, "the right tag at rest at sy %.4f", sy);
+        CHECK(side(0.30f, 1.005f) == 0, "a piece only 0.005 past at sy %.4f", sy);
+        CHECK(side(0.30f, 1.0f) == 0, "a piece ending at the band edge at sy %.4f", sy);
+        if (1.25f * sy < 1.0f - 1e-3f)
+            CHECK(side(0.30f, 1.25f) == 0, "a wipe 1.25 past (past pastMax) at sy %.4f", sy);
+        CHECK(side(-1.05f, 1.05f) == 0, "past both edges at sy %.4f", sy);
+        CHECK(side(1.01f, 1.10f) == 0, "wholly outside the band (parked) at sy %.4f", sy);
+        CHECK(side(0.30f, 0.999f / sy) == 0, "reaching the screen edge already at sy %.4f", sy);
+        Quad bent = Rectangle(0.25f, 1.0f, 0.30f, 1.027f, 1.0f, sy, 0xFF7F7F7F);
+        bent.v[2].x -= 0.05f;
+        CHECK(MatchEdgePiece(bent.v, 1.0f, sy) == 0, "a bent quad at sy %.4f", sy);
+    }
+    CHECK(MatchEdgePiece(Rectangle(0.25f, 1.0f, 0.30f, 1.027f, 1.0f, 1.0f, 0xFF7F7F7F).v, 1.0f, 1.0f) == 0, "16:9: none");
+    CHECK(MatchEdgePiece(Rectangle(0.25f, 1.0f, 0.30f, 1.027f, 0.75f, 1.0f, 0xFF7F7F7F).v, 0.75f, 1.0f) == 0, "Hor+: none");
+    {
+        EdgePieceRule r;
+        r.pastMin = 0.03f;
+        CHECK(MatchEdgePiece(Rectangle(0.25f, 1.0f, 0.508f, 1.027f, 1.0f, 0.9f, 0).v, 1.0f, 0.9f, r) == 0, "planted pastMin 0.03 still takes the header");
+        r = {};
+        r.pastMax = 0.3f;
+        CHECK(MatchEdgePiece(Rectangle(0.25f, 1.0f, 0.30f, 1.25f, 1.0f, 0.75f, 0).v, 1.0f, 0.75f, r) == 1, "planted pastMax 0.3 leaves the 4:3 wipe");
+    }
+    // The pivot: a quarter of the height inside the edge, never past the band edge.
+    {
+        const float sy = 0.8952f;
+        const Box header{ 0.0f, 1.0f, 0.508f * sy, 1.027f * sy }, sliver{ 0.0f, 1.0f, 0.99f * sy, 1.05f * sy };
+        CHECK(std::fabs(EdgePiecePivot(1, header, sy) / sy - 0.89725f) < 1e-4f, "header pivot %f", EdgePiecePivot(1, header, sy) / sy);
+        CHECK(EdgePiecePivot(1, sliver, sy) == sy, "a thin piece past the edge pivots at the band edge");
+        const Box low{ 0.0f, 1.0f, -1.027f * sy, -0.508f * sy };
+        CHECK(std::fabs(EdgePiecePivot(-1, low, sy) / sy + 0.89725f) < 1e-4f, "bottom pivot %f", EdgePiecePivot(-1, low, sy) / sy);
+    }
+    // The rectangles and the copy, at 1x and 2x with half-pixel centres, y
+    // flipped: the draw's own rows and the copy's meet on one pixel edge (the
+    // pivot's), the copy maps the pivot to itself and the quad's edge past the
+    // screen.
+    for (const int scale : { 1, 2 })
+        for (const bool flip : { false, true })
+            for (const float sy : { 0.9f, 0.896207f, 0.75f })
+                for (const int sideWant : { 1, -1 })
+                    for (const float top : { 1.027f, 1.15f })
+                    {
+                        if (top * sy >= 1.0f)
+                            continue;
+                        float ps[4];
+                        const float hostW = 1280.0f * scale, hostH = 2048.0f * scale;
+                        ps[0] = 1.0f;
+                        ps[1] = 2.0f * (flip ? 360.0f : -360.0f) * scale / hostH;
+                        ps[2] = 2.0f * (640.0f + (scale > 1 ? 0.5f : 0.0f)) * scale / hostW - 1.0f;
+                        ps[3] = 2.0f * (360.0f + (scale > 1 ? 0.5f : 0.0f)) * scale / hostH - 1.0f;
+                        const Rect frame{ 0, 0, 1280 * scale, 720 * scale };
+                        const float y1 = top * sy, y0 = 0.508f * sy;
+                        const Box b = sideWant > 0 ? Box{ 0.25f, 1.0f, y0, y1 } : Box{ 0.25f, 1.0f, -y1, -y0 };
+                        Plan p;
+                        const bool ok = EdgePieceRects(sideWant, b, ps, hostW, hostH, frame, sy, p);
+                        CHECK(ok && p.rectCount == 1 && p.clipOwn, "rects %dx flip %d sy %.3f side %d top %.3f", scale, flip, sy, sideWant, top);
+                        if (!ok)
+                            continue;
+                        const Rect& past = p.rects[0];
+                        const float q = EdgePiecePivot(sideWant, b, sy);
+                        const Rows pivot = BandRows(q, q, ps[1], ps[3], hostH);  // the pivot's pixel edge
+                        const int32_t H = 720 * scale;
+                        const bool pastTop = past.y0 == 0 && past.y1 == pivot.top && p.own.y0 == pivot.top && p.own.y1 == H;
+                        const bool pastBottom = past.y0 == pivot.top && past.y1 == H && p.own.y0 == 0 && p.own.y1 == pivot.top;
+                        CHECK(pastTop != pastBottom && pivot.top > 0 && pivot.top < H, "rows %dx flip %d sy %.3f side %d top %.3f: past [%d,%d) own [%d,%d) pivot %d",
+                            scale, flip, sy, sideWant, top, past.y0, past.y1, p.own.y0, p.own.y1, pivot.top);
+                        CHECK(pastTop == ((sideWant > 0) != flip), "side %d flip %d lands at the %s", sideWant, flip, pastTop ? "top" : "bottom");
+                        const float end = sideWant > 0 ? b.y1 : b.y0;
+                        const float ndcQ = q * ps[1] + ps[3], ndcQCopy = q * p.posScale[1] + p.posScale[3];
+                        const float ndcEnd = end * p.posScale[1] + p.posScale[3], ndcScreen = (sideWant > 0 ? kFillEdge : -kFillEdge) * ps[1] + ps[3];
+                        CHECK(std::fabs(ndcQ - ndcQCopy) < 1e-5f && std::fabs(ndcEnd - ndcScreen) < 1e-5f,
+                            "copy %dx flip %d sy %.3f side %d top %.3f: pivot %f/%f end %f/%f", scale, flip, sy, sideWant, top, ndcQ, ndcQCopy, ndcEnd, ndcScreen);
+                        CHECK(p.posScale[0] == ps[0] && p.posScale[2] == ps[2], "copy's x unchanged");
+                    }
+}
+
+// ---- Raises (GitHub #87; on every screen shape since v0.2.6) ----
+// The Options hub's graffiti tags as logged (test-only per-draw log with
+// texture coordinates, 1800x1131, view scale y 0.8952): the left tag's first
+// reveal frame (band y 0.950..1.342, v -0.933 at the top, 0.059 at the
+// bottom: v = 0, the art's top, at 0.973) and at rest (0.582..0.974, v
+// 0.004..0.996); the right tag at rest (0.361..0.950). Each must be moved so
+// the art's top lands on clip 1 (the screen's top edge), the same amount at
+// every frame of the reveal, at every screen shape: under Vert+ (#87), and
+// at 16:9 and under Hor+ (an iPhone in landscape, 2868x1320: view scale x
+// 0.8182, y 1; a 32:9 screen), where the band is the screen's height and the
+// art's own gap above the tags showed (#87, on an iPhone).
+// x is narrowed by the view's x scale (the front end's centred 16:9 block).
+static Quad UvRect(float x0, float x1, float y0, float y1, float sy, uint32_t argb, float vTop, float vBottom, UvVertex out[4], float sx = 1.0f)
+{
+    const float Y0 = y0 * sy, Y1 = y1 * sy, X0 = x0 * sx, X1 = x1 * sx;
+    out[0] = { X0, Y1, argb, 0.004f, vTop };
+    out[1] = { X1, Y1, argb, 0.996f, vTop };
+    out[2] = { X1, Y0, argb, 0.996f, vBottom };
+    out[3] = { X0, Y0, argb, 0.004f, vBottom };
+    return {};
+}
+// The screen shapes the raise is checked at: view scales x, y.
+struct RaiseShape
+{
+    const char* name;
+    float sx, sy;
+};
+static const RaiseShape kRaiseShapes[] = {
+    { "1280x800 (Deck)", 1.0f, 0.9f },
+    { "1728x1117", 1.0f, 0.896207f },
+    { "1800x1131 (#87's MacBook)", 1.0f, 0.8952f },
+    { "1920x1200", 1.0f, 0.9f },
+    { "2560x1664", 1.0f, 0.866667f },
+    { "1200x800", 1.0f, 0.84375f },
+    { "2732x2048 (iPad, 4:3)", 1.0f, 0.75f },
+    { "1920x1080 (16:9)", 1.0f, 1.0f },
+    { "2868x1320 (iPhone 18 Pro Max)", 0.818182f, 1.0f },
+    { "2556x1179 (iPhone)", 0.820031f, 1.0f },
+    { "3440x1440 (21:9)", 0.744186f, 1.0f },
+    { "3840x1080 (32:9)", 0.5f, 1.0f },
+};
+// The left tag's art top at rest (v = 0) and the right tag's, band units.
+constexpr float kLeftArtTop = 0.974f + 0.004f / 0.992f * 0.392f, kRightArtTop = 0.950f + 0.004f / 0.992f * 0.589f;
+
+// The draw a tag is (logged at 1800x1131): one quad of the front-end shader,
+// alpha blending, over t0 1470B000, 128x128 k_8_8_8_8 (format 6).
+static Draw TagDraw(const Matrix& m, float sx, float sy, const float ps[4])
+{
+    Draw d = S2Draw(m, sx, sy, ps);
+    d.t0Width = d.t0Height = 128;
+    d.t0Format = 6;
+    return d;
+}
+// PlanRaise over the quad's ePolys (words 0..2 the position taken back
+// through the matrix, 3 the colour, 4 and 5 u and v).
+static Plan RunRaise(const Draw& d, const UvVertex q[4], const Matrix& m, bool seen, float inkV = 0.0f, bool* revealing = nullptr)
+{
+    return PlanRaise(
+        d,
+        [&](uint32_t k, uint32_t j, uint32_t& word) {
+            if (k >= 4 || j >= 6)
+                return false;
+            const float f[6] = { q[k].x / m.c[0], q[k].y / m.c[5], 0.0f, 0.0f, q[k].u, q[k].v };
+            std::memcpy(&word, &f[j], 4);
+            if (j == 3)
+                word = q[k].argb;
+            return true;
+        },
+        [&](bool r) {
+            if (revealing)
+                *revealing = r;
+            return r || seen;
+        },
+        inkV);
+}
+
+static void RaiseTests()
+{
+    printf("\nraises:\n");
+    for (const RaiseShape& shape : kRaiseShapes)
+    {
+        const float sx = shape.sx, sy = shape.sy;
+        UvVertex q[4];
+        auto raised = [&](float shift, float artTop) { return artTop * sy + shift; };  // the art's top, clip y, after the shift
+        // The left tag over its reveal: the quad's bottom moves down, v moves
+        // with it, v = 0 stays where it is at rest (0.9756).
+        float firstShift = 0.0f;
+        for (int f = 0; f <= 12; f++)
+        {
+            const float bottom = 0.950f - 0.0264f * f, h = 0.392f;
+            const float artTop = kLeftArtTop, artH = 0.392f / 0.992f;  // the rest frame's v = 0
+            const float vB = (artTop - bottom) / artH, vT = (artTop - (bottom + h)) / artH;
+            UvRect(-0.658f, -0.437f, bottom, bottom + h, sy, 0xFD7E7E7E, vT, vB, q, sx);
+            bool revealing = false;
+            const float shift = MatchRaise(q, sx, sy, {}, &revealing);
+            CHECK(shift > 0.0f && std::fabs(raised(shift, artTop) - 1.0f) < 1e-4f, "left tag reveal frame %d at %s: art top at clip %f", f,
+                shape.name, raised(shift, artTop));
+            CHECK(revealing, "left tag frame %d at %s: revealing %d", f, shape.name, int(revealing));
+            if (f == 0)
+                firstShift = shift;
+            CHECK(std::fabs(shift - firstShift) < 1e-4f, "left tag frame %d at %s: shift %f vs %f (must not change)", f, shape.name, shift,
+                firstShift);
+        }
+        UvRect(-0.658f, -0.437f, 0.582f, 0.974f, sy, 0xFD7E7E7E, 0.004f, 0.996f, q, sx);
+        bool restRevealing = true;
+        float shift = MatchRaise(q, sx, sy, {}, &restRevealing);
+        CHECK(!restRevealing, "the left tag at rest is no reveal (a still picture there is raised only after one) at %s", shape.name);
+        CHECK(std::fabs(raised(shift, kLeftArtTop) - 1.0f) < 1e-4f && std::fabs(shift - firstShift) < 1e-4f,
+            "left tag at rest at %s: art top %f, shift %f vs the reveal's %f", shape.name, raised(shift, kLeftArtTop), shift, firstShift);
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, sy, 0xFD7E7E7E, 0.004f, 0.996f, q, sx);
+        shift = MatchRaise(q, sx, sy);
+        CHECK(std::fabs(raised(shift, kRightArtTop) - 1.0f) < 1e-4f, "right tag at rest at %s", shape.name);
+        // Left alone.
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, sy, 0x387E7E7E, 0.004f, 0.996f, q, sx);
+        CHECK(MatchRaise(q, sx, sy) == 0.0f, "a translucent glow at %s", shape.name);
+        UvRect(0.322f, 0.653f, 0.30f, 0.80f, sy, 0xFD7E7E7E, 0.004f, 0.996f, q, sx);
+        CHECK(MatchRaise(q, sx, sy) == 0.0f, "art ending at 0.80 (before artTopMin) at %s", shape.name);
+        UvRect(0.322f, 0.653f, 0.508f, 1.027f, sy, 0xFF000000, 0.004f, 0.996f, q, sx);
+        CHECK(MatchRaise(q, sx, sy) == 0.0f, "the header (art past the band: the edge piece's) at %s", shape.name);
+        UvRect(0.322f, 0.653f, 0.80f, 0.97f, sy, 0xFD7E7E7E, 0.004f, 0.996f, q, sx);
+        CHECK(MatchRaise(q, sx, sy) == 0.0f, "a HUD-sized piece at %s", shape.name);
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, sy, 0xFD7E7E7E, 0.996f, 0.004f, q, sx);
+        CHECK(MatchRaise(q, sx, sy) == 0.0f, "art upside down (its top at the bottom: none there) at %s", shape.name);
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, sy, 0xFD7E7E7E, 0.004f, 0.996f, q, sx);
+        for (auto& v : q)
+            v.u = 0.25f + v.u * 0.5f;
+        CHECK(MatchRaise(q, sx, sy) == 0.0f, "a part of a picture (u spans half) at %s", shape.name);
+        // The bottom edge, mirrored: art whose v = 0 is at band -0.95 (its top toward clip -y).
+        UvRect(0.322f, 0.653f, -0.950f, -0.361f, sy, 0xFD7E7E7E, 0.996f, 0.004f, q, sx);
+        shift = MatchRaise(q, sx, sy);
+        CHECK(shift < 0.0f && std::fabs((-0.950f - 0.004f / 0.992f * 0.589f) * sy + shift + 1.0f) < 1e-4f, "bottom mirror at %s", shape.name);
+    }
+    // The art's visible top: the picture's first ink row (alpha in the top
+    // byte), its centre with bilinear filtering.
+    {
+        auto pic = [](uint32_t clearRows, uint32_t inkAlpha) {
+            return [=](uint32_t x, uint32_t y, uint32_t& w) {
+                w = y < clearRows ? 0x00FFFFFFu : (x == 37 ? (inkAlpha << 24) : 0x00000000u);
+                return true;
+            };
+        };
+        CHECK(FirstInkRow(pic(4, 0xFF), 128, 128) == 4, "4 clear rows: first ink row 4");
+        CHECK(FirstInkRow(pic(0, 0xFF), 128, 128) == 0, "ink in the top row: 0");
+        CHECK(FirstInkRow(pic(4, 0x20), 128, 128) == -1, "alpha 20 is no ink (white RGB in clear texels neither)");
+        CHECK(FirstInkRow([](uint32_t, uint32_t, uint32_t&) { return false; }, 128, 128) == -1, "unreadable: -1");
+        CHECK(FirstInkV(4, 128) == 4.5f / 128.0f && FirstInkV(0, 128) == 0.0f && FirstInkV(-1, 128) == 0.0f, "FirstInkV");
+        // With the ink 4.5 texels down the picture, that row lands on clip 1,
+        // at every shape (the iPhone's and 16:9 among them).
+        const float inkV = FirstInkV(4, 128);
+        for (const RaiseShape& shape : kRaiseShapes)
+        {
+            UvVertex q[4];
+            UvRect(0.322f, 0.653f, 0.361f, 0.950f, shape.sy, 0xFD7E7E7E, 0.004f, 0.996f, q, shape.sx);
+            const float shift = MatchRaise(q, shape.sx, shape.sy, {}, nullptr, inkV);
+            const float yInk = 0.950f + (inkV - 0.004f) / (0.996f - 0.004f) * (0.361f - 0.950f);  // band y of v = inkV
+            CHECK(std::fabs(yInk * shape.sy + shift - 1.0f) < 1e-4f, "the first ink row's centre on clip 1 at %s (%f)", shape.name,
+                yInk * shape.sy + shift);
+        }
+    }
+    {
+        UvVertex q[4];
+        // Under Vert+ the amount is #87's, unchanged: 1 - art top x sy.
+        UvRect(-0.658f, -0.437f, 0.582f, 0.974f, 0.8952f, 0xFD7E7E7E, 0.004f, 0.996f, q);
+        CHECK(std::fabs(MatchRaise(q, 1.0f, 0.8952f) - (1.0f - kLeftArtTop * 0.8952f)) < 1e-6f, "16:10 (#87's 1800x1131): shift %.6f, #87's %.6f",
+            MatchRaise(q, 1.0f, 0.8952f), 1.0f - kLeftArtTop * 0.8952f);
+        // 16:9 and Hor+: the art's own gap, 1 - its top (left 0.024, right
+        // 0.046 of the band: ~13 and ~30 rows of 1320 on the iPhone), the
+        // same whatever the view's x scale.
+        UvRect(-0.658f, -0.437f, 0.582f, 0.974f, 1.0f, 0xFD7E7E7E, 0.004f, 0.996f, q);
+        const float s169 = MatchRaise(q, 1.0f, 1.0f);
+        CHECK(std::fabs(s169 - (1.0f - kLeftArtTop)) < 1e-6f && s169 > 0.02f, "16:9: the left tag raised by %.5f (its gap %.5f)", s169,
+            1.0f - kLeftArtTop);
+        UvRect(-0.658f, -0.437f, 0.582f, 0.974f, 1.0f, 0xFD7E7E7E, 0.004f, 0.996f, q, 0.818182f);
+        CHECK(std::fabs(MatchRaise(q, 0.818182f, 1.0f) - s169) < 1e-6f, "the iPhone (x 0.8182): the left tag raised by %.5f, 16:9's %.5f",
+            MatchRaise(q, 0.818182f, 1.0f), s169);
+        UvRect(-0.658f, -0.437f, 0.582f, 0.974f, 1.0f, 0xFD7E7E7E, 0.004f, 0.996f, q, 0.5f);
+        CHECK(std::fabs(MatchRaise(q, 0.5f, 1.0f) - s169) < 1e-6f, "32:9: the left tag raised by %.5f", MatchRaise(q, 0.5f, 1.0f));
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, 1.0f, 0xFD7E7E7E, 0.004f, 0.996f, q, 0.818182f);
+        CHECK(std::fabs(MatchRaise(q, 0.818182f, 1.0f) - (1.0f - kRightArtTop)) < 1e-6f, "the iPhone: the right tag raised by %.5f (its gap %.5f)",
+            MatchRaise(q, 0.818182f, 1.0f), 1.0f - kRightArtTop);
+        // No view scale (none set yet) or one past 1 (SetAspectScale never
+        // sets one): nothing.
+        CHECK(MatchRaise(q, 0.818182f, 0.0f) == 0.0f && MatchRaise(q, 0.0f, 1.0f) == 0.0f && MatchRaise(q, 1.0f, 1.25f) == 0.0f,
+            "no view scale, or one past 1: no raise");
+        RaiseRule r;
+        r.artTopMin = 0.98f;
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, 0.8952f, 0xFD7E7E7E, 0.004f, 0.996f, q);
+        CHECK(MatchRaise(q, 1.0f, 0.8952f, r) == 0.0f, "planted artTopMin 0.98 still takes the right tag");
+        r = {};
+        r.artTopMin = 0.78f;
+        UvRect(0.322f, 0.653f, 0.30f, 0.80f, 0.8952f, 0xFD7E7E7E, 0.004f, 0.996f, q);
+        CHECK(MatchRaise(q, 1.0f, 0.8952f, r) != 0.0f, "planted artTopMin 0.78 leaves the 0.80 piece");
+        r = {};
+        r.minAlpha = 0x30;
+        UvRect(0.322f, 0.653f, 0.361f, 0.950f, 0.8952f, 0x387E7E7E, 0.004f, 0.996f, q);
+        CHECK(MatchRaise(q, 1.0f, 0.8952f, r) != 0.0f, "planted minAlpha 0x30 leaves the glow");
+    }
+    // The whole plan on the tag's draw (PlanRaise: the register checks, the
+    // ePolys, the admit, the posScale), at every shape: the draw's own
+    // posScale with its y offset moved by the shift, nothing else changed.
+    {
+        float ps[4];
+        FrontEndPs(ps);
+        for (const RaiseShape& shape : kRaiseShapes)
+        {
+            const Matrix m = FrontEndMatrix(shape.sx, shape.sy);
+            const Draw d = TagDraw(m, shape.sx, shape.sy, ps);
+            CHECK(RaiseCandidate(d), "the tag's registers at %s", shape.name);
+            UvVertex q[4];
+            // Mid-reveal (frame 6 of the left tag's).
+            const float bottom = 0.950f - 0.0264f * 6, h = 0.392f, artH = 0.392f / 0.992f;
+            UvRect(-0.658f, -0.437f, bottom, bottom + h, shape.sy, 0xFD7E7E7E, (kLeftArtTop - (bottom + h)) / artH, (kLeftArtTop - bottom) / artH, q,
+                shape.sx);
+            bool revealing = false;
+            Plan p = RunRaise(d, q, m, false, 0.0f, &revealing);
+            const float want = 1.0f - kLeftArtTop * shape.sy;
+            CHECK(p.fill == Fill::Raise && revealing, "the tag mid-reveal at %s: fill %d, revealing %d", shape.name, int(p.fill), int(revealing));
+            CHECK(std::fabs(p.posScale[3] - (ps[3] + ps[1] * want)) < 1e-5f && p.posScale[0] == ps[0] && p.posScale[1] == ps[1] &&
+                    p.posScale[2] == ps[2],
+                "the tag's posScale at %s: %.5f %.5f %.5f %.5f, want y offset %.5f", shape.name, p.posScale[0], p.posScale[1], p.posScale[2],
+                p.posScale[3], ps[3] + ps[1] * want);
+            // At rest: only once seen revealing (the title's logo, the same
+            // shape, never is).
+            UvRect(-0.658f, -0.437f, 0.582f, 0.974f, shape.sy, 0xFD7E7E7E, 0.004f, 0.996f, q, shape.sx);
+            CHECK(RunRaise(d, q, m, false).fill == Fill::None, "a still picture of the tag's shape never seen revealing at %s", shape.name);
+            p = RunRaise(d, q, m, true);
+            CHECK(p.fill == Fill::Raise && std::fabs(p.posScale[3] - (ps[3] + ps[1] * want)) < 1e-5f,
+                "the tag at rest after its reveal at %s: the same amount", shape.name);
+            // The register checks still refuse what they refused.
+            Draw x = d;
+            x.t0Format = 0;
+            CHECK(!RaiseCandidate(x), "a picture that isn't 32-bit at %s", shape.name);
+            x = d;
+            x.leftAlone = false;
+            CHECK(!RaiseCandidate(x), "a draw another rule took at %s", shape.name);
+            x = d;
+            x.t0Width = x.t0Height = 32;
+            CHECK(!RaiseCandidate(x), "the white 32x32 texture (a dialog's box) at %s", shape.name);
+            x = d;
+            x.count = 8;
+            CHECK(!RaiseCandidate(x), "two quads (text) at %s", shape.name);
+            CHECK(RunRaise(x, q, m, true).fill == Fill::None, "PlanRaise refuses what RaiseCandidate refuses at %s", shape.name);
+        }
+    }
+}
+
+// ---- gpu/renderer.cpp uses the raise (both paths) ----
+static std::string Squash(const std::string& source)
+{
+    std::string code, r;
+    std::istringstream in(source);
+    for (std::string line; std::getline(in, line);)
+    {
+        size_t c = line.find("//");
+        code += (c == std::string::npos ? line : line.substr(0, c)) + "\n";
+    }
+    for (char c : code)
+        if (c != ' ' && c != '\n' && c != '\t')
+            r += c;
+    return r;
+}
+
+static size_t Count(const std::string& s, const std::string& what)
+{
+    size_t n = 0;
+    for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1))
+        n++;
+    return n;
+}
+
+// The renderer's raise wiring; returns the failures (quiet: for the planted copies).
+static int RaiseRendererChecks(const std::string& source, bool quiet)
+{
+    const int before = g_failures;
+    const bool was = g_quiet;
+    g_quiet = quiet;
+    const std::string all = Squash(source);
+    // planEdgeFills asks PlanRaise (behind the edge-piece switch, for a draw
+    // nothing earlier took), before PlanEdgePiece.
+    const size_t raise = all.find("plan=gpu::bars::PlanRaise(draw,read,admit,gpu::bars::FirstInkV(inkRow,draw.t0Height));");
+    const size_t piece = all.find("if(plan.fill==gpu::bars::Fill::None&&edgePieces)plan=gpu::bars::PlanEdgePiece(draw,read);");
+    CHECK(raise != std::string::npos && piece != std::string::npos && raise < piece, "planEdgeFills asks PlanRaise before PlanEdgePiece");
+    CHECK(raise != std::string::npos && all.rfind("if(plan.fill==gpu::bars::Fill::None&&edgePieces){", raise) != std::string::npos,
+        "PlanRaise only for a draw nothing else took, behind NFSMW_EDGE_PIECES");
+    // Both paths (wide or tall screens, and 16:9) ask planEdgeFills and
+    // apply the raise's posScale to the draw itself.
+    CHECK(Count(all, "barPlan=planEdgeFills(c,") == 2, "planEdgeFills asked on both paths: %zu", Count(all, "barPlan=planEdgeFills(c,"));
+    const std::string apply = "if(barPlan.fill==gpu::bars::Fill::Raise)memcpy(pc.posScale,barPlan.posScale,sizeof(pc.posScale));";
+    CHECK(Count(all, apply) == 2, "the raise's posScale applied on both paths: %zu", Count(all, apply));
+    // The 16:9 path's: after its planEdgeFills call.
+    const size_t plan169 = all.find("barPlan=planEdgeFills(c,game::FrontEndScaleY(),s,sv,feShader,true);");
+    const size_t apply169 = plan169 == std::string::npos ? plan169 : all.find(apply, plan169);
+    CHECK(apply169 != std::string::npos && apply169 - plan169 < 400, "the 16:9 path applies the raise right after planning");
+    g_quiet = was;
+    return g_failures - before;
+}
+
+static void RaiseRendererTests(const char* path)
+{
+    printf("\nraise wiring in %s:\n", path);
+    std::ifstream f(path);
+    CHECK(f.good(), "cannot read %s", path);
+    if (!f.good())
+        return;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string source = ss.str();
+    CHECK(RaiseRendererChecks(source, false) == 0, "renderer.cpp's raise wiring");
+    // Planted: copies with the wiring cut, each must fail.
+    struct Cut
+    {
+        const char* what;
+        const char* from;
+        const char* to;
+    };
+    const Cut cuts[] = {
+        { "the 16:9 path doesn't apply the raise (v0.2.5)",
+            "                    if (barPlan.fill == gpu::bars::Fill::Raise)\n                        memcpy(pc.posScale, barPlan.posScale, sizeof(pc.posScale));\n", "" },
+        { "the wide/tall path doesn't apply it",
+            "                        if (barPlan.fill == gpu::bars::Fill::Raise)\n                            memcpy(pc.posScale, barPlan.posScale, sizeof(pc.posScale));\n", "" },
+        { "PlanRaise never asked", "plan = gpu::bars::PlanRaise(draw, read, admit, gpu::bars::FirstInkV(inkRow, draw.t0Height));", ";" },
+        { "the 16:9 path never plans", "barPlan = planEdgeFills(c, game::FrontEndScaleY(), s, sv, feShader, true);", ";" },
+    };
+    for (const Cut& c : cuts)
+    {
+        std::string copy = source;
+        const size_t at = copy.find(c.from);
+        CHECK(at != std::string::npos, "planted '%s': its text is not in renderer.cpp", c.what);
+        if (at == std::string::npos)
+            continue;
+        copy.replace(at, std::strlen(c.from), c.to);
+        const int saved = g_failures;
+        const int failed = RaiseRendererChecks(copy, true);
+        g_failures = saved;
+        printf("planted renderer '%s': %d check(s) failed\n", c.what, failed);
+        CHECK(failed > 0, "planted renderer '%s' passed every check", c.what);
+    }
+}
+
+int main(int argc, char** argv)
 {
     printf("match:\n");
     MatchCases(Rule{});
@@ -1333,7 +1776,8 @@ int main()
     printf("\nplanted, black frame (each must fail a case):\n");
     auto plantFrame = [](const char* what, auto set) { BlackoutRule r; set(r); PlantedBlackout(what, r); };
     plantFrame("centreMax 0", [](BlackoutRule& r) { r.centreMax = 0.0f; });
-    plantFrame("centreMax 0.02", [](BlackoutRule& r) { r.centreMax = 0.02f; });
+    plantFrame("centreMax 0.01", [](BlackoutRule& r) { r.centreMax = 0.01f; });  // the Rap Sheet's panel
+    plantFrame("centreMax 0.03", [](BlackoutRule& r) { r.centreMax = 0.03f; });
     plantFrame("extentMin 0.89", [](BlackoutRule& r) { r.extentMin = 0.89f; });
     plantFrame("extentMin 0.91", [](BlackoutRule& r) { r.extentMin = 0.91f; });
     plantFrame("extentMax 0.98", [](BlackoutRule& r) { r.extentMax = 0.98f; });
@@ -1545,6 +1989,12 @@ int main()
     }
 
     BackdropTests();
+    EdgePieceTests();
+    RaiseTests();
+    if (argc > 1)
+        RaiseRendererTests(argv[1]);
+    else
+        printf("(no renderer.cpp given: the raise wiring checks skipped)\n");
 
     printf("\n%s (%d failure%s)\n", g_failures ? "FAILED" : "all passed", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

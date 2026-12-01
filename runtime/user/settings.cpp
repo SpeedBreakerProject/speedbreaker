@@ -1,6 +1,7 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING). See settings.h.
 #include "settings.h"
 #include <user/paths.h>
+#include <user/version_check.h>  // MigrateShadowResolution: last_version against 0.2.4
 #include <game/language.h>  // Settings > Game > Language: the languages
 
 #include <algorithm>
@@ -178,6 +179,7 @@ namespace settings
         };
 
         constexpr EnumEntry kShadowResolutionEntries[] = {
+            { kShadowResolutionAuto, "auto", "Auto" },
             { 2, "1x", "1x (1600x1600)" },
             { 3, "1.5x", "1.5x (2400x2400)" },
             { 4, "2x", "2x (3200x3200)" },
@@ -187,6 +189,17 @@ namespace settings
             { kMotionBlurOriginal, "original", "Original" },
             { kMotionBlurOff, "off", "Off" },
             { kMotionBlurPerObject, "per_object", "Per-object" },
+        };
+
+        constexpr EnumEntry kShadowEdgesEntries[] = {
+            { int32_t(ShadowEdgesMode::Auto), "auto", "Auto" },
+            { int32_t(ShadowEdgesMode::Smooth), "smooth", "Smooth" },
+            { int32_t(ShadowEdgesMode::Classic), "classic", "Classic" },
+        };
+
+        constexpr EnumEntry kMovieUpscalingEntries[] = {
+            { int32_t(MovieUpscalingMode::Original), "original", "Original" },
+            { int32_t(MovieUpscalingMode::Sharper), "sharper", "Sharper" },
         };
 
         constexpr EnumEntry kAnisotropyEntries[] = {
@@ -359,8 +372,25 @@ namespace settings
               .env = "NFSMW_RESOLUTION", .defaultValue = kResolutionAuto, .entries = kResolutionEntries },
             { .id = Id::ShadowResolution, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "shadow_resolution", .label = "Shadow Resolution",
-              .description = "Sharper sun shadows: draw the game's 1600x1600 shadow map at 1.5x or 2x. 1x is as on the Xbox 360. Higher settings use more GPU time and memory.",
+              .description = "Sharper sun shadows: draw the game's 1600x1600 shadow map at 1.5x or 2x. 1x is the 360's map, spread over the whole picture so shadows reach its sides, which makes them a little softer than on the 360. Higher settings use more GPU time and memory. Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x; always 1x on Steam Deck and Steam Frame.",
               .env = "NFSMW_SHADOW_RESOLUTION", .defaultValue = kShadowResolutionDefault, .entries = kShadowResolutionEntries },
+            // Shadow Edges (gpu/shadow_auto.h ShadowEdgesSmooth): the receivers' PCF or the 360's tests, switched live.
+            { .id = Id::ShadowEdges, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
+              .table = "video", .key = "shadow_edges", .label = "Shadow Edges",
+              .description = "Smooth softens the stair steps along sun shadow edges: each shadow test is blended across the shadow map's texels instead of switching at once. Classic: the edges as the 360 drew them. Smooth costs a little GPU time, and on a Steam Deck the busiest city scenes can then drop an occasional frame. Auto: Classic on a Steam Deck, Smooth everywhere else.",
+              .env = "NFSMW_SHADOW_EDGES", .defaultValue = double(ShadowEdgesMode::Auto), .entries = kShadowEdgesEntries },
+            // Sharper UI (gpu/sharp_ui.h): front-end draws only, above 1x.
+            { .id = Id::SharpUi, .category = Category::Graphics, .type = Type::Bool, .apply = Apply::Live,
+              .table = "video", .key = "sharper_ui", .label = "Sharper UI",
+              .description = "Crisper menu and HUD text and icons above 1x Internal Resolution: the game's small UI art is enlarged with a sharper filter instead of a blur. Layout and colors are unchanged. Off: as before.",
+              .env = "NFSMW_SHARP_UI", .defaultValue = 1 },
+            // Movie Upscaling (video/upscale.h MoviePass): while a movie plays at 1x.
+            { .id = Id::MovieUpscaling, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
+              .table = "video", .key = "movie_upscaling", .label = "Movie Upscaling",
+              .description = kFsr1Offered
+                  ? "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, FSR 1's edge-aware upscale where it reaches the screen at 1x, for cleaner edges and text. Original: as before."
+                  : "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, a Lanczos filter where it reaches the screen at 1x. Original: as before.",
+              .env = "NFSMW_MOVIE_UPSCALE", .defaultValue = double(MovieUpscalingMode::Sharper), .entries = kMovieUpscalingEntries },
             { .id = Id::MotionBlur, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "motion_blur", .label = "Motion Blur",
               .description = "The game's screen-wide blur while boosting and at speed. Off removes it and keeps the rest of the picture. Per-object (experimental) blurs along each object's own motion, the camera's and the vehicles', instead.",
@@ -373,6 +403,10 @@ namespace settings
               .table = "video", .key = "window_height", .label = "Window Height",
               .description = "The window's height when the game starts.",
               .env = "NFSMW_WINDOW", .envField = 2, .defaultValue = 720, .min = 200, .max = 16384, .step = 1, .unit = "px" },
+            { .id = Id::ShadowResolutionVersion, .category = Category::Graphics, .type = Type::Int, .apply = Apply::Live, .hidden = true,
+              .table = "video", .key = "shadow_resolution_version", .label = "Shadow Resolution Version",
+              .description = "1 once a Shadow Resolution of 1x from before v0.2.4 (then the default) became Auto; 0 otherwise.",
+              .env = "NFSMW_SHADOW_RESOLUTION_VERSION", .defaultValue = 0, .min = 0, .max = 1, .step = 1 },
             // Audio
             { .id = Id::MasterVolume, .category = Category::Audio, .type = Type::Int, .apply = Apply::Live,
               .table = "audio", .key = "master_volume", .label = "Master Volume",
@@ -386,6 +420,14 @@ namespace settings
               .table = "audio", .key = "mute_in_background", .label = "Mute in Background",
               .description = "Silence the game while its window isn't focused.",
               .env = "NFSMW_MUTE_UNFOCUSED", .defaultValue = 0 },
+            // GitHub issue #91 (apu/speaker_layout.h). Off by default: on it
+            // changes what a 7.1 output plays, which nobody asked for unless
+            // they turn it on; off, every output gets the 5.1 as before.
+            { .id = Id::Speakers71, .category = Category::Audio, .type = Type::Bool, .apply = Apply::Live,
+              .table = "audio", .key = "speakers_71", .label = "7.1 Speakers",
+              .description = "The game's sound is 5.1, so on 7.1 speakers one surround pair stays silent. On: the two "
+                             "surround channels play on both pairs, a little quieter each. Only 7.1 outputs change.",
+              .env = "NFSMW_SPEAKERS_71", .defaultValue = 0 },
             // Input
             { .id = Id::StickDeadzone, .category = Category::Input, .type = Type::Float, .apply = Apply::Live,
               .table = "input", .key = "stick_deadzone", .label = "Stick Deadzone",
@@ -520,11 +562,22 @@ namespace settings
               .table = "advanced", .key = "performance_overlay", .label = "Performance Overlay",
               .description = "Show the frame rate and frame time in a corner of the screen.",
               .env = "NFSMW_PERF_OVERLAY", .defaultValue = 0 },
+            { .id = Id::UpdateCheck, .category = Category::Advanced, .type = Type::Bool, .apply = Apply::Live,
+              .table = "advanced", .key = "check_for_updates_at_startup", .label = "Check for Updates at Startup",
+              .description = "Ask GitHub once at each launch whether a newer SpeedBreaker is out. Only the question goes out: nothing about you or this device. Off: only Check for Updates asks.",
+              .env = "NFSMW_UPDATE_CHECK", .defaultValue = 1 },
             // Game
             { .id = Id::GameLanguage, .category = Category::Game, .type = Type::Enum, .apply = Apply::Restart, .hidden = kLanguageHidden,
               .table = "game", .key = "language", .label = "Language",
               .description = "The language of the game's menus and race text: English (the USA disc's), or French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish or Finnish, from the same disc's files. The movies and the speech stay in English, as the disc has them. The European (PAL) Spanish disc has Spanish movies and speech, and starts in Spanish; another language there keeps them in Spanish.",
               .env = "NFSMW_LANGUAGE", .defaultValue = double(game::language::kEnglish), .entries = kLanguageEntries },
+            // Black Edition (GitHub #100): the game's own flag, set once
+            // before any of its code runs (game/black_edition.h), so a change
+            // waits for the next launch.
+            { .id = Id::BlackEdition, .category = Category::Game, .type = Type::Bool, .apply = Apply::Restart,
+              .table = "game", .key = "black_edition", .label = "Black Edition",
+              .description = "The Black Edition's extra content, which the original disc already holds: ten more bonus cars, a circuit and two sprints in Quick Race, and the Black Edition Challenge in the Challenge Series. A save made with it on still loads with it off; that content is hidden again.",
+              .env = "NFSMW_BLACK_EDITION", .defaultValue = 0 },
         };
         static_assert(std::size(kOptions) == kCount, "one row per settings::Id");
 
@@ -1763,6 +1816,23 @@ namespace settings
     {
         std::lock_guard lock(s_mutex);
         return LastVersionText();
+    }
+
+    bool MigrateShadowResolution()
+    {
+        const std::string last = LastVersion();
+        if (last.empty() || version::Compare(last, "0.2.4") >= 0 || GetStoredValue(Id::ShadowResolutionVersion) >= 1 ||
+            GetStoredValue(Id::ShadowResolution) != 2)
+            return false;
+        Set(Id::ShadowResolution, kShadowResolutionAuto);
+        Set(Id::ShadowResolutionVersion, 1);
+        // At once: the launch records its version next, and a run that ended
+        // before its own save would leave the 1x in a file that no longer
+        // reads as one from before 0.2.4.
+        const bool saved = Save();
+        fprintf(stderr, "[settings] Shadow Resolution 1x from v%s (the default before v0.2.4) is now Auto, once%s\n", last.c_str(),
+            saved ? "" : ": not saved, so it may be asked again");
+        return true;
     }
 
     bool FileFound()
