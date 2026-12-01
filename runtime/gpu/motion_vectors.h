@@ -379,119 +379,6 @@ namespace motionvectors
     // own camera reprojection covers it.
     enum class DrawMotion { NotClip, NoPrevious, Static, Moving };
 
-    // A draw's clip matrix with the picture whose view-projection it holds (the
-    // renderer's frames and the guest's pictures are not one to one: a frame
-    // may draw a neighbouring picture, or the same one twice).
-    struct MeshDraw
-    {
-        uint64_t frame, picture;
-        Matrix clip;
-    };
-
-    struct MeshHistory
-    {
-        uint64_t frame = ~0ull;
-        std::vector<MeshDraw> draws;
-    };
-
-
-    inline bool h_pushLoose(MeshHistory& h, uint64_t frame, uint64_t picture, const Matrix& clip)
-    {
-        if (h.draws.size() < 512)
-            h.draws.push_back({ frame, picture, clip });
-        return true;
-    }
-
-    // The draws of a prop (a barrel, a fence, a lightpost) or of the scenery that no car owns: the draw of the same mesh in
-    // the picture before. The camera's reprojection goes from a picture to the one before it, so the draws of the
-    // picture before are the ones to compare with. Of a mesh drawn many times (trees) an instance is static when some
-    // earlier draw of the mesh gives exactly the camera's motion; only when none does is an earlier draw taken as the
-    // object's own: the only one within 1.5 m, or one clearly nearer than the rest.
-    inline DrawMotion MatchDraw(MeshHistory& h, uint64_t frame, int offset, const PictureMatrices& now, const Matrix& world, const Matrix& clip, Matrix& reprojection)
-    {
-        const uint64_t picture = frame + offset;
-        PictureMatrices before;
-        Matrix inverse;
-        bool found = false, isStatic = false;
-        if (!now.cut && picture > 0 && LookupPicture(picture - 1, before) && Inverse(clip, inverse))
-        {
-            auto deviation = [&](const Matrix& m, float limit) {
-                float worst = 0.0f;
-                for (const float x : { -0.7f, 0.0f, 0.7f })
-                    for (const float y : { -0.7f, 0.0f, 0.7f })
-                        for (const float z : { 0.9f, 0.99f })
-                        {
-                            const float pw = x * m[3] + y * m[7] + z * m[11] + m[15];
-                            const float cw = x * now.reprojection[3] + y * now.reprojection[7] + z * now.reprojection[11] + now.reprojection[15];
-                            if (std::fabs(pw) < 1e-6f || std::fabs(cw) < 1e-6f)
-                                return 1e9f;
-                            const float ox = (x * m[0] + y * m[4] + z * m[8] + m[12]) / pw;
-                            const float oy = (x * m[1] + y * m[5] + z * m[9] + m[13]) / pw;
-                            const float cx = (x * now.reprojection[0] + y * now.reprojection[4] + z * now.reprojection[8] + now.reprojection[12]) / cw;
-                            const float cy = (x * now.reprojection[1] + y * now.reprojection[5] + z * now.reprojection[9] + now.reprojection[13]) / cw;
-                            worst = std::max(worst, std::hypot(ox - cx, oy - cy));
-                            if (worst > limit)
-                                return worst;
-                        }
-                return worst;
-            };
-            struct Candidate
-            {
-                const MeshDraw* draw;
-                float displacement[3];
-            };
-            Candidate candidates[64];
-            uint32_t candidateCount = 0;
-            for (const MeshDraw& p : h.draws)
-            {
-                if (p.picture + 1 != picture)
-                    continue;
-                const Matrix candidate = Multiply(inverse, p.clip);
-                if (deviation(candidate, 0.03f) <= 0.003f)
-                {
-                    isStatic = found = true;
-                    break;
-                }
-                const Matrix w = Multiply(p.clip, before.inverseViewProjection);
-                if (candidateCount < 64)
-                    candidates[candidateCount++] = { &p, { world[12] - w[12], world[13] - w[13], world[14] - w[14] } };
-            }
-            auto distance = [](const float* v) { return std::max({ std::fabs(v[0]), std::fabs(v[1]), std::fabs(v[2]) }); };
-            const Candidate* pick = nullptr;
-            if (!isStatic && candidateCount == 1 && distance(candidates[0].displacement) < 1.5f)
-                pick = &candidates[0];
-            else if (!isStatic && candidateCount > 1)
-            {
-                float best = 1.5f, second = 1e9f;
-                for (uint32_t i = 0; i < candidateCount; i++)
-                {
-                    const float r = distance(candidates[i].displacement);
-                    if (r < best)
-                    {
-                        second = best;
-                        best = r;
-                        pick = &candidates[i];
-                    }
-                    else if (r < second)
-                        second = r;
-                }
-                // A prop among many of its own mesh (a row of fence segments) is told only when one is clearly nearest.
-                if (pick && second < best * 2.0f + 0.05f)
-                    pick = nullptr;
-            }
-            if (pick)
-            {
-                reprojection = Multiply(inverse, pick->draw->clip);
-                found = true;
-            }
-        }
-        if (h.draws.size() < 512)
-            h.draws.push_back({ frame, picture, clip });
-        if (!found)
-            return DrawMotion::NoPrevious;
-        return isStatic ? DrawMotion::Static : DrawMotion::Moving;
-    }
-
     // A listed car's draws in the car's own space. A draw's clip is its model matrix times the
     // view-projection: clip = L * R * VP, R the car's matrix of the list (exact: the car's body
     // draws hold it, L the identity) and L the part's own (a wheel's, a mirror's, the body's).
@@ -770,29 +657,24 @@ namespace motionvectors
         return false;
     }
 
-    inline DrawMotion NoteDraw(uint64_t frame, uint64_t mesh, uint64_t looseMesh, const Matrix& clip, Matrix& reprojection)
+    inline DrawMotion NoteDraw(uint64_t frame, uint64_t looseMesh, const Matrix& clip, Matrix& reprojection)
     {
-        static std::unordered_map<uint64_t, MeshHistory> s_meshes;
-        static uint64_t s_pruned = 0;
         // The guest may be a picture or two off the renderer's: the view-projection
         // a draw holds is found among the neighbours'. A matrix that is no world *
         // view-projection of any of them (w = clip * inverse(VP) is not a plain
         // transform) is not a clip matrix.
         static const int kOffsets[6] = { 0, -1, 1, -2, 2, 3 };
         PictureMatrices now;
-        Matrix world{};
-        int offset = 0;
         bool isClip = false;
         for (const int o : kOffsets)
         {
             if (int64_t(frame) + o < 0 || !LookupPicture(frame + o, now))
                 continue;
-            world = Multiply(clip, now.inverseViewProjection);
+            const Matrix world = Multiply(clip, now.inverseViewProjection);
             if (std::fabs(world[15] - 1.0f) < 0.05f && std::fabs(world[3]) < 0.02f && std::fabs(world[7]) < 0.02f &&
                 std::fabs(world[11]) < 0.02f)
             {
                 isClip = true;
-                offset = o;
                 break;
             }
         }
@@ -802,32 +684,8 @@ namespace motionvectors
         // A listed car's part (found by the car's part table): its motion on the car, then the car's.
         if (VehicleLocalMotion(frame, looseMesh, clip, reprojection))
             return DrawMotion::Moving;
-        // Anything else: the same mesh in the picture before (static scenery, or a prop that moves).
-        const uint64_t picture = frame + offset;
-        if (frame > s_pruned + 600)
-        {
-            s_pruned = frame;
-            std::erase_if(s_meshes, [&](const auto& kv) { return kv.second.frame + 2 < frame; });
-        }
-        auto roll = [&](MeshHistory& h) {
-            if (h.frame != frame)
-            {
-                std::erase_if(h.draws, [&](const MeshDraw& d) { return d.frame + 3 < frame; });
-                h.frame = frame;
-            }
-        };
-        MeshHistory& exact = s_meshes[mesh];
-        MeshHistory& loose = s_meshes[looseMesh ^ 0x5bd1e9955bd1e995ull];
-        roll(exact);
-        roll(loose);
-        // The exact key (vertex streams, index range) first; a mesh whose streams move from
-        // picture to picture (dynamic vertex data) is found again by the loose one (shaders and
-        // index count only), which has more instances to choose from.
-        DrawMotion motion = MatchDraw(exact, frame, offset, now, world, clip, reprojection);
-        if (motion == DrawMotion::NoPrevious)
-            motion = MatchDraw(loose, frame, offset, now, world, clip, reprojection);
-        else
-            h_pushLoose(loose, frame, picture, clip);
-        return motion;
+        // Anything else is static, or a prop: its vectors are not followed until the objects are found in memory, so
+        // the blur pass gives it the camera's motion.
+        return DrawMotion::Static;
     }
 }

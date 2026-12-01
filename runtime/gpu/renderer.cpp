@@ -1635,6 +1635,14 @@ namespace gpu::renderer
         // its silhouette); the picture is then sampled along that motion, as far as the shutter
         // is open, the length capped, skipping what is in front of the pixel.
         constexpr std::string_view kPerObjectBlurHelpers = R"GLSL(
+// A vehicle's draw wrote this pixel's velocity. Only those pixels spread their motion over their neighbours
+// (a car's blur reaches past its edge); the scenery's blur stays inside its own geometry.
+bool sbHasObject(vec2 sbUv)
+{
+    ivec2 sbSize = textureSize(sbVelocityTex, 0);
+    ivec2 sbTexel = min(ivec2(sbUv * vec2(float(sbSize.x), float(sbSize.y) * 0.703125)), sbSize - 1);
+    return texelFetch(sbVelocityTex, sbTexel, 0).x < 100.0;
+}
 vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
 {
     sbDepth = texture(t2d_4, sbUv).x;
@@ -1679,7 +1687,8 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
                 float sbDepthN;
                 vec2 sbVn = sbVelocityAt(sbUv + vec2(cos(sbAngle), sin(sbAngle)) * sbReach / sbPictureSize, sbDepthN);
                 vec2 sbA = sbVn * sbPictureSize, sbB = sbV * sbPictureSize;
-                if ((1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08 && dot(sbA, sbA) > dot(sbB, sbB)) sbV = sbVn;
+                if (sbHasObject(sbUv + vec2(cos(sbAngle), sin(sbAngle)) * sbReach / sbPictureSize) &&
+                    (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08 && dot(sbA, sbA) > dot(sbB, sbB)) sbV = sbVn;
             }
             float sbLength = length(sbV * sbPictureSize);
             if (sbLength > sbMaxPixels)
@@ -9649,7 +9658,6 @@ void main()
                 for (uint32_t r = 0; r < 4; r++)
                     for (uint32_t k = 0; k < 4; k++)
                         memcpy(&drawClip[k * 4 + r], &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + r * 4 + k], 4);
-                uint64_t mesh = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (uint64_t(count) << 32) ^ (dmaBase & 0x1FFFFFFF);
                 motionvectors::g_drawBufferCount = 0;
                 motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = uint32_t(dmaBase & 0x1FFFFFFC);
                 for (uint32_t word = 0; word < 3; word++)
@@ -9658,7 +9666,6 @@ void main()
                         const uint32_t* vf = &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + (word * 32 + uint32_t(__builtin_ctz(bits))) * 2];
                         if (motionvectors::g_drawBufferCount < 10)
                             motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = vf[0] & 0x1FFFFFFC;
-                        mesh = (mesh ^ (vf[0] & 0x1FFFFFFC)) * 0x100000001B3ull;
                     }
                 motionvectors::Matrix reprojection;
                 // The vertex shaders of a car's parts (the first 8 digits of their hash), and of what is drawn with
@@ -9670,7 +9677,7 @@ void main()
                 const bool vehiclePart = motionvectors::AnyCarOwnsDraw(gpu::FrameCount()) ||
                     std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
                 motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
-                const motionvectors::DrawMotion motion = !vehiclePart ? motionvectors::DrawMotion::Static : motionvectors::NoteDraw(gpu::FrameCount(), mesh,
+                const motionvectors::DrawMotion motion = !vehiclePart ? motionvectors::DrawMotion::Static : motionvectors::NoteDraw(gpu::FrameCount(),
                     (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32), drawClip, reprojection);
                 if (motion == motionvectors::DrawMotion::Moving)
                 {
