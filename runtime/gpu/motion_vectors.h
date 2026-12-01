@@ -314,6 +314,25 @@ namespace motionvectors
         return e.picture == picture ? e.smoothedReprojection : Identity();
     }
 
+    struct CameraMotion
+    {
+        Matrix reprojection = Identity();
+        uint64_t serial = 0;
+        bool cut = true;
+    };
+
+    // A raw camera snapshot without copying the vehicle list or inverting a matrix.
+    inline bool LookupCameraMotion(uint64_t picture, CameraMotion& out)
+    {
+        out = {};
+        std::lock_guard lock(g_mutex);
+        const Entry& e = g_entries[picture % g_entries.size()];
+        if (e.picture != picture)
+            return false;
+        out = { e.reprojection, e.serial, e.cut };
+        return true;
+    }
+
     // The picture's record (false when none).
     inline bool LookupEntry(uint64_t picture, Entry& out)
     {

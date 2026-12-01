@@ -102,3 +102,46 @@ Upscaling without changing the blur mode: their shader variants must coexist.
 The motion variants keep their velocity texture and sample count while other
 variants compile. `shader_patch_test` covers blur statement replacement with
 both array registers and the AMD driver workaround's scalar registers.
+
+## Reusing motion vectors
+
+Include `gpu/motion_vector_frame.h` for the renderer's borrowed raw-motion API.
+On the command-processor thread, call `gpu::renderer::SetMotionVectorsRequired(true)`
+before the pictures your effect needs, independently of the Motion Blur setting.
+Call it with `false` when that consumer no longer needs generation; blur and the
+experimental vector view retain their own demand. This is one global consumer
+flag, not a per-caller reference count.
+
+At your consuming pass, after the scene draws have been recorded, query
+`gpu::renderer::GetMotionVectorFrame(frame)`. A failed query clears the output:
+the picture's camera or object texture is absent, or generation was just enabled
+and needs the next picture. Success describes work recorded so far, not a promise
+that the scene is complete. There is no automatic consumer callback.
+
+- `picture` identifies the guest picture, not an independently presented HFR
+  interpolation. `cameraSerial` distinguishes camera updates within a picture.
+  Reset your history on camera cuts, picture gaps and resolution changes.
+- `cameraReprojection` is raw, row-major current-clip-to-previous-clip
+  reprojection, using row vectors and guest depth (`z/w`). Divide by the resulting
+  `w`; UV displacement is `(previousNdc.xy - currentNdc.xy) * vec2(0.5, -0.5)`.
+- `objectImage`/`objectView` are the existing RG16F object overrides, including
+  camera motion, not a dense scene-motion image. An object's RG is previous UV
+  minus current UV. X below 100 is an object vector; 1000 means reconstruct camera
+  motion from depth instead. Other large marker values must not be used as motion.
+  Experiments uses 2000 to exclude GPS pixels from blur, not as physical motion.
+- Sample the top-left `viewportExtent` area of `textureExtent`: normalized scene
+  UV maps to texture UV multiplied by their component-wise ratio. Extents are
+  host pixels and include the actual independent X/Y render scales.
+- Handles are borrowed. Record appropriately synchronized reads on the renderer's
+  queue at your integration point, keep the target in `GENERAL`, and do not cache
+  handles across renderer work, resolution changes or shutdown. The query adds
+  no barriers, submissions, GPU/CPU waits, readbacks or allocations.
+
+The interface does not add a scene-motion composition pass or apply the blur's
+smoothing, knee, shutter scale, clamping or neighbor spreading. With no consumer
+request, generation follows the existing blur/view settings; no extra GPU work
+is scheduled, and demand is cached rather than adding a per-draw consumer check.
+Transparency, missing depth, deforming geometry, split-screen view selection and
+HFR-interpolated histories still need consumer-specific handling. This is not a
+temporal-upscaler integration. `motion_camera_test` checks raw versus smoothed
+camera lookup, cuts, snapshot lifetime and overwritten picture history.
