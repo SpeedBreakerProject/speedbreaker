@@ -46,6 +46,7 @@
 #include "hfr_grid.h"
 #include "frame_time.h"
 #include <gpu/motion_vectors.h>
+#include <gpu/motion_blur_profile.h>
 
 #include <kernel/function.h>
 #include <kernel/write_watch.h>
@@ -1523,6 +1524,7 @@ SB_HOOK(sub_8243EAC0)
     // Motion Blur setting none of this is read or kept.
     if (matrices && PPC_LOAD_U32(view + 4) == 1 && settings::GetInt(settings::Id::MotionBlur) == settings::kMotionBlurPerObject)
     {
+        gpu::motionprofile::CpuTimer profile(gpu::motionprofile::Phase::Capture);
         motionvectors::Matrix v, vp;
         Load(base, matrices, v.data());
         Load(base, matrices + 128, vp.data());

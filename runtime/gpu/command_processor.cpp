@@ -743,6 +743,7 @@ namespace gpu
                     lastTime = now;
                     last = st;
                     lastDraws = s_draws.load();
+                    renderer::LogMotionBlurProfile(frame, renderer::g_cpBusyNs);
                 }
                 if (frame == 1 || frame % 300 == 0)
                 {

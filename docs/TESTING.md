@@ -103,6 +103,68 @@ The motion variants keep their velocity texture and sample count while other
 variants compile. `shader_patch_test` covers blur statement replacement with
 both array registers and the AMD driver workaround's scalar registers.
 
+On AMD/Mesa, check Per-object blur in motion with anisotropic filtering at 16x:
+shadowed building surfaces and car silhouettes must not gain thin bright seams
+or outlines. Compare against Original blur. The per-object colour taps use
+explicit LOD sampling to avoid divergent implicit derivatives; scene/shadow
+sampler settings and blur tap counts remain unchanged.
+
+### Measuring motion blur cost
+
+For passive profiling, launch with `NFSMW_MOTION_BLUR_PROFILE=1` (Steam launch
+options: `NFSMW_MOTION_BLUR_PROFILE=1 %command%`). This does not change the blur
+setting. It enables renderer and presenter GPU timestamps automatically, even
+if `NFSMW_GPU_TIMING=0` was set. Leave profiling off for ordinary play: it adds
+CPU clocks/counters and GPU timestamp commands, but no extra waits, barriers,
+submissions, readbacks, or motion-vector generation.
+
+Use the same build, resolution, display mode, frame-rate cap and race for
+Original and Per-object runs, with profiling enabled in both. Warm the shader
+cache in both modes first, repeat each run, and avoid changing settings during
+the measured race. Keep Smooth Motion off for a simple 60-frame comparison.
+The startup lines explicitly say whether GPU timestamps are available.
+
+- `[motion-profile-cpu]` labels each 120-swap frame range and records exact
+  nanosecond totals, not the rounded milliseconds in `[perf]`: command-processor
+  busy time and its actual thread CPU time, plus host-wall timings/call counts
+  for camera/vehicle capture, vector matching/attachment setup, and recording
+  the combined blur draw. Capture runs on a game thread; the other phases run
+  on the command processor. Phase timings can include preemption, locks and
+  driver calls; they are not thread CPU times and must not be summed with the
+  command-processor totals. The first thread-CPU window is a baseline
+  (`thread_valid=false`); discard it.
+- `[motion-profile-gpu]` labels the **completed** matching frame range, counting
+  frames only after their present submission retires. `renderer_ns` measures
+  timestamp-covered renderer submission intervals, removing overlap between
+  consecutive intervals; it is not completion-thread wake-up latency. Presenter
+  post-processing is separate, in `[perf]`. `combined_draw_span_ns` times the
+  entire motion-blur/bloom/combine draw in both modes, not just its blur math.
+  These timestamp spans include pipeline overlap/dependencies: they are not
+  isolated shader instruction costs and must not be added to `renderer_ns`.
+- `mode_mask` is Original=1, Off=2, Per-object=4; multiple bits mean settings
+  changed within that window. Discard mixed windows. GPU logs may arrive after
+  the CPU line; join by the frame range, not their position in the file.
+- `[motion-profile-presenter]` reports raw post-processing/AA GPU nanoseconds
+  over 120 attempted presenter samples, with successful counts and failures.
+  These windows are separate from guest-swap windows: the presenter can reuse
+  a picture without post-processing it again. Normalize by its own `samples`,
+  do not join it to a renderer frame range or add the two per-frame averages.
+- Normalize totals by `count` to compare per-frame cost. Compare recorded draw
+  counts, vector-attachment draws, moving/marker draws, and call counts too.
+  Reject warm-up windows with `pipeline_skipped_draws`, and GPU measurements
+  whose `valid` or `frame_valid` flag is false. Query overflow/failures and
+  timed/total sample counts are explicit; an unavailable measurement is not a
+  zero-cost result.
+
+Vector writes share scene draws' colour attachments. Their **incremental** GPU
+cost is therefore the difference between comparable Original and Per-object
+runs, not a separately timed vector pass. Profiling overhead is present in these
+runs; small differences need repetition rather than treating one run as exact.
+The windows count guest swaps (including HFR in-between pictures), not world
+simulation steps. The final unfinished window is not included.
+Timestamp overlap accounting assumes intervals and gaps are shorter than half
+the queue's timestamp range (its valid bits and period are logged at startup).
+
 ## Reusing motion vectors
 
 Include `gpu/motion_vector_frame.h` for the renderer's borrowed raw-motion API.

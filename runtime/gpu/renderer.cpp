@@ -16,6 +16,7 @@
 #include "edge_bars.h"
 #include "gpu_markers.h"
 #include "memory_plan.h"
+#include "motion_blur_profile.h"
 #include "motion_vector_frame.h"
 #include "motion_vectors.h"
 #include "command_processor.h"
@@ -780,6 +781,8 @@ namespace gpu::renderer
             uint64_t frame = 0;
             uint32_t draws = 0;
             uint32_t firstStep = 0, lastStep = 0;
+            motionprofile::GpuSample motionProfile;
+            uint32_t motionQueryPairs = 0;
             // NFSMW_OCCLUSION=1 (else always empty): the segments recorded
             // here, harvested at completion, then the END reports, in order.
             std::vector<ZpdSegment> zpdSegments;
@@ -816,6 +819,27 @@ namespace gpu::renderer
         // and end (2 queries per slot).
         VkQueryPool s_timestamps = VK_NULL_HANDLE;  // NFSMW_GPU_TIMING=1 (each costs a blit encoder on MoltenVK)
         double s_timestampPeriod = 1.0;
+        uint32_t s_timestampValidBits = 0;
+        constexpr uint32_t kMotionQueryPairs = 8;
+        VkQueryPool s_motionQueries = VK_NULL_HANDLE;
+        motionprofile::GpuWindow s_motionGpuWindow;
+        uint64_t s_motionLastGpuEnd = 0;
+        bool s_motionHaveGpuEnd = false;
+        uint32_t s_motionCpuModes = 0;
+        uint32_t MotionProfileMode();
+
+        void LogMotionGpu(const motionprofile::GpuTotals& t)
+        {
+            fprintf(stderr, "%s\n", std::format(
+                "[motion-profile-gpu] frames {}..{} count {} frame_valid {} mode_mask {} | renderer_ns {} submits {} timed {} valid {}"
+                " | combined_draw_span_ns {} draws {} timed {} valid {} | recorded_draws {} vector_draws {} moving {} markers {}"
+                " | query_overflow {} query_failures {}",
+                t.firstFrame, t.lastFrame, t.frames, t.frames == 120 && t.lastFrame - t.firstFrame == 119,
+                t.modeMask, t.rendererNs, t.submissions, t.timedSubmissions,
+                t.submissions == t.timedSubmissions, t.blurNs, t.blurDraws, t.blurTimedDraws,
+                t.blurDraws == t.blurTimedDraws, t.draws, t.vectorDraws, t.movingDraws, t.markerDraws,
+                t.queryOverflow, t.queryFailures).c_str());
+        }
 
         // NFSMW_PASS_PROFILE=<frame>: time every render pass of one frame and
         // print them (targets, area, draws, GPU us). 256 passes max.
@@ -1191,6 +1215,15 @@ namespace gpu::renderer
             s_recordStart = std::chrono::steady_clock::now();
             sub.frame = s_frame;
             sub.draws = 0;
+            if (motionprofile::kEnabled)
+            {
+                sub.motionProfile = {};
+                sub.motionProfile.frame = sub.frame + 1;
+                sub.motionProfile.modeMask = MotionProfileMode();
+                sub.motionQueryPairs = 0;
+                if (s_motionQueries)
+                    vkCmdResetQueryPool(s_cmd, s_motionQueries, s_slot * kMotionQueryPairs * 2, kMotionQueryPairs * 2);
+            }
             sub.firstStep = gpu::markers::NextId(s_markers.latest.load(std::memory_order_relaxed));
             sub.lastStep = 0;
             if (s_timestamps)
@@ -1270,6 +1303,8 @@ namespace gpu::renderer
             Submission& sub = s_submissions[s_slot];
             sub.number = s_submissionCounter;
             sub.why = why;
+            if (motionprofile::kEnabled && why == 7)
+                sub.motionProfile.frameEnd = true;
             sub.lastStep = s_markers.open && gpu::markers::Behind(s_markers.open, sub.firstStep) != UINT32_MAX ? s_markers.open : 0;
             if (!sub.lastStep)
                 sub.firstStep = 0;
@@ -1723,9 +1758,57 @@ namespace gpu::renderer
                 if (s_timestamps)
                 {
                     uint64_t ts[2];
-                    if (vkGetQueryPoolResults(s_dev, s_timestamps, slot * 2, 2, sizeof(ts), ts, sizeof(uint64_t),
-                            VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0])
-                        s_gpuExecNs += uint64_t(double(ts[1] - ts[0]) * s_timestampPeriod);
+                    const VkResult result = vkGetQueryPoolResults(s_dev, s_timestamps, slot * 2, 2, sizeof(ts), ts, sizeof(uint64_t),
+                        VK_QUERY_RESULT_64_BIT);
+                    if (result == VK_SUCCESS)
+                    {
+                        if (ts[1] > ts[0])
+                            s_gpuExecNs += uint64_t(double(ts[1] - ts[0]) * s_timestampPeriod);
+                        if (motionprofile::kEnabled)
+                        {
+                            sub.motionProfile.rendererNs = motionprofile::UncoveredTimestampNs(ts[0], ts[1], s_motionLastGpuEnd,
+                                s_motionHaveGpuEnd, s_timestampValidBits, s_timestampPeriod);
+                            s_motionLastGpuEnd = ts[1];
+                            s_motionHaveGpuEnd = true;
+                            sub.motionProfile.timed = true;
+                        }
+                    }
+                    else if (motionprofile::kEnabled)
+                    {
+                        if (result == VK_ERROR_DEVICE_LOST)
+                            DeviceLost("motion profile renderer timestamp results");
+                        sub.motionProfile.queryFailures++;
+                        s_motionHaveGpuEnd = false;
+                        fprintf(stderr, "[motion-profile] renderer timestamp results failed: %d\n", int(result));
+                    }
+                }
+                if (motionprofile::kEnabled)
+                {
+                    auto& profile = sub.motionProfile;
+                    profile.draws = sub.draws;
+                    if (s_motionQueries && sub.motionQueryPairs)
+                    {
+                        std::array<uint64_t, kMotionQueryPairs * 2> ts{};
+                        const VkResult result = vkGetQueryPoolResults(s_dev, s_motionQueries, slot * kMotionQueryPairs * 2,
+                            sub.motionQueryPairs * 2, sub.motionQueryPairs * 2 * sizeof(uint64_t), ts.data(), sizeof(uint64_t),
+                            VK_QUERY_RESULT_64_BIT);
+                        if (result == VK_SUCCESS)
+                            for (uint32_t q = 0; q < sub.motionQueryPairs; q++)
+                            {
+                                profile.blurNs += motionprofile::TimestampNs(ts[q * 2], ts[q * 2 + 1],
+                                    s_timestampValidBits, s_timestampPeriod);
+                                profile.blurTimedDraws++;
+                            }
+                        else
+                        {
+                            if (result == VK_ERROR_DEVICE_LOST)
+                                DeviceLost("motion profile combined draw timestamp results");
+                            profile.queryFailures++;
+                            fprintf(stderr, "[motion-profile] combined draw timestamp results failed: %d\n", int(result));
+                        }
+                    }
+                    if (const auto window = s_motionGpuWindow.Add(profile))
+                        LogMotionGpu(*window);
                 }
                 if (!sub.zpdSegments.empty())
                     ZpdHarvest(slot, sub);
@@ -2098,6 +2181,12 @@ namespace gpu::renderer
             s_generateMotionVectors = s_motionVectorsRequired || s_motionBlurSetting == settings::kMotionBlurPerObject;
         }
 
+        uint32_t MotionProfileMode()
+        {
+            return s_motionBlurSetting == settings::kMotionBlurPerObject ? 4u :
+                s_motionBlurSetting == settings::kMotionBlurOff ? 2u : 1u;
+        }
+
         // Cached at settings updates, not checked against consumer demand per draw.
         inline bool VelocityWanted()
         {
@@ -2196,7 +2285,8 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
                     // A sample of something nearer (the car in front of the road) is left out, not
                     // replaced by this pixel's colour: that kept a sharp band along the car's edge.
                     if (sbDepth0 > 0.0 && sbDepthS > 0.0 && (1.0 - sbDepthS) > (1.0 - sbDepth0) * 1.08) continue;
-                    sbSum += texture(t2d_0, sbS, fetchLodBias(0u)).xyz;
+                    // Implicit derivatives in this divergent loop cause anisotropic sampling seams on Mesa.
+                    sbSum += textureLod(t2d_0, sbS, fetchLodBias(0u)).xyz;
                     sbWeight += 1.0;
                 }
                 vres.xyz = sbWeight > 0.0 ? sbSum / sbWeight : r[3].xyz;
@@ -10553,15 +10643,38 @@ void main()
             VkPhysicalDeviceProperties props;
             vkGetPhysicalDeviceProperties(s_vk->physical, &props);
             s_timestampPeriod = props.limits.timestampPeriod;
+            uint32_t familyCount = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(s_vk->physical, &familyCount, nullptr);
+            std::vector<VkQueueFamilyProperties> families(familyCount);
+            vkGetPhysicalDeviceQueueFamilyProperties(s_vk->physical, &familyCount, families.data());
+            s_timestampValidBits = families[s_vk->queueFamily].timestampValidBits;
             VkQueryPoolCreateInfo qpci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
             qpci.queryCount = kSlots * 2;
             // HFR (game/hfr.h) needs the GPU's execution time for its load
             // check: the busy time (submit to seen done) counts the queue's
             // waits too, and read 9-12 ms a frame where execution took 5-8.
-            if (const char* v = std::getenv("NFSMW_GPU_TIMING"); (v && v[0] == '1') || (!(v && v[0] == '0') && hfr::Enabled()))
-                if (vkCreateQueryPool(s_dev, &qpci, nullptr, &s_timestamps) != VK_SUCCESS)
-                    s_timestamps = VK_NULL_HANDLE;
+            if (const char* v = std::getenv("NFSMW_GPU_TIMING"); motionprofile::kEnabled ||
+                (v && v[0] == '1') || (!(v && v[0] == '0') && hfr::Enabled()))
+                if (s_timestampValidBits)
+                {
+                    const VkResult result = vkCreateQueryPool(s_dev, &qpci, nullptr, &s_timestamps);
+                    if (motionprofile::kEnabled)
+                        Check(result, "motion profile renderer query pool");
+                    else if (result != VK_SUCCESS)
+                        s_timestamps = VK_NULL_HANDLE;
+                }
+            if (motionprofile::kEnabled)
+            {
+                if (s_timestampValidBits)
+                {
+                    qpci.queryCount = kSlots * kMotionQueryPairs * 2;
+                    Check(vkCreateQueryPool(s_dev, &qpci, nullptr, &s_motionQueries), "motion profile combined draw query pool");
+                }
+                fprintf(stderr, "[motion-profile] passive profiling on; GPU timestamps %s (%u valid bits, %.6f ns/tick); "
+                    "mode_mask: Original=1 Off=2 Per-object=4; combined draw includes bloom/combine; no extra waits or submissions\n",
+                    s_timestamps && s_motionQueries ? "available" : "UNAVAILABLE (CPU profiling only)", s_timestampValidBits, s_timestampPeriod);
+            }
             if (s_profileFrame >= 0)
             {
                 qpci.queryCount = 512;
@@ -11048,6 +11161,8 @@ void main()
             return skip(1, "no shaders loaded");
         if (!s_vs->info.ok || !s_ps->info.ok)
             return skip(2, "a shader failed to translate");
+        const bool profileCombined = motionprofile::kEnabled && FindShaderOverride(s_ps->hash);
+        motionprofile::CpuTimer combinedProfile(motionprofile::Phase::CombinedDraw, profileCombined);
         uint32_t count = initiator.num_indices;
         if (count == 0)
             return;
@@ -11205,6 +11320,7 @@ void main()
             (!color[0] || (!color[0]->depth && color[0]->base == 0 && color[0]->pitch == depth->pitch));
         if (VelocityWanted() && sceneSurfaces && (!color[3] || color[3] == s_velocityTarget.get()) && (writeMask >> 12) == 0)
         {
+            motionprofile::CpuTimer vectorProfile(motionprofile::Phase::Vectors);
             color[3] = SceneVelocityTarget(depth->wide);
             const bool opaqueDraw = depthControl.z_write_enable && (s_regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) == 0x00010001;
             if ((writeMask & 0xF) && color[0] && !(adoptedColor & 1) && (s_vs->info.constUsed[0] & 0xF) == 0xF)
@@ -13234,6 +13350,31 @@ void main()
             }
         }
         s_submissions[s_slot].draws++;
+        uint32_t motionQuery = ~0u;
+        if (motionprofile::kEnabled)
+        {
+            auto& sub = s_submissions[s_slot];
+            if (color[3] && color[3] == s_velocityTarget.get())
+            {
+                sub.motionProfile.vectorDraws++;
+                sub.motionProfile.movingDraws += vehicleIndex >= 0 && !velocityMarker;
+                sub.motionProfile.markerDraws += velocityMarker;
+            }
+            if (profileCombined)
+            {
+                sub.motionProfile.blurDraws++;
+                if (s_motionQueries)
+                {
+                    if (sub.motionQueryPairs < kMotionQueryPairs)
+                    {
+                        motionQuery = s_slot * kMotionQueryPairs * 2 + sub.motionQueryPairs++ * 2;
+                        vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_motionQueries, motionQuery);
+                    }
+                    else
+                        sub.motionProfile.queryOverflow++;
+                }
+            }
+        }
         if (s_markers.level)
             StepDraw(s_vs->hash, s_ps->hash, vertexCount, uint32_t(initiator.prim_type));
         if (useIndices)
@@ -13288,6 +13429,8 @@ void main()
                     vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
             }
         }
+        if (motionQuery != ~0u)
+            vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_motionQueries, motionQuery + 1);
         if (s_submitAfterDraw)
         {
             s_submitAfterDraw = false;
@@ -13847,6 +13990,8 @@ void main()
 
     void OnSwap(uint64_t frame)
     {
+        if (s_vk && motionprofile::kEnabled)
+            s_motionCpuModes |= MotionProfileMode();
         HfrDrawMatchSwap(frame);  // DIAG (v0.1.5 HFR scoping)
         ShadowAbOnSwap();
         if (s_vk)
@@ -14100,6 +14245,38 @@ void main()
         }
         s_compileCv.notify_all();
         SavePipelineCache();
+    }
+
+    void LogMotionBlurProfile(uint64_t frame, uint64_t cpBusyNs)
+    {
+        if (!s_vk || !motionprofile::kEnabled)
+            return;
+        static std::array<motionprofile::CpuTotals, size_t(motionprofile::Phase::Count)> last{};
+        static uint64_t lastBusyNs = 0, lastThreadNs = 0, lastPipelineSkips = 0;
+        std::array<motionprofile::CpuTotals, size_t(motionprofile::Phase::Count)> delta{};
+        for (size_t i = 0; i < delta.size(); i++)
+        {
+            const auto total = motionprofile::ReadCpu(motionprofile::Phase(i));
+            delta[i] = { total.ns - last[i].ns, total.calls - last[i].calls };
+            last[i] = total;
+        }
+        struct timespec cpu{};
+        const bool cpuAvailable = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu) == 0;
+        if (!cpuAvailable)
+            fprintf(stderr, "[motion-profile] command processor thread CPU clock unavailable\n");
+        const uint64_t threadNs = cpuAvailable ? uint64_t(cpu.tv_sec) * 1000000000ull + uint64_t(cpu.tv_nsec) : 0;
+        const bool cpuValid = cpuAvailable && lastThreadNs != 0;
+        fprintf(stderr, "%s\n", std::format(
+            "[motion-profile-cpu] frames {}..{} count 120 mode_mask {} | cp_busy_ns {} cp_thread_ns {} thread_valid {}"
+            " | capture_host_ns {} calls {} | vectors_host_ns {} calls {} | combined_record_host_ns {} calls {}"
+            " | pipeline_skipped_draws {}",
+            frame - 119, frame, s_motionCpuModes, cpBusyNs - lastBusyNs, cpuValid ? threadNs - lastThreadNs : 0, cpuValid,
+            delta[0].ns, delta[0].calls, delta[1].ns, delta[1].calls, delta[2].ns, delta[2].calls,
+            s_stats.pipelineSkips - lastPipelineSkips).c_str());
+        lastBusyNs = cpBusyNs;
+        lastThreadNs = threadNs;
+        lastPipelineSkips = s_stats.pipelineSkips;
+        s_motionCpuModes = 0;
     }
 
     void HitchReport(uint64_t frame, double frameMs, uint32_t vblanks)

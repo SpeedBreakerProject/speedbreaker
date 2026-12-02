@@ -52,6 +52,7 @@
 #include <platform/timer.h>
 #endif
 #include <kernel/memory_status.h>
+#include <gpu/motion_blur_profile.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -173,6 +174,7 @@ namespace video
         // post-processing (before, after AA, after the scale and UI pass).
         VkQueryPool s_timestamps = VK_NULL_HANDLE;
         double s_timestampPeriod = 1.0;
+        uint32_t s_timestampValidBits = 0;
         std::atomic<uint64_t> s_postFrames{ 0 }, s_postAaNs{ 0 }, s_postNs{ 0 };
         // NFSMW_UPSCALE_AB=1 (a diagnostic, with NFSMW_GPU_TIMING=1): frames
         // the FSR 1 setting enlarges alternate between FSR 1 and bicubic, one
@@ -4341,7 +4343,7 @@ void main()
             fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
             vkCreateFence(s_device, &fi, nullptr, &f.inFlight);
         }
-        if (const char* v = std::getenv("NFSMW_GPU_TIMING"); v && v[0] == '1')
+        if (const char* v = std::getenv("NFSMW_GPU_TIMING"); gpu::motionprofile::kEnabled || (v && v[0] == '1'))
         {
             uint32_t familyCount = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(s_physical, &familyCount, nullptr);
@@ -4350,9 +4352,14 @@ void main()
             VkQueryPoolCreateInfo qpci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
             qpci.queryCount = FRAMES_IN_FLIGHT * 3;
-            if (families[s_queueFamily].timestampValidBits == 0 ||
-                vkCreateQueryPool(s_device, &qpci, nullptr, &s_timestamps) != VK_SUCCESS)
+            const uint32_t validBits = families[s_queueFamily].timestampValidBits;
+            s_timestampValidBits = validBits;
+            const VkResult result = validBits ? vkCreateQueryPool(s_device, &qpci, nullptr, &s_timestamps) : VK_ERROR_FEATURE_NOT_PRESENT;
+            if (result != VK_SUCCESS)
                 s_timestamps = VK_NULL_HANDLE;
+            if (gpu::motionprofile::kEnabled)
+                fprintf(stderr, "[motion-profile] presenter GPU timestamps %s (%u valid bits, result %d); post-processing GPU is in [perf]\n",
+                    s_timestamps ? "available" : "UNAVAILABLE", validBits, int(result));
             s_timestampPeriod = props.limits.timestampPeriod;
         }
         CreateSwapchain();
@@ -5348,18 +5355,25 @@ void main()
         if (f.timed)
         {
             uint64_t ts[3];
-            if (vkGetQueryPoolResults(s_device, s_timestamps, s_frameIndex * 3, 3, sizeof(ts), ts, sizeof(uint64_t),
-                    VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[2] >= ts[1] && ts[1] >= ts[0])
+            const VkResult result = vkGetQueryPoolResults(s_device, s_timestamps, s_frameIndex * 3, 3, sizeof(ts), ts, sizeof(uint64_t),
+                VK_QUERY_RESULT_64_BIT);
+            const bool valid = result == VK_SUCCESS && (gpu::motionprofile::kEnabled || (ts[2] >= ts[1] && ts[1] >= ts[0]));
+            uint64_t aaNs = 0, postNs = 0;
+            if (valid)
             {
+                aaNs = gpu::motionprofile::kEnabled ? gpu::motionprofile::TimestampNs(ts[0], ts[1], s_timestampValidBits, s_timestampPeriod) :
+                    uint64_t(double(ts[1] - ts[0]) * s_timestampPeriod);
+                postNs = gpu::motionprofile::kEnabled ? gpu::motionprofile::TimestampNs(ts[0], ts[2], s_timestampValidBits, s_timestampPeriod) :
+                    uint64_t(double(ts[2] - ts[0]) * s_timestampPeriod);
                 s_postFrames++;
-                s_postAaNs += uint64_t(double(ts[1] - ts[0]) * s_timestampPeriod);
-                s_postNs += uint64_t(double(ts[2] - ts[0]) * s_timestampPeriod);
+                s_postAaNs += aaNs;
+                s_postNs += postNs;
                 if (s_upscaleAb)
                 {
                     const int k = int(f.pass);
                     s_abFrames[k]++;
-                    s_abNs[k] += uint64_t(double(ts[2] - ts[0]) * s_timestampPeriod);
-                    s_abAaNs[k] += uint64_t(double(ts[1] - ts[0]) * s_timestampPeriod);
+                    s_abNs[k] += postNs;
+                    s_abAaNs[k] += aaNs;
                     if ((s_abFrames[0] + s_abFrames[1] + s_abFrames[2] + s_abFrames[3]) % 600 == 0)
                     {
                         std::string text;
@@ -5373,6 +5387,27 @@ void main()
                         }
                         fprintf(stderr, "[upscale-ab] post-processing GPU per frame%s\n", text.c_str());
                     }
+                }
+            }
+            if (gpu::motionprofile::kEnabled)
+            {
+                static uint64_t samples = 0, timed = 0, totalNs = 0, totalAaNs = 0;
+                samples++;
+                timed += valid;
+                totalNs += postNs;
+                totalAaNs += aaNs;
+                if (!valid)
+                {
+                    if (result == VK_ERROR_DEVICE_LOST)
+                        gpu::renderer::ReportDeviceLost("motion profile presenter timestamp results");
+                    fprintf(stderr, "[motion-profile] presenter timestamp results failed: %d\n", int(result));
+                }
+                if (samples == 120)
+                {
+                    fprintf(stderr, "%s\n", std::format(
+                        "[motion-profile-presenter] samples {} timed {} valid {} | post_ns {} aa_ns {} query_failures {}",
+                        samples, timed, samples == timed, totalNs, totalAaNs, samples - timed).c_str());
+                    samples = timed = totalNs = totalAaNs = 0;
                 }
             }
             f.timed = false;
