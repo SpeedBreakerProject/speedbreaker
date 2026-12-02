@@ -2212,15 +2212,27 @@ namespace gpu::renderer
         constexpr std::string_view kPerObjectBlurHelpers = R"GLSL(
 // A vehicle's draw wrote this pixel's velocity. Only those pixels spread their motion over their neighbours
 // (a car's blur reaches past its edge); the scenery's blur stays inside its own geometry.
-bool sbHasObject(vec2 sbUv)
+vec2 sbObjectAt(vec2 sbUv)
 {
     ivec2 sbSize = textureSize(sbVelocityTex, 0);
     ivec2 sbTexel = min(ivec2(sbUv * vec2(float(sbSize.x), float(sbSize.y) * 0.703125)), sbSize - 1);
-    return texelFetch(sbVelocityTex, sbTexel, 0).x < 100.0;
+    return texelFetch(sbVelocityTex, sbTexel, 0).xy;
+}
+vec2 sbObjectVelocity(vec2 sbObject)
+{
+    // An object's own motion below a few pixels (a chased car's bounce against the camera) is no
+    // blur; it ramps in over a few pixels more.
+    float sbPixels = length(sbObject * fetchSize2D(4u));
+    vec2 sbVelocity = sbObject * smoothstep(%KNEE0%, %KNEE1%, sbPixels);
+    if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
+    return sbVelocity;
 }
 vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
 {
     sbDepth = texture(t2d_4, sbUv).x;
+    vec2 sbObject = sbObjectAt(sbUv);
+    if (sbObject.x < 100.0)
+        return sbObjectVelocity(sbObject);
     // An empty depth copy (some pictures' copy is all zero) would give every pixel the near
     // plane's motion; the far plane's (the camera's turn) is the better guess.
     float sbUsed = sbDepth > 0.0 ? sbDepth : 0.995;
@@ -2228,17 +2240,6 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
     vec4 sbPrev = sbNdc.x * u.c[pc.psConstBase + 64u] + sbNdc.y * u.c[pc.psConstBase + 65u] +
         sbUsed * u.c[pc.psConstBase + 66u] + u.c[pc.psConstBase + 67u];
     vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, -0.5) : vec2(0.0);
-    if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
-    ivec2 sbSize = textureSize(sbVelocityTex, 0);
-    ivec2 sbTexel = min(ivec2(sbUv * vec2(float(sbSize.x), float(sbSize.y) * 0.703125)), sbSize - 1);
-    vec4 sbObject = texelFetch(sbVelocityTex, sbTexel, 0);
-    if (sbObject.x < 100.0)
-    {
-        // An object's own motion below a few pixels (a chased car's bounce against the camera) is no
-        // blur; it ramps in over a few pixels more.
-        float sbPixels = length(sbObject.xy * fetchSize2D(4u));
-        sbVelocity = sbObject.xy * smoothstep(%KNEE0%, %KNEE1%, sbPixels);
-    }
     if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
     return sbVelocity;
 }
@@ -2259,11 +2260,16 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
             for (int sbI = 0; sbI < 8; sbI++)
             {
                 float sbAngle = float(sbI) * 0.78539816;
-                float sbDepthN;
-                vec2 sbVn = sbVelocityAt(sbUv + vec2(cos(sbAngle), sin(sbAngle)) * sbReach / sbPictureSize, sbDepthN);
-                vec2 sbA = sbVn * sbPictureSize, sbB = sbV * sbPictureSize;
-                if (sbHasObject(sbUv + vec2(cos(sbAngle), sin(sbAngle)) * sbReach / sbPictureSize) &&
-                    (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08 && dot(sbA, sbA) > dot(sbB, sbB)) sbV = sbVn;
+                vec2 sbUvN = sbUv + vec2(cos(sbAngle), sin(sbAngle)) * sbReach / sbPictureSize;
+                vec2 sbObjectN = sbObjectAt(sbUvN);
+                // Keep implicit depth derivatives outside the object-dependent branch.
+                float sbDepthN = texture(t2d_4, sbUvN).x;
+                if (sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                {
+                    vec2 sbVn = sbObjectVelocity(sbObjectN);
+                    vec2 sbA = sbVn * sbPictureSize, sbB = sbV * sbPictureSize;
+                    if (dot(sbA, sbA) > dot(sbB, sbB)) sbV = sbVn;
+                }
             }
             float sbLength = length(sbV * sbPictureSize);
             if (sbLength > sbMaxPixels)
@@ -11351,11 +11357,12 @@ void main()
                 // is a car's whatever its shader; any other draw of another shader is not followed.
                 constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d };
                 const uint32_t vertexShaderId = uint32_t(s_vs->hash >> 32);
-                const bool vehiclePart = motionvectors::AnyCarOwnsDraw(gpu::FrameCount()) ||
+                const auto& pictures = motionvectors::LookupPictures(gpu::FrameCount());
+                const bool vehiclePart = motionvectors::AnyCarOwnsDraw(gpu::FrameCount(), pictures) ||
                     std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
                 motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
                 const motionvectors::DrawMotion motion = !vehiclePart ? motionvectors::DrawMotion::Static : motionvectors::NoteDraw(gpu::FrameCount(),
-                    (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32), drawClip, reprojection);
+                    (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32), drawClip, reprojection, pictures);
                 if (motion == motionvectors::DrawMotion::Moving)
                 {
                     vehicleReprojection = reprojection;

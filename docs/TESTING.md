@@ -146,6 +146,16 @@ or outlines. Compare against Original blur. The per-object colour taps use
 explicit LOD sampling to avoid divergent implicit derivatives; scene/shadow
 sampler settings and blur tap counts remain unchanged.
 
+After motion-vector optimizations, check car silhouettes, wheels and nearby
+scenery with both shutter settings and nitrous, including camera cuts and
+30/60 fps changes. Neighbour dilation reuses each velocity texel and only
+evaluates object motion; its depth samples stay outside object-dependent
+branches. Vehicle matching shares a serial-keyed picture snapshot per draw,
+with vehicle inverses cached per publication. `motion_camera_test` checks
+reprojection and ownership after repeated publication, singular-matrix recovery
+and snapshot-ring overwrite. Re-run the same profiling race to measure gains;
+a successful build does not establish a performance improvement.
+
 ### Measuring motion blur cost
 
 For passive profiling, launch with `NFSMW_MOTION_BLUR_PROFILE=1` (Steam launch

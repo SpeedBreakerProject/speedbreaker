@@ -2,6 +2,81 @@
 #include <gpu/motion_vectors.h>
 #include <cassert>
 
+static void CheckVehicleSnapshots()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    Vehicle vehicle;
+    vehicle.id = 42;
+    vehicle.world[0] = 2.0f;
+    vehicle.world[5] = 1.5f;
+    vehicle.world[10] = 0.75f;
+    vehicle.world[12] = 10.0f;
+    vehicle.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x1000, 0x2000 });
+    const Matrix before = vehicle.world;
+    g_guestPictures.store(200);
+    Publish(identity, identity, { vehicle }, false);
+    LookupPictures(200);
+
+    NoteGuestSwap();
+    vehicle.world[12] = 11.0f;
+    Publish(identity, identity, { vehicle }, false);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x1008;
+    Matrix reprojection, inverseClip;
+    const PictureCache& pictures = LookupPictures(201);
+    assert(AnyCarOwnsDraw(201, pictures));
+    assert(NoteDraw(201, 123, vehicle.world, reprojection, pictures) == DrawMotion::Moving);
+    assert(Inverse(vehicle.world, inverseClip));
+    assert(reprojection == Multiply(inverseClip, before));
+    const uint64_t serial = pictures.Find(201)->entry.serial;
+    assert(LookupPictures(201).Find(201)->entry.serial == serial);
+
+    // A repeated view setup must refresh both the vehicle inverse and the VP inverse,
+    // as well as ownership; the previous picture must keep its original matrices.
+    Matrix vp = identity;
+    vp[0] = vp[5] = 2.0f;
+    vehicle.world[12] = 12.0f;
+    vehicle.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x3000, 0x4000 });
+    Publish(identity, vp, { vehicle }, false);
+    const Matrix clip = Multiply(vehicle.world, vp);
+    LookupPictures(201);
+    assert(pictures.Find(201)->entry.serial != serial);
+    assert(!AnyCarOwnsDraw(201, pictures));
+    g_drawBuffers[0] = 0x3008;
+    assert(AnyCarOwnsDraw(201, pictures));
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Moving);
+    assert(Inverse(clip, inverseClip));
+    const Matrix expected = Multiply(inverseClip, before);
+    assert(reprojection == expected);
+
+    const Matrix world = vehicle.world;
+    vehicle.world = {};
+    Publish(identity, vp, { vehicle }, false);
+    LookupPictures(201);
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Static);
+    vehicle.world = world;
+    Publish(identity, {}, { vehicle }, false);
+    LookupPictures(201);
+    assert(!pictures.Find(201)->valid);
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Static);
+    Publish(identity, vp, { vehicle }, false);
+    LookupPictures(201);
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Moving);
+    assert(reprojection == expected);
+
+    // Reusing the guest's ring slots must invalidate cached snapshots, including
+    // the previous picture used to reproject a matched part.
+    g_guestPictures.store(216);
+    Publish(identity, identity, {}, false);
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false);
+    LookupPictures(201);
+    assert(!pictures.Find(200) && !pictures.Find(201));
+    assert(!AnyCarOwnsDraw(201, pictures));
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::NotClip);
+}
+
 int main()
 {
     using namespace motionvectors;
@@ -61,4 +136,6 @@ int main()
     Publish(identity, identity, {}, true);
     VelocityConstants(101, constants);
     assert(constants[16] == 1.0f);  // repeated view setups update that picture's state
+
+    CheckVehicleSnapshots();
 }
