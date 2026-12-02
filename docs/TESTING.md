@@ -103,6 +103,43 @@ The motion variants keep their velocity texture and sample count while other
 variants compile. `shader_patch_test` covers blur statement replacement with
 both array registers and the AMD driver workaround's scalar registers.
 
+With Per-object blur selected, change Graphics > Shutter Speed between Short
+and Long while driving. It applies live without changing blur mode or requiring
+a restart, and is ignored by Original and Off. Short is the default.
+Switch Internal Resolution, Shadow Edges and Sharper UI with
+each shutter selected; their fallback pipelines must retain the shutter choice.
+With Original or Off selected, Shutter Speed must be greyed out: neither the
+controller/keyboard nor the mouse arrows may change it. The row stays focusable
+to explain why it is unavailable. Select Long, switch to Original and back to
+Per-object, and verify Long is retained and editable again. A
+`NFSMW_MOTION_BLUR` override must determine availability rather than the stored
+menu choice.
+
+The shutter is frame-relative, not a fixed exposure time:
+
+| Shutter Speed | Frame fraction | At 60 fps | At 30 fps |
+|---|---:|---:|---:|
+| Short (suited to 60 fps) | 0.4 | 6.67 ms (1/150 s) | 13.33 ms (1/75 s) |
+| Long (suited to 30 fps) | 0.8 | 13.33 ms (1/75 s) | 26.67 ms (1/37.5 s) |
+
+While the camera's followed car has nitrous engaged, Short rises to 0.6 frames
+and Long to 1.2 frames. At 60 fps those are 10/20 ms; at 30 fps, 20/40 ms.
+This follows the game's engaged-nitrous state, not the button alone. Verify
+both settings while starting/stopping nitrous and holding the button with an
+empty tank: the stronger blur must end when nitrous disengages. Opponents'
+nitrous must not strengthen the player's blur. No followed car means no boost.
+The state travels with each motion picture, not the guest's newest input.
+
+Times assume that many distinct motion pictures per second, not repeated
+presentation frames; motion suppression, caps and depth rejection can shorten
+the effective blur.
+
+The setting is saved as `video.motion_blur_shutter = "short"` or `"long"`.
+Override it for a run with `NFSMW_MOTION_BLUR_SHUTTER=short` or `long`. Long
+can increase blur tap counts up to the existing 16-tap limit and cost more GPU
+time; motion suppression and the pre-shutter 40-pixel cap remain unchanged.
+Keep the same shutter setting throughout each profiling run.
+
 On AMD/Mesa, check Per-object blur in motion with anisotropic filtering at 16x:
 shadowed building surfaces and car silhouettes must not gain thin bright seams
 or outlines. Compare against Original blur. The per-object colour taps use

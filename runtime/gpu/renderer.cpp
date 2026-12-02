@@ -2167,10 +2167,12 @@ namespace gpu::renderer
         };
         constexpr uint32_t kPipelineVariantMotionBlurOff = 1;
         constexpr uint32_t kPipelineVariantPerObjectBlur = 8;  // the blur pass blurs along the motion vectors instead
+        constexpr uint32_t kPipelineVariantLongShutter = 16;
         constexpr uint32_t kPipelineVariantVehicleVelocity = 4;  // writes the vehicle's velocity to colour output 3
         constexpr uint32_t kPipelineMotionShift = 16;
         constexpr uint32_t kPipelineMotionMask = 0x1Fu << kPipelineMotionShift;
         int32_t s_motionBlurSetting = settings::kMotionBlurOriginal;
+        bool s_longMotionBlurShutter = false;
         bool s_motionVectorsRequired = false;
         bool s_motionVectorAccess = false;
         bool s_generateMotionVectors = false;
@@ -2193,8 +2195,8 @@ namespace gpu::renderer
             return s_generateMotionVectors;
         }
 
-        // The per-object blur reads the picture's reprojection matrix (gpu/motion_vectors.h) from four pixel
-        // constants past those the shader uses, and the velocity target (the vehicles' and props' own motion) as a texture.
+        // The per-object blur reads the picture's reprojection matrix and nitrous state (gpu/motion_vectors.h)
+        // past the shader's own constants, and the velocity target (the vehicles' and props' own motion) as a texture.
         constexpr uint32_t kVelocityConstants = 64;  // pixel constant slot of the matrix' first row
 
         constexpr std::string_view kVelocityTextureDeclaration =
@@ -2242,12 +2244,12 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
 }
 )GLSL";
         constexpr std::string_view kPerObjectBlurFind = "vec4 vres = (xmul(r[5].xyzz, r[0].xxxx) + r[3].xyzz);";
-        // %SHUTTER% (the part of the picture's time the shutter is open) and %MAXPIXELS% (the
-        // longest blur, in pixels of the 1280x720 picture) are put in when the variant is built.
+        // %SHUTTER% (motion-picture intervals) and %MAXPIXELS% (the pre-shutter
+        // cap, in pixels of the 1280x720 picture) are put in when the variant is built.
         constexpr std::string_view kPerObjectBlurReplace = R"GLSL(vec4 vres = (xmul(r[5].xyzz, r[0].xxxx) + r[3].xyzz);
 #ifdef IN0
         {
-            const float sbShutter = %SHUTTER%;
+            float sbShutter = u.c[pc.psConstBase + 68u].x > 0.5 ? %NITROUS_SHUTTER% : %SHUTTER%;
             const float sbMaxPixels = %MAXPIXELS%;
             vec2 sbUv = i_i0.xy;
             vec2 sbPictureSize = fetchSize2D(4u);
@@ -2308,9 +2310,10 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
             return s;
         }
 
-        std::string PerObjectBlurReplacement()
+        std::string PerObjectBlurReplacement(bool longShutter)
         {
-            constexpr float shutter = 0.6f;
+            const float shutter = longShutter ? 0.8f : 0.4f;
+            const float nitrousShutter = longShutter ? 1.2f : 0.6f;
             constexpr float maxPixels = 40.0f;
             std::string s(kPerObjectBlurReplace);
             auto put = [&](const char* key, float value) {
@@ -2319,6 +2322,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
                     s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
             };
             put("%SHUTTER%", shutter);
+            put("%NITROUS_SHUTTER%", nitrousShutter);
             put("%MAXPIXELS%", maxPixels);
             return s;
         }
@@ -2375,7 +2379,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
                 const size_t main = glsl.rfind("void main()");
                 if (main != std::string::npos)
                     glsl.insert(main, PerObjectBlurHelpers());
-                patch(kPerObjectBlurFind, PerObjectBlurReplacement());
+                patch(kPerObjectBlurFind, PerObjectBlurReplacement((variant & kPipelineVariantLongShutter) != 0));
             }
             if (variant & kPipelineVariantVehicleVelocity)
                 patch(kVehicleVelocityFind, kVehicleVelocityReplace);
@@ -3401,6 +3405,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
             }
             s_shadowResolutionSetting = settings::GetInt(settings::Id::ShadowResolution);
             s_motionBlurSetting = settings::GetInt(settings::Id::MotionBlur);
+            s_longMotionBlurShutter = settings::GetInt(settings::Id::MotionBlurShutter) == settings::kMotionBlurShutterLong;
             UpdateMotionVectorDemand();
             s_shadowScale = WantedShadowScale(s_shadowResolutionSetting);
             if (const char* v = std::getenv("NFSMW_SCALE_PITCH"))
@@ -4163,7 +4168,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
                                      // 4: Shadow Edges' Classic (a sun shadow receiver's translation without PCF);
                                      // 5: four samples a pixel (NFSMW_CUBE_AA=msaa: the cube's 4-sample images);
                                      // 8-12: NFSMW_BLOOM=filter's slots (gpu/bloom.h), read through the B-spline
-                                     // 16-20: motion blur and object-velocity shader variants
+                                     // 16-20: motion blur, shutter and object-velocity shader variants
 
             bool operator==(const PipelineKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
         };
@@ -10398,6 +10403,7 @@ void main()
             if (generation != s_liveGeneration)
             {
                 s_liveGeneration = generation;
+                s_longMotionBlurShutter = settings::GetInt(settings::Id::MotionBlurShutter) == settings::kMotionBlurShutterLong;
                 bool mips = settings::GetBool(settings::Id::Mipmaps);
                 if (mips != s_loadMips)
                     ApplyMipmaps(mips);
@@ -11717,7 +11723,8 @@ void main()
 
         uint32_t motionVariant = s_motionBlurSetting != settings::kMotionBlurOriginal && FindShaderOverride(s_ps->hash)
             ? (s_motionBlurSetting == settings::kMotionBlurOff ? kPipelineVariantMotionBlurOff : 0u) |
-                (s_motionBlurSetting == settings::kMotionBlurPerObject ? kPipelineVariantPerObjectBlur : 0u)
+                (s_motionBlurSetting == settings::kMotionBlurPerObject ?
+                    kPipelineVariantPerObjectBlur | (s_longMotionBlurShutter ? kPipelineVariantLongShutter : 0u) : 0u)
             : 0u;
         if (vehicleIndex >= 0)
             motionVariant |= kPipelineVariantVehicleVelocity;
