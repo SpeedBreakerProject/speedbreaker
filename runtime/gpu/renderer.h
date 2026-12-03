@@ -180,9 +180,6 @@ namespace gpu::renderer
     // guest vblanks since the last swap): log where the frame's time went if
     // it was late.
     void HitchReport(uint64_t frame, double frameMs, uint32_t vblanks);
-    // NFSMW_MOTION_BLUR_PROFILE=1: called with the [perf] window's accounted
-    // command-processor busy total. GPU windows are logged at completion.
-    void LogMotionBlurProfile(uint64_t frame, uint64_t cpBusyNs);
 
     // Set by the command processor when any shader constant register (float,
     // fetch, bool, loop) is written; the next draw uploads constants again.
