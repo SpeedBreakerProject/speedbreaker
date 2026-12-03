@@ -33,6 +33,14 @@ SB_PAL_ES_ADDRESS(0x822534F0, 0x822534F0)  // in sub_822534F0 (reloc-equal), exa
 SB_PAL_ES_ADDRESS(0x822824C8, 0x822824E0)  // in sub_822824C8 (exact), exact; game/quick_race_cops.cpp
 SB_PAL_ES_ADDRESS(0x82282A58, 0x82282A70)  // in sub_82282A58 (reloc-equal), exact; game/language.cpp
 SB_PAL_ES_ADDRESS(0x82282F00, 0x82282F18)  // in sub_82282E80 (reloc-equal), exact; game/language.h
+SB_PAL_ES_ADDRESS(0x82284040, 0x82284058)  // in sub_82284040 (reloc-equal), exact; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x822840D0, 0x822840E8)  // in sub_822840D0 (reloc-equal), exact; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x82284698, 0x822846B0)  // in sub_82284698 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x82284800, 0x82284818)  // in sub_82284800 (reloc-equal), exact; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x82284910, 0x82284928)  // in sub_82284910 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x82285B90, 0x82285BA8)  // outside .pdata, neighbour delta +0x18, exact; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x82285D50, 0x82285D68)  // in sub_82285D50 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x822B1B58, 0x822B1B70)  // in sub_822B1B58 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x822BCBC8, 0x822BCBD0)  // in sub_822BCBC8 (reloc-equal), exact; game/language.cpp
 SB_PAL_ES_ADDRESS(0x822C4FB8, 0x822C4FC0)  // in sub_822C4FB8 (reloc-equal), exact; game/quick_race_cops.cpp
 SB_PAL_ES_ADDRESS(0x822E23D0, 0x822E23D8)  // in sub_822E23D0 (reloc-equal), exact; game/quick_race_cops.cpp
@@ -50,6 +58,7 @@ SB_PAL_ES_ADDRESS(0x822E49F0, 0x822E49F8)  // outside .pdata, neighbour delta +0
 SB_PAL_ES_ADDRESS(0x822E4A00, 0x822E4A08)  // outside .pdata, neighbour delta +0x8, exact; game/quick_race_cops.cpp
 SB_PAL_ES_ADDRESS(0x823AFC68, 0x823AFDC8)  // in sub_823AFC68 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x823B48E0, 0x823B4A40)  // in sub_823B4740 (reloc-equal), exact; game/language.h
+SB_PAL_ES_ADDRESS(0x823B5300, 0x823B5460)  // in sub_823B5300 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x8243B0B0, 0x8243B218)  // outside .pdata, neighbour delta +0x168, exact; game/hfr_diag.cpp
 SB_PAL_ES_ADDRESS(0x8243EAC0, 0x8243EC28)  // in sub_8243EAC0 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x82441050, 0x824411B8)  // in sub_82441050 (reloc-equal), exact; game/hfr_diag.cpp
@@ -96,6 +105,7 @@ SB_PAL_ES_ADDRESS(0x8290965C, 0x8290965C)  // .data (same layout), same bytes; g
 SB_PAL_ES_ADDRESS(0x82909730, 0x82909730)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x82909770, 0x82909770)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x82A2C480, 0x82A2C480)  // .data (same layout), same bytes; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x82A2C5CC, 0x82A2C5CC)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x82A2C684, 0x82A2C684)  // .data (same layout), same bytes; game/quick_race_cops.h, game/split_screen.h
 SB_PAL_ES_ADDRESS(0x82A2CB6C, 0x82A2CB6C)  // .data (same layout), same bytes; game/hfr.cpp, game/hfr_diag.cpp, hid/input.cpp
 SB_PAL_ES_ADDRESS(0x82A2CC08, 0x82A2CC08)  // .data (same layout), same bytes; game/hfr.cpp
@@ -107,7 +117,7 @@ SB_PAL_ES_ADDRESS(0x82A34940, 0x82A34940)  // .data (same layout), same bytes; g
 SB_PAL_ES_ADDRESS(0x82A38070, 0x82A38070)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x82C3F590, 0x82C3F590)  // .data (same layout), same bytes; game/ultrawide.cpp
 SB_PAL_ES_ADDRESS(0x82C5E348, 0x82C5E348)  // .data (same layout), same bytes; game/hfr.cpp
-SB_PAL_ES_ADDRESS(0x82C84D3C, 0x82C84D3C)  // .data (same layout), same bytes; game/hfr_diag.cpp
-SB_PAL_ES_ADDRESS(0x82C84D44, 0x82C84D44)  // .data (same layout), same bytes; game/hfr_diag.cpp
+SB_PAL_ES_ADDRESS(0x82C84D3C, 0x82C84D3C)  // .data (same layout), same bytes; game/hfr.cpp, game/hfr_diag.cpp
+SB_PAL_ES_ADDRESS(0x82C84D44, 0x82C84D44)  // .data (same layout), same bytes; game/hfr.cpp, game/hfr_diag.cpp
 SB_PAL_ES_ADDRESS(0x82CD0000, 0x82CD0000)  // outside the image (heap or another window): the same; game/hfr_writeset.cpp, game/split_screen.h
 SB_PAL_ES_ADDRESS(0x82D00000, 0x82D00000)  // outside the image (heap or another window): the same; game/cover_callers.cpp
