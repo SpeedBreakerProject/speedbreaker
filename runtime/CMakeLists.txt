@@ -34,6 +34,11 @@ endif()
 # download page's code in Check for Updates. Part of the runtime itself, not
 # a library of its own, so the iOS app (scripts/ios/build.sh) links it too.
 list(APPEND RUNTIME_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/qrcodegen/qrcodegen.c)
+# Zstandard single-file decoder (thirdparty/zstd, vendored, C; made with
+# build/single_file_libs/create_single_file_decoder.sh from zstd): for the
+# .zst files of the texture packs (mods/pack_list.h), on every platform.
+# Part of the runtime, same as qrcodegen, so the iOS app links it too.
+list(APPEND RUNTIME_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/zstd/zstddeclib.c)
 if(APPLE)
     # Apple's own glue for macOS and iOS (the thermal state) is
     # Objective-C++ on Foundation alone, platform/apple/*.mm. Built with the

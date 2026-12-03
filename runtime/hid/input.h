@@ -44,6 +44,9 @@
 //     range, or inputs held over a range; RT/LT (triggers) and LL/LR/LU/LD
 //     (left stick) besides the buttons. For automated runs; works headless.
 //     It feeds the game after the deadzones.
+//   - NFSMW_KEY_SCRIPT="96:backspace,90~140:w": keyboard keys (by their
+//     settings.toml names) tapped (150 ms) or held over a range, through the
+//     keyboard's own path above (tests of the keyboard without a person).
 //   - NFSMW_VIRTUAL_PAD="2:LX=0.05,4:RT=0.06": an SDL virtual controller whose
 //     axes take those values at those seconds, through the deadzones, and
 //     whose rumble is logged with what the game asked for (tests of the
@@ -61,6 +64,8 @@
 //     after the last one goes; one connecting takes it down.
 #pragma once
 #include <SDL3/SDL_events.h>
+
+#include "input_sources.h"
 
 namespace hid
 {
@@ -94,4 +99,8 @@ namespace hid
     // stops any rumble, Resume sends the game's last request again.
     void Suspend();
     void Resume();
+    // The calling thread's last read of player 1's state (XamInputGetState,
+    // user 0): which of it the keyboard or a wheel held (hid/input_sources.h;
+    // game/controller_split.h). Nothing read yet: all the controller's.
+    Sources PlayerOneSources();
 }

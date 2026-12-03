@@ -6,11 +6,17 @@
 // 0x825AA0E8, 0x825AAF08, 0x825AB234). It is overridden here to back those
 // waits off to short sleeps, to park them while the game is suspended, and
 // to report, with NFSMW_LOG_D3D_WAIT=1, which counter they poll and how often.
+// With cpu/efficiency.h's kD3dSync (PR #93) a poll past its spin blocks until
+// the GPU writes what it polls (d3d_waits.h).
 #include <stdafx.h>
 #include <region/region.h>
 #include <kernel/function.h>
 #include <cpu/guest_time.h>
 #include <cpu/backoff.h>
+#include <cpu/efficiency.h>
+#include <report/cpu_use.h>
+#include <cpu/sync_wait.h>
+#include "d3d_waits.h"
 #include "timeline.h"
 
 extern "C" PPC_FUNC(__imp__sub_825A5B20);
@@ -26,8 +32,9 @@ namespace
     // processor's next step, at most 1 ms (item #71; with
     // NFSMW_EFFICIENCY=0 it sleeps 50 us as before: see backoff.h, which
     // also covers macOS's stretched timers). NFSMW_GPU_WAIT_BACKOFF=0 spins
-    // throughout.
-    void BackOff()
+    // throughout. With kD3dSync (PR #93) the poll past the spin blocks until
+    // a store lands in the block D3D polls (d3d_waits.h), at most 20 ms.
+    void BackOff(uint32_t args, uint8_t* base)
     {
         backoff::CountGpuWaitPoll();
         if (!backoff::Enabled(backoff::kGpuWait))
@@ -40,8 +47,69 @@ namespace
         lastPoll = now;
         if (now - waitStart < std::chrono::microseconds(20))
             return;
-        backoff::GpuWaitPoll(std::chrono::microseconds(50));
+        if (efficiency::On(efficiency::kD3dSync))
+        {
+            const uint32_t device = PPC_LOAD_U32(args + 0);
+            const uint32_t block = PPC_LOAD_U32(device + 10384);
+            d3dwaits::Watch(block);
+            if (d3dwaits::Block())
+                cpuuse::Count(cpuuse::kD3dBlock);
+            else
+            {
+                // A block that ran out: nothing it watches changed in 20 ms.
+                // The first few, with what was waited for, to find what else
+                // the game polls.
+                cpuuse::Count(cpuuse::kD3dTimeout);
+                static std::atomic<int> said{ 0 };
+                if (said.fetch_add(1, std::memory_order_relaxed) < 8)
+                    fprintf(stderr, "[d3dwait] a block ran out (%lld ms): block %08X (fence %08X, read pointer %08X), issued %08X, "
+                        "target %08X\n", (long long)d3dwaits::kBlockTimeout.count(), block, PPC_LOAD_U32(block), PPC_LOAD_U32(block + 4),
+                        PPC_LOAD_U32(device + 10396), PPC_LOAD_U32(args + 8));
+            }
+        }
+        else
+            backoff::GpuWaitPoll(std::chrono::microseconds(50));
         lastPoll = Clock::now();
+    }
+
+    // d3d_waits.h's count of what may have changed a D3D wait's block.
+    std::atomic<uint32_t> s_watched{ ~0u };  // Block256 of the block polled (~0: none yet)
+    syncwait::EventCount s_events;
+
+    // Whether the command processor's side counts at all: kD3dSync on, or a
+    // wait still blocked from before it was turned off (NFSMW_EFFICIENCY_AB).
+    bool Counting()
+    {
+        return efficiency::On(efficiency::kD3dSync) || s_events.Waiting();
+    }
+}
+
+namespace d3dwaits
+{
+    void Watch(uint32_t guestAddress)
+    {
+        s_watched.store(Block256(guestAddress), std::memory_order_relaxed);
+    }
+
+    void NoteStore(uint32_t address, uint32_t bytes)
+    {
+        if (!Counting())
+            return;
+        const uint32_t watched = s_watched.load(std::memory_order_relaxed);
+        if (Block256(address) == watched || Block256(address + std::max(bytes, 1u) - 1) == watched)
+            s_events.Notify();
+    }
+
+    void NoteReadPointer()
+    {
+        if (Counting())
+            s_events.Notify();
+    }
+
+    bool Block()
+    {
+        thread_local uint64_t seen = ~0ull;
+        return s_events.WaitFor(seen, kBlockTimeout);
     }
 }
 
@@ -76,6 +144,6 @@ SB_HOOK(sub_825A5B20)
             last = now;
         }
     }
-    BackOff();
+    BackOff(ctx.r3.u32, base);
     SB_ORIGINAL(sub_825A5B20)(ctx, base);
 }

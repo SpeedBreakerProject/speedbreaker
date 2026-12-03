@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
+#include <optional>
 #include <functional>
 #include <string>
 #include <vector>
@@ -58,6 +59,12 @@ namespace gpu::renderer
     // Idle command processor: submit if the GPU queue is shallow or the
     // recording has aged (NFSMW_SUBMIT_DEPTH, NFSMW_SUBMIT_AGE_US).
     void SubmitIfDue();
+    // The command processor, after SubmitIfDue left a recording unsubmitted
+    // (the queue deep enough, the recording young): when its age makes it
+    // due; none when nothing is recorded. For a parked command processor
+    // (cpu/efficiency.h's kCpSync), which the GPU's completion thread also
+    // wakes (gpu::NoteSubmissionDone) once the queue gets shallower.
+    std::optional<std::chrono::steady_clock::time_point> RecordingDue();
 
     // Submit recorded work and wait until the GPU has finished everything.
     void Flush();

@@ -3,6 +3,8 @@
 #include <user/paths.h>
 #include <user/version_check.h>  // MigrateShadowResolution: last_version against 0.2.4
 #include <game/language.h>  // Settings > Game > Language: the languages
+#include <game/controller_layout.h>  // Controls > Controller: the pad inputs and the actions
+#include <ui/quit_game.h>  // Main Menu Quit: kOffered
 
 #include <algorithm>
 #include <array>
@@ -160,6 +162,59 @@ namespace settings
             { 200, "200", "200 nits" },
             { 300, "300", "300 nits" },
             { 400, "400", "400 nits" },
+        };
+
+        constexpr EnumEntry kIntroVideosEntries[] = {
+            { int32_t(IntroVideos::Original), "original", "Original videos" },
+            { int32_t(IntroVideos::EaLogoOnly), "ea_logo_only", "Play EA logo only" },
+            { int32_t(IntroVideos::SkipEaHd), "skip_ea_hd", "Skip EA HD bumper" },
+            { int32_t(IntroVideos::SkipAll), "skip_all", "Skip every intro video" },
+        };
+
+        constexpr EnumEntry kGamepadPromptsEntries[] = {
+            { int32_t(GamepadPrompts::Original), "original", "Xbox 360 (Original)" },
+            { int32_t(GamepadPrompts::Xbox360), "xbox_360", "Xbox 360 (HD)" },
+            { int32_t(GamepadPrompts::XboxOne), "xbox_one", "Xbox One™" },
+            { int32_t(GamepadPrompts::Ps3), "ps3", "PlayStation®3" },
+            { int32_t(GamepadPrompts::Ps4), "ps4", "PlayStation®4" },
+            { int32_t(GamepadPrompts::Switch), "switch", "Nintendo Switch™" },
+        };
+
+        // Controls > Controller: every pad input an action can be on
+        // (game/controller_layout.h's Input, its token and label).
+        constexpr auto kPadInputEntries = [] {
+            std::array<EnumEntry, game::controller::kInputs> entries{};
+            for (size_t i = 0; i < game::controller::kInputs; i++)
+            {
+                const auto& in = game::controller::kInputTable[i];
+                entries[i] = { int32_t(i), in.token, in.label };
+            }
+            return entries;
+        }();
+
+        // One action's row: hidden (the page draws its own rows), live.
+        constexpr Option PadOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            const auto& a = game::controller::kActionTable[size_t(id) - size_t(Id::PadGas)];
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(a.defaultInput)), .entries = kPadInputEntries };
+        }
+
+        constexpr EnumEntry kSubtitlesEntries[] = {
+            { int32_t(Subtitles::Auto), "auto", "Auto" },
+            { int32_t(Subtitles::ForceOn), "force_on", "Force On" },
+            { int32_t(Subtitles::ForceOff), "force_off", "Force Off" },
+        };
+
+        constexpr EnumEntry kMirrorInChaseCamsEntries[] = {
+            { int32_t(MirrorInChaseCams::Shown), "shown", "Shown" },
+            { int32_t(MirrorInChaseCams::Hidden), "hidden", "Hidden" },
+        };
+
+        constexpr EnumEntry kTipsOnLoadscreensEntries[] = {
+            { int32_t(TipsOnLoadscreens::Shown), "shown", "Shown" },
+            { int32_t(TipsOnLoadscreens::Hidden), "hidden", "Hidden" },
         };
 
         constexpr EnumEntry kAspectEntries[] = {
@@ -543,6 +598,96 @@ namespace settings
             KeyOption2(Id::KeyLeftStickClick2, "left_stick_click_2", "Left Stick Click", "none"),
             KeyOption(Id::KeyRightStickClick, "right_stick_click", "Right Stick Click", "Pressing the right stick in.", "c"),
             KeyOption2(Id::KeyRightStickClick2, "right_stick_click_2", "Right Stick Click", "none"),
+            // Controls > Controller (game/controller_layout.h; the page's rows).
+            PadOption(Id::PadGas, "accelerate", "Accelerate", "The gas. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_ACCELERATE"),
+            PadOption(Id::PadBrake, "brake", "Brake / Reverse", "Brake, and reverse from a stop. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_BRAKE"),
+            PadOption(Id::PadEbrake, "ebrake", "E-Brake", "The handbrake.", "NFSMW_PAD_EBRAKE"),
+            PadOption(Id::PadNitrous, "nitrous", "Nitrous", "Nitrous boost, while held.", "NFSMW_PAD_NITROUS"),
+            PadOption(Id::PadSpeedbreaker, "speedbreaker", "Speedbreaker", "Slows time for a moment.", "NFSMW_PAD_SPEEDBREAKER"),
+            PadOption(Id::PadShiftUp, "shift_up", "Shift Up", "A gear up (manual transmission).", "NFSMW_PAD_SHIFT_UP"),
+            PadOption(Id::PadShiftDown, "shift_down", "Shift Down", "A gear down (manual transmission).", "NFSMW_PAD_SHIFT_DOWN"),
+            PadOption(Id::PadCamera, "camera", "Change Camera", "The next camera view.", "NFSMW_PAD_CAMERA"),
+            PadOption(Id::PadLookBack, "look_back", "Look Back", "Looks behind the car while held.", "NFSMW_PAD_LOOK_BACK"),
+            PadOption(Id::PadLookBack2, "look_back_2", "Look Back (2nd Button)", "Look Back on a second button, as the game has it.", "NFSMW_PAD_LOOK_BACK_2"),
+            PadOption(Id::PadReset, "reset_car", "Reset Car", "Puts the car back on the road.", "NFSMW_PAD_RESET_CAR"),
+            PadOption(Id::PadEngage, "engage", "Enter Shop / Engage Event", "Enters the shop or starts the event at hand; in a race, the standings.", "NFSMW_PAD_ENGAGE"),
+            PadOption(Id::PadWorldMap, "world_map", "World Map", "The world map.", "NFSMW_PAD_WORLD_MAP"),
+            PadOption(Id::PadSms, "sms", "SMS System", "Your text messages.", "NFSMW_PAD_SMS"),
+            PadOption(Id::PadBlacklist, "blacklist", "Blacklist", "The Blacklist.", "NFSMW_PAD_BLACKLIST"),
+            // Fixes
+            { .id = Id::FixTimebug, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart,
+              .table = "fixes", .key = "fix_timebug", .label = "Fix Timebug",
+              .description = "The original gameplay timer drifts as its clock loses floating-point precision over time. After 5 hours of gameplay, it runs about 5% faster; after 9 hours, it runs about 6% slower.",
+              .env = "NFSMW_FIX_TIMEBUG", .defaultValue = 0 },
+            { .id = Id::FixStuckWeather, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "fix_stuck_weather", .label = "Fix Stuck Weather",
+              .description = "The original game lets cutscenes (NIS) override the weather and rarely clears it, so it becomes stuck until you restart the whole game. The bugfix clears it on safehouse visits.",
+              .env = "NFSMW_FIX_STUCK_WEATHER", .defaultValue = 0 },
+            { .id = Id::FixBustedScenes, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "fix_busted_scenes", .label = "Fix Busted Scenes",
+              .description = "The original game plays the busted scenes (NIS) of heat levels 4+ instead of the ones intended for heat levels 2 and 3 due to a missing break in a switch case.",
+              .env = "NFSMW_FIX_BUSTED_SCENES", .defaultValue = 0 },
+            { .id = Id::FixLeaderboardRefresh, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "fix_leaderboard_refresh", .label = "Fix Leaderboard Refresh",
+              .description = "The race leaderboard switches between names and gaps twice as fast on 60 FPS compared to 30 FPS. The bugfix makes it switch every 3.1 seconds, like on 30 FPS, regardless of framerate.",
+              .env = "NFSMW_FIX_LEADERBOARD", .defaultValue = 0 },
+            { .id = Id::FixCopSpoilerDamage, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart,
+              .table = "fixes", .key = "fix_cop_spoiler_damage", .label = "Fix Cop Spoiler Damage",
+              .description = "The original game never shows damage on the spoilers of the Sgt. Cross Corvette and the unmarked cop Corvettes due to the spoiler missing from the car damage zone map.",
+              .env = "NFSMW_FIX_COP_SPOILER", .defaultValue = 0 },
+            { .id = Id::FixPursuitCrashes, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "fix_pursuit_crashes", .label = "Fix Pursuit Crashes",
+              .description = "The original game can crash in pursuit due to roadblock calling a cop car destroyed after its request, and a listener loop running past the end of its list when a pursuit HUD part leaves it mid-loop.",
+              .env = "NFSMW_FIX_PURSUIT_CRASHES", .defaultValue = 0 },
+            { .id = Id::IntroVideos, .category = Category::Fixes, .type = Type::Enum, .apply = Apply::Restart,
+              .table = "fixes", .key = "intro_videos", .label = "Intro Videos",
+              .description = "Choose which intro videos to play on start.",
+              .env = "NFSMW_FIX_INTRO_VIDEOS", .defaultValue = double(int32_t(IntroVideos::Original)), .entries = kIntroVideosEntries },
+            { .id = Id::InGameTraxSkip, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "in_game_trax_skip", .label = "Skip EA Trax™ In-Game",
+              .description = "The game lets you skip a song only in the menus. On: in a race, D-pad Up skips to the next song, and the race standings move from D-pad Up to D-pad Down. Free roam is unchanged.",
+              .env = "NFSMW_FIX_TRAX_SKIP", .defaultValue = 0 },
+            { .id = Id::PercentComplete1Lap, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "percent_complete_1_lap_races", .label = "Percent Complete in 1-Lap Races",
+              .description = "A one-lap circuit race shows LAP 1/1 all the way round. On: the COMPLETE % meter the game shows in Sprint races instead. Races of two or more laps keep the lap counter.",
+              .env = "NFSMW_FIX_RACE_PROGRESS", .defaultValue = 0 },
+            { .id = Id::MainMenuQuit, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart, .hidden = !ui::quit::kOffered,
+              .table = "fixes", .key = "main_menu_quit", .label = "Main Menu Quit",
+              .description = "The original in-game UI doesn't let you quit. The fix lets you quit by pressing the B button on the top-level main menu, like the Q key does in the PC version. Hidden and disabled on iPhone / iPad.",
+              .env = "NFSMW_FIX_MAIN_MENU_QUIT", .defaultValue = 0 },
+            { .id = Id::HideXboxLiveEntry, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "hide_xbox_live_entry", .label = "Hide Xbox Live Entry",
+              .description = "Online multiplayer is no longer usable, so you may choose to hide the corresponding menu entry.",
+              .env = "NFSMW_FIX_XBOX_LIVE", .defaultValue = 0 },
+            { .id = Id::HideEsrbDisclaimer, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "hide_esrb_disclaimer", .label = "Hide ESRB Disclaimer",
+              .description = "Online play notice on the splash screen. USA release only; already hidden on other releases.",
+              .env = "NFSMW_FIX_ESRB", .defaultValue = 0 },
+            { .id = Id::MirrorInChaseCams, .category = Category::Fixes, .type = Type::Enum, .apply = Apply::Live,
+              .table = "fixes", .key = "mirror_in_chase_cams", .label = "Mirror in Chase Cams",
+              .description = "Shown: the rear-view mirror in every camera, as on the Xbox 360. Hidden: no mirror in the two chase cameras; the bumper and hood cameras keep it.",
+              .env = "NFSMW_FIX_MIRROR_CHASE_CAMS", .defaultValue = double(int32_t(MirrorInChaseCams::Shown)), .entries = kMirrorInChaseCamsEntries },
+            { .id = Id::TipsOnLoadscreens, .category = Category::Fixes, .type = Type::Enum, .apply = Apply::Live,
+              .table = "fixes", .key = "tips_on_loadscreens", .label = "Tips on Loading Screens",
+              .description = "Loading screens may show a game tip or the gamepad layout. Useful on a real console but can be a nuisance here, since they usually pass by too fast to read. You may choose to hide them.",
+              .env = "NFSMW_FIX_LOADING_TIPS", .defaultValue = double(int32_t(TipsOnLoadscreens::Shown)), .entries = kTipsOnLoadscreensEntries },
+            { .id = Id::Subtitles, .category = Category::Fixes, .type = Type::Enum, .apply = Apply::Live,
+              .table = "fixes", .key = "subtitles", .label = "Subtitles",
+              .description = "The game automatically shows story movie subtitles only when the game locale differs from the voiceover language. You can choose to force them on or off regardless. No story movie subtitles exist for French, Italian, German and Spanish locales, so no option will show them.",
+              .env = "NFSMW_FIX_SUBTITLES", .defaultValue = double(int32_t(Subtitles::Auto)), .entries = kSubtitlesEntries },
+            // Mods
+            { .id = Id::GamepadPrompts, .category = Category::Mods, .type = Type::Enum,
+              .apply = Apply::Restart, .table = "mods", .key = "gamepad_prompts",
+              .label = "Gamepad Prompts",
+              .description = "HD button icons: a redrawn Xbox 360 set, Xbox One, PlayStation 3 and 4, Nintendo Switch.",
+              .env = "NFSMW_MOD_GAMEPAD_PROMPTS",
+              .defaultValue = double(int32_t(GamepadPrompts::Original)),
+              .entries = kGamepadPromptsEntries },
+            { .id = Id::HdHudMod, .category = Category::Mods, .type = Type::Bool,
+              .apply = Apply::Restart, .table = "mods", .key = "hd_hud_mod",
+              .label = "HD HUD Mod",
+              .description = "Sharper HUD, menu and font textures, redrawn at up to 4K. Uses up to 50 MB of memory.",
+              .env = "NFSMW_MOD_HD_HUD", .defaultValue = 0 },
             // Advanced
             { .id = Id::AsyncShaders, .category = Category::Advanced, .type = Type::Bool, .apply = Apply::Live,
               .table = "advanced", .key = "async_shaders", .label = "Asynchronous Shaders",
@@ -612,6 +757,7 @@ namespace settings
         std::atomic<double> s_stored[kCount]{};    // what settings.toml holds / the menu set
         std::atomic<double> s_envValue[kCount]{};  // this run's environment override
         std::atomic<bool> s_envSet[kCount]{};
+        std::atomic<bool> s_modWaiting[kCount]{};  // set by SetModWaiting
         double s_baseline[kCount]{};               // stored values as last loaded or saved (Dirty)
         std::atomic<double> s_deviceDefault[kCount]{};  // SetDeviceDefault's, where s_hasDeviceDefault
         std::atomic<bool> s_hasDeviceDefault[kCount]{};
@@ -1375,6 +1521,8 @@ namespace settings
         case Category::Controls: return "Controls";
         case Category::Wheel: return "Wheel";
         case Category::Game: return "Game";
+        case Category::Fixes: return "Fixes";
+        case Category::Mods: return "Mods";
         case Category::Advanced: return "Advanced";
         default: return "";
         }
@@ -1450,8 +1598,21 @@ namespace settings
     {
         size_t i = size_t(id);
         EnsureInit("a restart was checked");
-        return kOptions[i].apply == Apply::Restart && !s_envSet[i].load(std::memory_order_relaxed) &&
-            s_stored[i].load(std::memory_order_relaxed) != detail::g_effective[i].load(std::memory_order_relaxed);
+        const bool env = s_envSet[i].load(std::memory_order_relaxed);
+        const double stored = s_stored[i].load(std::memory_order_relaxed);
+        if (kOptions[i].apply != Apply::Restart)
+            return false;
+        if (!env && stored != detail::g_effective[i].load(std::memory_order_relaxed))
+            return true;
+        // On (the value for this run under an override) with mod files waiting.
+        const double on =
+            env ? detail::g_effective[i].load(std::memory_order_relaxed) : stored;
+        return s_modWaiting[i].load(std::memory_order_relaxed) && on != 0;
+    }
+
+    void SetModWaiting(Id id, bool waiting)
+    {
+        s_modWaiting[size_t(id)].store(waiting, std::memory_order_relaxed);
     }
 
     bool AnyRestartPending()

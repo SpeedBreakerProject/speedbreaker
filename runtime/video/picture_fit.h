@@ -104,6 +104,28 @@ namespace video
     // -> 2.6875x2 (3440x1440). tests/picture_fit_test.cpp.
     gpu::RenderScale SplitScreenScale(gpu::RenderScale want, uint32_t regionW, uint32_t regionH, uint32_t budget);
 
+    // `want`, or `cap` where `want` has more host pixels per guest pixel:
+    // SplitScreenScale's rule with its cap given (renderer.cpp, split screen
+    // where Auto is OneXRowsAuto).
+    inline gpu::RenderScale AtMostScale(gpu::RenderScale want, gpu::RenderScale cap)
+    {
+        const uint64_t w = uint64_t(want.x.num) * want.y.num * cap.x.den * cap.y.den;
+        const uint64_t c = uint64_t(cap.x.num) * cap.y.num * want.x.den * want.y.den;
+        return w > c ? cap : want;
+    }
+
+    // Auto at 1x with the picture's own rows (video::AutoIsOneXEntry: an
+    // Intel integrated GPU on Windows or desktop Linux): a picture taller
+    // than 16:9 (Vert+) gets the 1x entry's scale, NativeShape at 1x
+    // (1920x1200 and 1280x800: 1x10/9, 1280x800); a 16:9 picture 1x1 (the
+    // same either way), and a wider one (Hor+) 1x1 too, not the 1x entry's
+    // own columns. tests/scale_budget_test.cpp.
+    inline gpu::RenderScale OneXRowsAuto(uint32_t regionW, uint32_t regionH)
+    {
+        const gpu::RenderScale entry = NativeShape({ 1, 1 }, regionW, regionH);
+        return entry.x.IsOne() ? entry : gpu::RenderScale::Whole(1, 1);
+    }
+
     // Settings > Video > Internal Resolution's menu text for an entry: its
     // name ("1x", the table's label up to " (", so "1x (720p)" gives "1x")
     // and the size it renders for the picture now, `scale` being that

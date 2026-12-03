@@ -1,0 +1,4 @@
+{
+  "comment": "SpeedBreaker's pack list: the only texture packs the game downloads and loads (runtime/mods/README.md). Ours, reviewed per pack; the sizes and SHA-256 (of the zip and of every file in it) are not typed here: scripts/mods/pack_list.py reads them from the zips and writes runtime/mods/pack_list.inc. 'exclude': paths below the pack's root (fnmatch patterns) left off the list, so the game never loads them.",
+  "packs": []
+}

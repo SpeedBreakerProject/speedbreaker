@@ -3,7 +3,11 @@
 #include "write_watch.h"
 #include "memory.h"
 
+#include <cpu/efficiency.h>
 #include <cpu/guest_time.h>
+#include <cpu/sync_wait.h>
+#include <gpu/command_processor.h>
+#include <report/cpu_use.h>
 #ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
@@ -52,6 +56,8 @@ namespace writewatch
         std::unique_ptr<std::atomic<uint64_t>[]> s_gpuRead, s_gpuWrite;
         std::unique_ptr<std::atomic<uint8_t>[]> s_prot;  // 0 RW, 1 read-only, 2 none
         std::atomic<uint64_t> s_completed{ 0 };
+        // Completions, for the stalls that block on them (kCpSync: WaitForGpu).
+        syncwait::EventCount s_completions;
         // Host pages opened for an access to a guest page without hazards
         // while another of its guest pages still has one: protected again
         // at the next Rearm (submission boundary).
@@ -715,9 +721,10 @@ namespace writewatch
         thread_local uint32_t t_faultPhysical = 0;
         thread_local bool t_faultWrite = false;
 
-        // Wait (spinning; this runs in the fault handler) until the GPU is
-        // done with guest page `sub` for this access (`untile`: with its
-        // texture untile, see OpenSnapshot). False: an untile wait gave up.
+        // Wait (polling, or blocking with kCpSync; this runs in the fault
+        // handler) until the GPU is done with guest page `sub` for this
+        // access (`untile`: with its texture untile, see OpenSnapshot).
+        // False: an untile wait gave up.
         // That one waits for a guest page the store doesn't touch, which the
         // guest never ordered against the GPU: the storing thread may hold
         // what the command processor needs before it next submits (with
@@ -728,6 +735,22 @@ namespace writewatch
         // above a frame of GPU latency: below it, each give-up would reload
         // the texture and the next store would wait again, every frame.
         constexpr auto kUntileWait = std::chrono::milliseconds(100);
+        // With cpu/efficiency.h's kCpSync (PR #93) the command processor
+        // parks when idle: a stall asks for its submission once and blocks
+        // until a completion (SetCompleted notifies s_completions with it
+        // on), at most kStallBlock at a time (syncwait::BlockUntilDone).
+        // Every completion wakes it, so this is a backstop nothing relies on,
+        // as the park's (20 ms, command_processor.cpp kParkBackstop): one
+        // that runs out with the GPU done is a wake-up that never came
+        // (counted: cpuuse kStallMissed). It also covers a suspended game
+        // (its GPU work held back until the resume, which the old loop polled
+        // every 1 ms for) at 50 wake-ups a second. The block takes the event
+        // count's mutex in the fault handler, as the handler takes
+        // s_protectMutex: that mutex is held only inside the count's own Wait
+        // and Notify, never around a guest store, so the faulting thread
+        // can't hold it. Without kCpSync, the old loop: a poll every 20 us
+        // that asks for the submission at each poll.
+        constexpr auto kStallBlock = std::chrono::milliseconds(20);
         bool WaitForGpu(uint32_t sub, bool write, bool untile = false)
         {
             uint64_t use = untile ? s_gpuUntile[sub].load() : Hazard(sub, write);
@@ -735,21 +758,38 @@ namespace writewatch
                 return true;
             auto start = std::chrono::steady_clock::now();
             bool done = true;
-            while (s_completed.load() < use)
+            if (efficiency::On(efficiency::kCpSync))
             {
-                if (untile && std::chrono::steady_clock::now() - start > kUntileWait)
+                const auto stall = syncwait::BlockUntilDone(
+                    s_completions, [use] { return s_completed.load() >= use; },
+                    [] {
+                        if (!g_submitRequested.exchange(true))
+                            gpu::WakeCommandProcessor();  // the worker may be parked
+                    },
+                    untile ? start + kUntileWait : std::chrono::steady_clock::time_point::max(), kStallBlock);
+                done = stall.done;
+                cpuuse::Count(cpuuse::kStallBlock, stall.blocks);
+                cpuuse::Count(cpuuse::kStallMissed, stall.missed);
+            }
+            else
+            {
+                while (s_completed.load() < use)
                 {
-                    done = false;
-                    break;
+                    if (untile && std::chrono::steady_clock::now() - start > kUntileWait)
+                    {
+                        done = false;
+                        break;
+                    }
+                    if (!g_submitRequested.exchange(true))
+                        gpu::WakeCommandProcessor();  // the worker may be parked
+                    // While the game is suspended the GPU gate holds the
+                    // submission back until it's resumed: poll every 1 ms instead.
+                    // A signal handler can't wait on the gate, only read the flag
+                    // itself (a lock-free atomic; Suspended()'s seqlock would spin
+                    // forever in a fault that interrupted Suspend or Resume).
+                    struct timespec ts{ 0, guesttime::g_state.suspended.load(std::memory_order_relaxed) ? 1'000'000 : 20'000 };
+                    nanosleep(&ts, nullptr);
                 }
-                g_submitRequested.store(true);
-                // While the game is suspended the GPU gate holds the
-                // submission back until it's resumed: poll every 1 ms instead.
-                // A signal handler can't wait on the gate, only read the flag
-                // itself (a lock-free atomic; Suspended()'s seqlock would spin
-                // forever in a fault that interrupted Suspend or Resume).
-                struct timespec ts{ 0, guesttime::g_state.suspended.load(std::memory_order_relaxed) ? 1'000'000 : 20'000 };
-                nanosleep(&ts, nullptr);
             }
             s_stalls++;
             uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
@@ -1161,6 +1201,11 @@ namespace writewatch
     void SetCompleted(uint64_t submission)
     {
         s_completed.store(submission);
+        // kCpSync: the stalls blocked on it (WaitForGpu). Always with it on,
+        // so that none is missed; with it off only if one still blocks (it
+        // was just turned off: NFSMW_EFFICIENCY_AB), else nothing.
+        if (efficiency::On(efficiency::kCpSync) || s_completions.Waiting())
+            s_completions.Notify();
     }
 
     void Quiesce()

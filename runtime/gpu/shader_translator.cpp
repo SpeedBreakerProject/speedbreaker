@@ -152,16 +152,28 @@ bool boolConst(uint i) { return ((u.bools[i >> 7][(i >> 5) & 3u] >> (i & 31u)) &
 // No `precise` anywhere: MoltenVK (SPIRV-Cross) implements it with
 // optnone helper calls per operation, making shaders ~20x slower. Positions
 // stay identical across passes through `invariant gl_Position` instead.
+// XMUL_BITS (the renderer's preamble on Turnip): the zero test reads the
+// exponent bits instead (zero or denormal, the same meaning). Mesa 27's NIR
+// turns the float form below into fmulz / fmadz, which Turnip's ir3 can't
+// emit ("Unhandled ALU op: fmadz", a crash in vkCreateGraphicsPipelines on
+// SteamOS 0.5.11).
+#ifdef XMUL_BITS
+#define XZERO4(x) equal(floatBitsToUint(x) & uvec4(0x7F800000u), uvec4(0u))
+#define XZERO1(x) ((floatBitsToUint(x) & 0x7F800000u) == 0u)
+#else
+#define XZERO4(x) equal(abs(x), vec4(0.0))
+#define XZERO1(x) (abs(x) == 0.0)
+#endif
 vec4 xmul(vec4 a, vec4 b)
 {
     vec4 r = a * b;
-    bvec4 zero = notEqual(vec4(equal(abs(a), vec4(0.0))) + vec4(equal(abs(b), vec4(0.0))), vec4(0.0));
+    bvec4 zero = notEqual(vec4(XZERO4(a)) + vec4(XZERO4(b)), vec4(0.0));
     return mix(r, vec4(0.0), zero);
 }
 float xmul(float a, float b)
 {
     float r = a * b;
-    return (abs(a) == 0.0 || abs(b) == 0.0) ? 0.0 : r;
+    return (XZERO1(a) || XZERO1(b)) ? 0.0 : r;
 }
 )";
     }

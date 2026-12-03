@@ -15,18 +15,27 @@
 // shared object), and
 // SIGSEGV and SIGBUS go to HandleFault as main.cpp sends them (Windows: a
 // vectored exception handler, as platform/win32/fault.cpp does, and the
-// runtime's own mapping, platform/win32/memory.cpp). Under a second.
+// runtime's own mapping, platform/win32/memory.cpp). Each of those runs also
+// runs with NFSMW_EFFICIENCY=cpsync (PR #93's kCpSync: a store that waits for
+// the GPU asks for its submission once and blocks until a completion), so
+// every case is checked both ways; case 16 is the iPhone's "park storm". A few
+// seconds.
 #include <stdafx.h>
 #include <kernel/write_watch.h>
+#include <gpu/command_processor.h>
+#include <cpu/efficiency.h>
+#include <report/cpu_use.h>
 
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #ifdef _WIN32
 #include <platform/memory.h>
+#include <timeapi.h>
 #else
 #include <fcntl.h>
 #include <spawn.h>
@@ -36,6 +45,37 @@
 
 extern char** environ;
 #endif
+
+// The command processor's wake (PR #93's kCpSync): the write watch calls it when
+// it asks for a submission (WaitForGpu); nothing parks in this test, the wakes
+// are counted.
+static std::atomic<int> s_wakes{ 0 };
+namespace gpu
+{
+    void WakeCommandProcessor() { s_wakes++; }
+}
+
+// What write_watch.cpp needs of cpu/efficiency.cpp (efficiency.cpp is not
+// linked): kCpSync on when NFSMW_EFFICIENCY names "cpsync", everything else
+// off; and of report/cpu_use.cpp: the counters, always counting.
+namespace efficiency::detail
+{
+    std::atomic<bool> g_on[kChanges];
+    void Init()
+    {
+        static const bool once = [] {
+            const char* v = std::getenv("NFSMW_EFFICIENCY");
+            g_on[kCpSync].store(v && std::strstr(v, "cpsync"));
+            return true;
+        }();
+        (void)once;
+    }
+}
+namespace cpuuse
+{
+    std::atomic<uint64_t> g_counts[kCounters];
+    bool On() { return true; }
+}
 
 // What write_watch.cpp needs of the runtime's memory: the base and the 0xE
 // window's shift (memory.cpp is not linked).
@@ -174,13 +214,18 @@ static uint64_t Completed()
     return s_completed;
 }
 
+static std::atomic<int> s_takes{ 0 };  // the times the GPU thread took a submit request (SubmittedStall counts them)
+
 static void GpuThread()
 {
     while (!s_gpuQuit.load())
     {
         uint64_t target = s_gpuTarget.load();  // before the request: one left from an earlier wait completes no newer target
         if (writewatch::g_submitRequested.exchange(false))
+        {
+            s_takes++;
             Complete(target);
+        }
         std::this_thread::sleep_for(std::chrono::microseconds(20));
     }
 }
@@ -694,11 +739,76 @@ static void UntileBehindRead(Quad h, uint64_t& submission)
     }
 }
 
+// 16) The iPhone's "park storm": a store waits for GPU work that is already
+// submitted (here it completes 30 ms later and nobody needs to ask; the race
+// waited 12-16 ms a frame). With kCpSync the command processor parks: the
+// store asks once (one wake) and blocks until the completion. The old loop
+// (kCpSync off) asks at every 20 us poll, so each time the command processor
+// has taken the request (the GPU thread here, every 20 us) the next poll wakes
+// it again: with it parked, ~18,000 wakes a second on the phone. Off, that is
+// still the loop (today's: it polls anyway). Either way the store goes on once
+// the GPU is done, and a store whose work is NOT submitted yet still gets it
+// submitted at once (every other case here, run both ways).
+static void SubmittedStall(Quad h, uint64_t& submission)
+{
+    const bool sync = efficiency::On(efficiency::kCpSync);
+    printf("store waiting for work already submitted (%s)\n", sync ? "kCpSync: one ask, then blocks" : "the old loop: asks at every poll");
+    Complete(submission);
+    uint64_t use = ++submission;
+    writewatch::GpuRead(h.k(), kGuestPage, use, "test vertices");
+    GpuAnswers(use - 1);  // asked, the GPU thread completes only what came before: the store's submission is already sent
+    auto before = Stats();
+    int wakes = s_wakes.load(), takes = s_takes.load();
+    uint64_t blocks = cpuuse::g_counts[cpuuse::kStallBlock].load(), missed = cpuuse::g_counts[cpuuse::kStallMissed].load();
+    std::thread late([&] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); Complete(use); });
+    auto start = std::chrono::steady_clock::now();
+    Store(h.k(), 28);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    late.join();
+    auto after = Stats();
+    wakes = s_wakes.load() - wakes;
+    takes = s_takes.load() - takes;
+    blocks = cpuuse::g_counts[cpuuse::kStallBlock].load() - blocks;
+    missed = cpuuse::g_counts[cpuuse::kStallMissed].load() - missed;
+    printf("  %.1f ms, %d wakes of the command processor, %d takes of the request, %llu blocks, %llu missed\n", ms, wakes, takes,
+        (unsigned long long)blocks, (unsigned long long)missed);
+    CHECK(Completed() >= use, "the store went on before its submission completed");
+    CHECK(ms >= 25 && ms < 1000, "the store took %.1f ms (the completion at 30 ms)", ms);
+    CHECK(after.stalls == before.stalls + 1, "%llu stalls, want 1", (unsigned long long)(after.stalls - before.stalls));
+    if (sync)
+    {
+        CHECK(wakes == 1, "%d wakes of the parked command processor, want 1 (asked once)", wakes);
+        CHECK(blocks >= 1 && blocks <= 10 && missed == 0, "%llu blocks (want a few: the completions and the 20 ms backstop), %llu missed", (unsigned long long)blocks,
+            (unsigned long long)missed);
+    }
+    else
+    {
+        // Each time the GPU thread took the request, the old loop's next poll asked again and woke it: at most the last
+        // take (or one under way when the count began) goes without. Counted against the takes, so it holds at any sleep
+        // granularity (the takes come every ~2 ms on Windows, every few tens of us on macOS and Linux).
+        CHECK(wakes >= takes - 1 && takes >= 3, "the old loop woke it %d times for %d takes of the request: it should ask again after each",
+            wakes, takes);
+#ifndef _WIN32
+        // And the old count of 10, kept off Windows: the stand-in takes every few tens of us here, so a loop that asked only
+        // now and then (every 5 ms: 6-8 wakes) falls short.
+        CHECK(wakes >= 10, "the old loop woke it %d times: it should ask at every poll", wakes);
+#else
+        // Not on Windows: at timeBeginPeriod(1) the stand-in's sleep_for(20 us) lasts ~1.9 ms, so the ~30 ms stall has
+        // only ~15-17 takes, too near any count or rate threshold under load, and a loop that asked every 5 ms can't be
+        // told apart there. The check above (every take asked again) is the one that holds at that granularity.
+#endif
+        CHECK(blocks == 0, "%llu blocks without kCpSync", (unsigned long long)blocks);
+    }
+    Complete(submission);
+    writewatch::Rearm();
+}
+
 static int Run()
 {
     s_subpages = Stats().subpages;
-    printf("host pages %zu KB, NFSMW_WATCH_SUBPAGES %s, %s\n", s_hostPage / 1024, std::getenv("NFSMW_WATCH_SUBPAGES") ? std::getenv("NFSMW_WATCH_SUBPAGES") : "unset",
-        s_subpages ? "in use" : "not in use");
+    printf("host pages %zu KB, NFSMW_WATCH_SUBPAGES %s, %s; kCpSync %s\n", s_hostPage / 1024,
+        std::getenv("NFSMW_WATCH_SUBPAGES") ? std::getenv("NFSMW_WATCH_SUBPAGES") : "unset", s_subpages ? "in use" : "not in use",
+        efficiency::On(efficiency::kCpSync) ? "on" : "off");
     CHECK(!s_subpages || s_hostPage > kGuestPage, "subpages in use with 4 KB host pages");
     // Edge calls: empty ranges must do nothing (Settle has no end before its start).
     writewatch::Settle(0, 0);
@@ -723,14 +833,31 @@ static int Run()
     UntileGivesUp({ page += 0x10000 }, submission);
     UntileAndGpuWrite({ page += 0x10000 }, submission);
     UntileBehindRead({ page += 0x10000 }, submission);
+    SubmittedStall({ page += 0x10000 }, submission);
     s_gpuQuit.store(true);
     gpu.join();
     printf(g_failures ? "%d failure(s)\n" : "all passed\n", g_failures);
     return g_failures ? 1 : 0;
 }
 
+#ifdef _WIN32
+// As the game does first thing (platform/win32/timer.cpp): 1 ms sleeps, not
+// the ~16 ms tick. Without it the stand-in command processor's 20 us sleeps
+// (GpuThread) last ~11 ms each, and it takes the old loop's requests too
+// seldom for SubmittedStall's count of wakes. Each process of the test
+// (the children too) sets it for itself.
+struct TimerResolution
+{
+    TimerResolution() { timeBeginPeriod(1); }
+    ~TimerResolution() { timeEndPeriod(1); }
+};
+#endif
+
 int main(int, char** argv)
 {
+#ifdef _WIN32
+    const TimerResolution timer;
+#endif
     s_hostPage = size_t(sysconf(_SC_PAGESIZE));
     if (!MapMemory())
     {
@@ -763,10 +890,14 @@ int main(int, char** argv)
     printf("\n");
     fflush(stdout);
     // Off and on, each in a process of its own (the variable is read once, at
-    // static initialization).
-    for (const char* value : { "0", "1" })
+    // static initialization), each with kCpSync off and on.
+    struct Child { const char* subpages; const char* sync; };
+    for (const Child& c : { Child{ "0", "" }, Child{ "0", "cpsync" }, Child{ "1", "" }, Child{ "1", "cpsync" } })
     {
+        const char* value = c.subpages;
+        const char* sync = c.sync;
         setenv("NFSMW_WATCH_SUBPAGES", value, 1);
+        setenv("NFSMW_EFFICIENCY", sync, 1);
 #ifdef _WIN32
         // This executable again, with the variable in its environment.
         wchar_t self[MAX_PATH];

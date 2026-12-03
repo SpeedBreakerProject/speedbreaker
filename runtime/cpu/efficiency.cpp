@@ -1,5 +1,6 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING). See efficiency.h.
 #include "efficiency.h"
+#include "backoff.h"
 #include "efficiency_choice.h"
 
 #include <video/steam_device.h>
@@ -93,9 +94,10 @@ namespace efficiency
 
     std::string Describe()
     {
+        const bool gpuWaitBackOff = backoff::Enabled(backoff::kGpuWait);
         std::string text;
         for (int c = 0; c < kChanges; c++)
-            text += std::string(c ? ", " : "") + kNames[c] + (detail::g_on[c].load(std::memory_order_relaxed) ? " on" : " off");
+            text += std::string(c ? ", " : "") + kNames[c] + StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitBackOff);
         return text;
     }
 }

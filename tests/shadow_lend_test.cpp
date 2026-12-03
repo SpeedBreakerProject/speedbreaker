@@ -3,7 +3,8 @@
 // view's swizzle; and a model of renderer.cpp's deferred shadow resolves
 // (ShadowLend, RunLend, LendTargetWrite, LendGuestRead, LendTextureWrite)
 // driven by random frames against the resolve-every-time behaviour of
-// v0.1.9: every sample, guest read and CPU store must see what v0.1.9's would.
+// v0.1.9: every sample, guest read and CPU store must see what v0.1.9's would;
+// also with NFSMW_SHADOW_COPY (the target goes on in a copy), and a bad copy is caught.
 // From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/shadow_lend_test.cpp -o build/shadow_lend_test
 //   build/shadow_lend_test
@@ -17,7 +18,8 @@
 using namespace gpu::shadow_lend;
 
 static int g_failures = 0;
-#define CHECK(cond, ...) do { if (!(cond)) { g_failures++; printf("  FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static bool g_quiet = false;  // (a mutation run: count failures, don't print them)
+#define CHECK(cond, ...) do { if (!(cond)) { g_failures++; if (!g_quiet) { printf("  FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 
 // The sun shadow map's resolve as the game issues it (Resolve's values).
 static Candidate SunMap()
@@ -141,6 +143,11 @@ struct Model
     uint64_t repurposes = 0;
     int guest[2][2] = {};
     uint64_t steps = 0, deferred = 0, fresh = 0, ran = 0, superseded = 0, dropped = 0;
+    // NFSMW_SHADOW_COPY=1: a pass drawing over a lent image goes on in a copy
+    // of it instead (the deferred resolves stay deferred, sampling the old
+    // image). copyCorrupt: a mutation, the copy loses its content.
+    bool copy = false, copyCorrupt = false;
+    uint64_t copies = 0;
 
     explicit Model(uint32_t seed) : rng(seed) { image[img] = 0; }
 
@@ -209,6 +216,14 @@ struct Model
         case TargetWrite::kInPlace: break;
         case TargetWrite::kFreshImage: img = nextImg++; image[img] = 0x7FFFFFF0 - img; fresh++; break;
         case TargetWrite::kRunDeferred:
+            if (copy)
+            {
+                const int from = img;
+                img = nextImg++;
+                image[img] = copyCorrupt ? 0x7FFFFFF0 - img : image[from];
+                copies++;
+                break;
+            }
             for (Lend& L : lends)
                 if (L.src == img)
                     Run(L, true, true);
@@ -334,6 +349,42 @@ struct Model
     }
 };
 
+// NFSMW_SHADOW_COPY=1 against v0.1.9: every sample and guest read the same;
+// and a copy that loses its content is caught.
+static void TestModelCopy()
+{
+    for (uint32_t seed = 5; seed <= 6; seed++)
+    {
+        Model m(seed);
+        m.copy = true;
+        for (int i = 0; i < 20000; i++)
+        {
+            bool deferOn = seed == 6 ? (i / 120) % 2 == 1 : true;  // seed 6: alternating windows
+            m.Frame(deferOn, m.rng() % 5 == 0);
+            if (m.rng() % 50 == 0)
+            {
+                m.ReadGuest(0);
+                m.ReadGuest(1);
+            }
+        }
+        printf("  copy model seed %u: %llu frames, %llu deferred, %llu copies, %llu fresh images, %llu parts run\n", seed,
+            (unsigned long long)m.steps, (unsigned long long)m.deferred, (unsigned long long)m.copies, (unsigned long long)m.fresh,
+            (unsigned long long)m.ran);
+        CHECK(m.deferred > 0 && m.copies > 0 && m.fresh > 0, "every copy path taken");
+    }
+    const int before = g_failures;
+    g_quiet = true;
+    Model bad(7);
+    bad.copy = bad.copyCorrupt = true;
+    for (int i = 0; i < 2000; i++)
+        bad.Frame(true, bad.rng() % 5 == 0);
+    g_quiet = false;
+    const int caught = g_failures - before;
+    g_failures = before;
+    printf("  mutation \"the copy loses its content\": %d failures\n", caught);
+    CHECK(caught > 0, "a bad copy is caught");
+}
+
 static void TestModel()
 {
     for (uint32_t seed = 1; seed <= 4; seed++)
@@ -364,6 +415,7 @@ int main()
     TestTargetWrite();
     TestSwizzle();
     TestModel();
+    TestModelCopy();
     if (g_failures)
     {
         printf("shadow_lend_test: %d failures\n", g_failures);

@@ -28,7 +28,34 @@
 //     at once, but a thread preempted once no longer spins for a second (an
 //     iPhone 18 Pro Max at nominal, run AB-all-1: 19 such seconds on g2 in
 //     7 minutes, 57 million yields).
-// On by default where measured (cpu/efficiency_choice.h): all four on Apple
+// PR #93 (Simonxdd): waits that block until what they wait for happens,
+// instead of polling for it (each its own switch; on by default on Apple, off
+// on every other machine until measured there):
+//   - kCpSync: the command processor's idle loop parks until it is given
+//     work: the ring's write pointer moved (the game's ring update,
+//     sub_82596A20), a submission was asked for (the write watch), or a
+//     submission completed while a recording waits to go out; and at the
+//     latest when the recording is due (its age) or after 20 ms. With it, a
+//     guest store that waits for the GPU (the write watch's stall) asks for
+//     its submission once and blocks until a submission completes, instead
+//     of asking at every 20 us poll, which woke the parked command processor
+//     each time for work already sent (the iPhone's "park storm").
+//   - kD3dSync: D3D's GPU busy-waits past their 20 us of spin block until a
+//     store lands in the counter block they poll (the fence and the ring's
+//     read pointer: at the GPU's completion, not when the command processor
+//     queues it) or the command processor publishes the read pointer; at
+//     most 20 ms a poll. It works inside the GPU-wait back-off (Linux and
+//     Apple, not with NFSMW_GPU_WAIT_BACKOFF=0); elsewhere it does nothing,
+//     and the [efficiency] line says so.
+//   - kRegMemSync: a WAIT_REG_MEM on memory the game's vblank interrupt
+//     writes (seen at a vblank: not met before the interrupt, met after)
+//     blocks until the next vblank's interrupt has run, at most 50 ms at a
+//     time; every other wait polls as before.
+//   - kYieldSync: the game's frame worker and the main thread hand the frame
+//     over with Sleep(0) loops on one flag (0x82441BBC, 0x82441E4C): they
+//     block until the other side changes it (sub_82441EF0 sets it), at most
+//     2 ms at a time.
+// On by default where measured (cpu/efficiency_choice.h): all eight on Apple
 // (macOS and iOS); cpspin and lateguard on a Steam Deck, where gpuwait and
 // sleep0 cost frames (#71); cpspin, sleep0 and lateguard
 // on the Steam Machine, where gpuwait cost frames and saved no CPU
@@ -36,7 +63,9 @@
 // Windows) each waits as before unless named.
 // NFSMW_EFFICIENCY=0 turns them all off (each waits the old way: the "base"
 // of the measurements); NFSMW_EFFICIENCY=<names> turns on only those
-// ("cpspin,gpuwait,sleep0,lateguard", on any system); unset: the defaults.
+// ("cpspin,gpuwait,sleep0,lateguard,cpsync,d3dsync,regmemsync,yieldsync",
+// "sync" for PR #93's four, on any system); "+<names>" adds them to the
+// defaults; unset: the defaults.
 // NFSMW_EFFICIENCY_AB=<names> (with
 // NFSMW_CPU_LOG) turns those on and off in turn at every [cpu] line, starting
 // off, so one run measures them against the old way at the same heat, clocks
@@ -53,6 +82,10 @@ namespace efficiency
         kGpuWait,
         kSleep0,
         kLateGuard,
+        kCpSync,
+        kD3dSync,
+        kRegMemSync,
+        kYieldSync,
         kChanges
     };
 

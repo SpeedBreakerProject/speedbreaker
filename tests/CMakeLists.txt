@@ -45,9 +45,25 @@ sb_test(proc_stat_test)
 # over all; efficiency.cpp is read to check it uses the rule with video/steam_device.h's
 # Deck and Steam Machine.
 sb_test(efficiency_choice_test ARGS ${RT}/cpu/efficiency.cpp)
+# PR #93's blocking waits (cpu/sync_wait.h, header only): the event count they
+# block on (no lost wake-up in 20,000 hand-overs), the vblank addresses, the
+# command processor's park deadline, the write watch's stall while it parks
+# (one ask, no completion lost), the frame hand-over's tests.
+sb_test(sync_wait_test)
+if(WIN32)
+    target_link_libraries(sync_wait_test PRIVATE winmm)  # timeBeginPeriod
+endif()
 # Deferred shadow resolves (gpu/shadow_lend.h, header only): their decisions,
 # and a model of the renderer's against resolving every time.
 sb_test(shadow_lend_test)
+# NFSMW_SHADOW_COPY's default (gpu/shadow_copy_default.h, header only): on only with
+# Windows' Intel integrated-GPU profile, the variable winning; renderer.cpp and
+# presenter.cpp are read to check the game uses the rule there and nowhere else.
+sb_test(shadow_copy_default_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp)
+# NFSMW_SHADOW_DEFER's default on Linux arm64 (gpu/shadow_defer_default.h, header only):
+# on with Turnip (the Steam Frame's driver) only, the variable winning; renderer.cpp is
+# read to check the game uses the rule there and keeps every other platform's default.
+sb_test(shadow_defer_default_test ARGS ${RT}/gpu/renderer.cpp)
 sb_test(zpd_report_test)
 # The resolve shader's 24-bit depth pack (gpu/depth24_glsl.h), header only;
 # renderer.cpp is read to check its resolve shader uses it.
@@ -64,6 +80,12 @@ sb_test(render_scale_test ARGS ${RT}/gpu/renderer.cpp)
 # only): each cut to its own rows at 1x, 1.5x, 2x, 3x and Vert+'s taller y
 # scales, meeting exactly; renderer.cpp is read to check it applies the rules.
 sb_test(split_views_test ARGS ${RT}/gpu/renderer.cpp)
+# A render pass's area and the clears pending on its attachments (gpu/pass_area.h,
+# header only): the rectangle rules, a clear covering the area as its load op, the
+# scene's tile clears against the pass cut to its viewport (NFSMW_UNTILED_AREA) and
+# the whole target's at every internal resolution; renderer.cpp is read to check
+# BeginPass and ClearRect use the rules.
+sb_test(pass_area_test ARGS ${RT}/gpu/renderer.cpp)
 # The car's environment cube with the samples the game asks for
 # (gpu/cube_aa.h, header only; NFSMW_CUBE_AA, issue #89's rear-view mirror):
 # its target's size, the occlusion weight, the pixels each mode shades;
@@ -201,8 +223,11 @@ endif()
 sb_test(settings_scaling_test SOURCES ${SB_SETTINGS_SOURCES} ARGS ${CMAKE_CURRENT_BINARY_DIR}/settings_scaling_scratch)
 target_link_libraries(settings_scaling_test PRIVATE ${SB_SETTINGS_LIBS})
 # Internal Resolution Auto's budget on iPhones and iPads, chip by chip
-# (video/scale_budget.cpp), and the scale it makes on the phones' screens.
-sb_test(scale_budget_test SOURCES ${RT}/video/scale_budget.cpp ${RT}/video/picture_fit.cpp)
+# (video/scale_budget.cpp), and the scale it makes on the phones' screens;
+# by GPU kind, vendor and system (video/scale_budget.h DeviceScaleBudget: an
+# Intel integrated GPU on desktop Linux 1, GitHub #121), with renderer.cpp
+# and presenter.cpp read to check only desktop Linux calls it.
+sb_test(scale_budget_test SOURCES ${RT}/video/scale_budget.cpp ${RT}/video/picture_fit.cpp ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp)
 # Settings > Display > Brightness's curve and the 360's display gamma ramp
 # (video/display_tone.h, video/display_gamma.h: the DC_LUT_* registers as
 # Direct3D writes them), header only; presenter.cpp is read to check the
@@ -497,12 +522,27 @@ target_include_directories(settings_keys_test SYSTEM PRIVATE ${ROOT}/tools/Xenon
 sb_test(black_edition_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(black_edition_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(black_edition_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
+# Settings > Fixes rows back from PR #109: their decisions (game/fixes_rules.h,
+# header only) and their rows ([fixes], the variables, the original by default).
+sb_test(fixes_rows_test SOURCES ${SB_SETTINGS_SOURCES})
+target_link_libraries(fixes_rows_test PRIVATE ${SB_SETTINGS_LIBS})
+target_include_directories(fixes_rows_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
 # Settings > Game > Language (game/language.h, header only, and the option in
 # user/settings.cpp): English untouched for every caller, the game's ten
 # languages, the movie suffix by the files present, what the files give.
 sb_test(language_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(language_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(language_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
+# Settings > Controls > Controller (GitHub #27): the game's attrib keys, a
+# layout's rules (game/controller_layout.h, header only) and its [controller]
+# options (user/settings.cpp): defaults, swaps, the settings.toml round trip.
+sb_test(controller_layout_test SOURCES ${SB_SETTINGS_SOURCES} ARGS ${CMAKE_CURRENT_BINARY_DIR}/controller_layout_scratch)
+target_link_libraries(controller_layout_test PRIVATE ${SB_SETTINGS_LIBS})
+target_include_directories(controller_layout_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
+# ...the keyboard and a wheel keeping the game's own bindings while a layout
+# is in use (game/controller_split.h), and the Controls page's legend on the
+# Controller rows (ui/controls_legend.h); header only.
+sb_test(controller_split_test)
 # The keyboard's controls and how held keys become a pad (hid/key_map.h), header only.
 sb_test(key_map_test)
 # A USB steering wheel as the pad (hid/wheel_map.h, header only): which
@@ -510,11 +550,30 @@ sb_test(key_map_test)
 # pedals, the steering curve, the pedals' travel, the buttons and paddles,
 # NFSMW_WHEEL_BUTTONS, and the force-feedback levels.
 sb_test(wheel_map_test)
+# The strict JSON reader and its UTF-8 helpers (update/json.h; the zip
+# reader checks entry names with them).
+sb_test(json_test SOURCES ${RT}/update/json.cpp)
 # Check for Updates' logic: versions, release tags and the Windows beta
 # order, GitHub's JSON (a release and a list of them), this device's file and
 # complete releases, curl's output, the release notes, and every row of
 # update-now's "Which version is newer" table (update/check.cpp, self-contained).
 sb_test(update_check_test SOURCES ${RT}/update/check.cpp)
+# Unpacking downloads: sha256sum lines, stored zips (checks, then a file
+# opened and extracted in a scratch folder) (download/unpack.h).
+sb_test(download_unpack_test SOURCES ${RT}/download/unpack.cpp ${RT}/update/json.cpp
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/download_unpack_scratch)
+# Texture mods: SpeedBreaker's pack list and its checks (unlisted files
+# never opened, other bytes refused, the developer switch, the loopback-only
+# test download base), tags, VERSION; sets on disk, the swap and clean-up on
+# start, mod state and the restart a Settings row asks for (mods/mods.h,
+# mods/pack_list.h).
+sb_test(mods_test SOURCES ${RT}/mods/mods.cpp ${RT}/mods/pack_list.cpp
+    ${RT}/install/sha256.cpp ${RT}/download/unpack.cpp
+    ${RT}/update/json.cpp ${SB_SETTINGS_SOURCES}
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/mods_scratch)
+target_include_directories(mods_test SYSTEM PRIVATE
+    ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
+target_link_libraries(mods_test PRIVATE ${SB_SETTINGS_LIBS})
 # The startup check's toast, frame by frame: once per version, not over a
 # panel, and taken down for good once Settings opens (update/startup_toast.h).
 sb_test(startup_toast_test)
@@ -550,7 +609,9 @@ endif()
 # Performance Tuning labels, GitHub issue #8) as the guest dispatches them.
 sb_test(switch_tables_test ARGS ${ROOT}/config/switch_tables.toml ${ROOT}/config/nfsmw.toml)
 # The write watch around CPU write faults, on physical memory mapped as the
-# runtime maps it (three windows of one shared object).
+# runtime maps it (three windows of one shared object), with kCpSync off and on
+# (the "park storm": a store waiting for submitted work wakes the parked
+# command processor once, not at every poll).
 sb_test(write_watch_test SOURCES ${RT}/kernel/write_watch.cpp ${RT}/cpu/guest_time.cpp)
 target_include_directories(write_watch_test PRIVATE ${RT}/kernel ${RT}/thirdparty/o1heap ${ROOT}/ppc
     ${ROOT}/tools/XenonRecomp/XenonUtils ${ROOT}/tools/XenonRecomp/thirdparty/simde)
@@ -566,6 +627,7 @@ endif()
 if(WIN32)
     # The mirrors (platform/win32/memory.cpp) and the page protection.
     target_sources(write_watch_test PRIVATE ${RT}/platform/win32/memory.cpp ${RT}/platform/win32/os.cpp)
+    target_link_libraries(write_watch_test PRIVATE winmm)  # timeBeginPeriod
     # The process-wide settings main makes first (platform/startup.h).
     sb_test(startup_test SOURCES ${RT}/platform/win32/startup.cpp)
 endif()

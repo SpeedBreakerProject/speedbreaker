@@ -25,6 +25,9 @@
 #include <debug/timeline.h>
 #include <report/report.h>
 #include <report/cpu_use.h>
+#include <debug/d3d_waits.h>
+#include <cpu/sync_wait.h>
+#include <region/region.h>
 #include <unordered_set>
 
 namespace gpu
@@ -111,6 +114,37 @@ namespace gpu
         // ns; 0: none), and what it waits for.
         std::atomic<int64_t> s_waitSince{ 0 };
         std::atomic<uint32_t> s_waitInfo{ 0 }, s_waitPoll{ 0 }, s_waitRef{ 0 }, s_waitMask{ 0 };
+
+        // PR #93's waits (cpu/efficiency.h's sync changes; Simonxdd).
+        // kCpSync, the worker's park (Park): s_cpPark is 0 while it runs, 1
+        // parked, 2 parked with a recording that waits for the GPU queue to
+        // get shallower (renderer::SubmitIfDue). A waker publishes its work
+        // first (the ring's write pointer, the submit request), then looks at
+        // s_cpPark; the worker sets s_cpPark, then looks for work (a
+        // sequentially consistent fence on each side): either the worker sees
+        // the work, or the waker sees it parked and notifies under the
+        // mutex (s_cpWake: it also carries what only the wake itself says, a
+        // submission completed).
+        std::atomic<int> s_cpPark{ 0 };
+        syncwait::EventCount s_cpWake;
+        // The longest park, a backstop: each wake source above wakes it, so a
+        // park that ends here with work waiting is a wake that never came
+        // (counted: cpuuse kCpParkMissed). Simon's 60 s was a test setting
+        // (a missed wake shows as a freeze); 20 ms keeps one to about a frame
+        // and costs at most 50 wake-ups a second when nothing at all happens.
+        constexpr auto kParkBackstop = std::chrono::milliseconds(20);
+
+        // kRegMemSync: the memory the vblank interrupt writes that WAIT_REG_MEMs
+        // wait on (the vblank thread finds it: cpu/sync_wait.h), and the
+        // vblank interrupts that have run (counted after the interrupt's
+        // callback returned, where s_vblanks moves before it), which the
+        // waits on that memory block on.
+        syncwait::VblankAddresses s_vblankAddresses;
+        syncwait::EventCount s_vblankRuns;
+        // The longest one block: vblanks come every 8-33 ms, so this only
+        // matters when they stop; the wait's stuck report (1 s) and the hang
+        // watchdog still come.
+        constexpr auto kVblankBlock = std::chrono::milliseconds(50);
 
         // Busy time (renderer::g_cpBusyNs) is ring execution not blocked in a
         // wait, accounted at each batch's end and at each swap (mid-batch),
@@ -245,6 +279,7 @@ namespace gpu
                     if (it != s_pendingStores.end() && it->second.sequence == sequences[i])
                         s_pendingStores.erase(it);
                 }
+                d3dwaits::NoteStore(address, uint32_t(values.size()) * 4);  // kD3dSync: a D3D wait may poll it (now visible)
             });
         }
 
@@ -262,6 +297,77 @@ namespace gpu
             if (it == s_pendingStores.end())
                 return std::nullopt;
             return it->second.value;
+        }
+
+        // A WAIT_REG_MEM's test (func: info's low 3 bits), as ExecutePacket's.
+        bool RegMemMet(uint32_t info, uint32_t value, uint32_t mask, uint32_t ref)
+        {
+            value &= mask;
+            switch (info & 7)
+            {
+            case 1: return value < ref;
+            case 2: return value <= ref;
+            case 3: return value == ref;
+            case 4: return value != ref;
+            case 5: return value >= ref;
+            case 6: return value > ref;
+            case 7: return true;
+            default: return false;
+            }
+        }
+
+        // The vblank thread, before the interrupt: the memory WAIT_REG_MEM
+        // the command processor is in, if one is published and unmet now.
+        struct UnmetWait
+        {
+            bool any = false;
+            uint32_t info = 0, poll = 0, ref = 0, mask = 0;
+        };
+        UnmetWait FindUnmetWait()
+        {
+            const int64_t since = s_waitSince.load(std::memory_order_acquire);
+            if (!since)
+                return {};
+            UnmetWait w{ true, s_waitInfo.load(std::memory_order_acquire), s_waitPoll.load(std::memory_order_acquire),
+                         s_waitRef.load(std::memory_order_acquire), s_waitMask.load(std::memory_order_acquire) };
+            if (!(w.info & 0x10) || s_waitSince.load(std::memory_order_acquire) != since)
+                return {};  // a register (only this thread changes those), or the fields of another wait
+            if (RegMemMet(w.info, LoadSwapped(w.poll), w.mask, w.ref))
+                return {};
+            return w;
+        }
+
+        // kCpSync: whether the ring has commands the worker hasn't run.
+        bool HasRingWork()
+        {
+            uint32_t primary = s_primaryBuffer;
+            uint32_t writeIndex = *MmioRegister(REG_CP_RB_WPTR);
+            return !(primary == 0 || writeIndex == s_readIndex || writeIndex * 4 >= s_primarySize);
+        }
+
+        // kCpSync: the idle worker parks until it is woken (the ring's write
+        // pointer moved, a submission was asked for, a submission completed
+        // while a recording waits), the recording is due by its age, or the
+        // backstop passes. Its caller then does what the idle loop does.
+        void Park()
+        {
+            uint64_t wakes = s_cpWake.Count();
+            s_cpPark.store(renderer::RecordingDue() ? 2 : 1);
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            // After the flag: a submission that completed before it is seen
+            // here, one that completes after it wakes the park.
+            renderer::SubmitIfDue();
+            const auto due = renderer::RecordingDue();
+            if (!due)
+                s_cpPark.store(1);
+            const auto until = syncwait::ParkDeadline(std::chrono::steady_clock::now(), due, kParkBackstop);
+            const uint64_t before = wakes;
+            s_cpWake.WaitUntil(wakes, until, [] { return writewatch::g_submitRequested.load() || HasRingWork(); });
+            s_cpPark.store(0);
+            cpuuse::Count(cpuuse::kCpPark);
+            // It ran to its deadline with work waiting that nobody woke it for.
+            if (wakes == before && std::chrono::steady_clock::now() >= until && (HasRingWork() || writewatch::g_submitRequested.load()))
+                cpuuse::Count(cpuuse::kCpParkMissed);
         }
 
         void WriteRegister(uint32_t index, uint32_t value)
@@ -285,6 +391,7 @@ namespace gpu
                         be<uint32_t> big = value;
                         GuestStore(address, &big, 4);
                         ClearPending(address, sequence);
+                        d3dwaits::NoteStore(address);  // kD3dSync
                     }
                     *MmioRegister(index) = value;
                 });
@@ -772,6 +879,7 @@ namespace gpu
                 uint32_t info = r.Read(), poll = r.Read(), ref = r.Read(), mask = r.Read(), wait = r.Read();
                 r.Skip(count - 5);
                 bool memory = (info & 0x10) != 0;
+                const bool vblankSync = memory && efficiency::On(efficiency::kRegMemSync);  // PR #93
                 std::optional<renderer::CpWaitTimer> waitTimer;  // from the first poll after the submit
                 auto waitStart = std::chrono::steady_clock::now();
                 // Suspensions so far: one that begins during the wait, even
@@ -785,6 +893,8 @@ namespace gpu
                         return true;
                 while (true)
                 {
+                    // kRegMemSync: the vblank interrupts run before this look.
+                    uint64_t vblankRun = vblankSync ? s_vblankRuns.Count() : 0;
                     uint32_t value = memory ? LoadSwapped(poll) : s_regs[poll % REGISTER_COUNT];
                     if (!memory && poll == REG_COHER_STATUS_HOST)
                     {
@@ -860,6 +970,15 @@ namespace gpu
                     // or more to every wait. Spin with yields for IdleSpin()
                     // (2 ms; macOS 0.5 ms), then back off to short sleeps.
                     (void)wait;
+                    if (vblankSync && s_vblankAddresses.Contains(poll))
+                    {
+                        // kRegMemSync (PR #93): memory the vblank interrupt
+                        // writes. Block until an interrupt has run since the
+                        // look above, at most kVblankBlock, then look again.
+                        cpuuse::Count(cpuuse::kRegMemVblank);
+                        s_vblankRuns.WaitFor(vblankRun, kVblankBlock);
+                        continue;
+                    }
                     if (std::chrono::steady_clock::now() - waitStart < IdleSpin())
                     {
                         cpuuse::Count(cpuuse::kCpWaitYield);
@@ -1195,6 +1314,11 @@ namespace gpu
                         lastWork = std::chrono::steady_clock::now();
                         continue;
                     }
+                    if (efficiency::On(efficiency::kCpSync))
+                    {
+                        Park();  // PR #93: until woken, due or the backstop
+                        continue;
+                    }
                     if (std::chrono::steady_clock::now() - lastWork < IdleSpin())
                     {
                         cpuuse::Count(cpuuse::kCpIdleYield);
@@ -1226,6 +1350,7 @@ namespace gpu
                 // lifetimes with fences, which stay deferred to GPU completion.
                 if (uint32_t wb = s_readWriteback)
                     *reinterpret_cast<be<uint32_t>*>(Physical(wb)) = writeIndex;
+                d3dwaits::NoteReadPointer();  // kD3dSync: a D3D wait for ring space may poll it
                 lastWork = std::chrono::steady_clock::now();
             }
         }
@@ -1324,7 +1449,17 @@ namespace gpu
                 video::NoteGuestVblank(fired);
                 s_counter++;
                 s_vblanks++;
+                // kRegMemSync (PR #93): a memory wait unmet before the
+                // interrupt and met after it waits on the vblank; the waits
+                // blocked on vblanks go on once the interrupt has run.
+                const bool vblankSync = efficiency::On(efficiency::kRegMemSync);
+                const UnmetWait unmet = vblankSync ? FindUnmetWait() : UnmetWait{};
                 DispatchInterrupt(thread.ppcContext, 0, 2);
+                if (unmet.any && RegMemMet(unmet.info, LoadSwapped(unmet.poll), unmet.mask, unmet.ref) && s_vblankAddresses.NoteMet(unmet.poll))
+                    fprintf(stderr, "[regmem] %08X is written by the vblank interrupt: waits on it block until the next one "
+                        "(NFSMW_EFFICIENCY regmemsync)\n", unmet.poll & 0x1FFFFFFC);
+                if (vblankSync || s_vblankRuns.Waiting())
+                    s_vblankRuns.Notify();
                 timing.Add(fired - next, now() - fired);
                 auto status = clock.GetStatus();
                 if (status.locked != locked || status.slips != slips || status.extraChanges != holdChanges || ++count % 3600 == 0)
@@ -1364,6 +1499,23 @@ namespace gpu
     void EnableReadPointerWriteBack(uint32_t guestAddress, uint32_t blockSizeLog2)
     {
         s_readWriteback = guestAddress & 0x1FFFFFFF;
+    }
+
+    void WakeCommandProcessor()
+    {
+        // The work is published before this call (the write pointer: a guest
+        // store; the submit request): the fence orders it before the look at
+        // s_cpPark, as Park orders its flag before its look for work.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (s_cpPark.load() == 0)
+            return;
+        s_cpWake.Notify();
+    }
+
+    void NoteSubmissionDone()
+    {
+        if (s_cpPark.load() == 2)
+            WakeCommandProcessor();
     }
 
     void SetInterruptCallback(uint32_t callback, uint32_t userData)
@@ -1409,4 +1561,14 @@ namespace gpu
             text += "GPU:\n" + gpu;
         return text;
     }
+}
+
+// The game's ring buffer update (D3D's kick: the write pointer's store to the
+// command processor's register). PR #93 (Simonxdd): with kCpSync the parked
+// command processor is woken here, right after the store, instead of finding
+// the new commands at its next poll.
+SB_HOOK(sub_82596A20)
+{
+    SB_ORIGINAL(sub_82596A20)(ctx, base);
+    gpu::WakeCommandProcessor();
 }
