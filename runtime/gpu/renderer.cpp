@@ -19,6 +19,7 @@
 #include "motion_blur_profile.h"
 #include "motion_vector_frame.h"
 #include "motion_vectors.h"
+#include "motion_blur_pause.h"
 #include "command_processor.h"
 #include "pipeline_cache_header.h"
 #include "shader_translator.h"
@@ -2178,9 +2179,16 @@ namespace gpu::renderer
         bool s_generateMotionVectors = false;
         uint64_t s_motionVectorRequestPicture = ~0ull;
 
+        void ResetBlurPause();
         void UpdateMotionVectorDemand()
         {
             s_generateMotionVectors = s_motionVectorsRequired || s_motionBlurSetting == settings::kMotionBlurPerObject;
+            const bool perObject = s_motionBlurSetting == settings::kMotionBlurPerObject;
+            if (game::g_pauseMenuSignal.Enabled() != perObject)
+            {
+                game::g_pauseMenuSignal.SetEnabled(perObject);
+                ResetBlurPause();
+            }
         }
 
         uint32_t MotionProfileMode()
@@ -7219,9 +7227,30 @@ void main()
         // coordinates, where a vehicle was drawn.
         std::unique_ptr<RenderTarget> s_velocityTarget;
         uint64_t s_velocityClearedPicture = ~0ull;
+        motionvectors::BlurPause s_blurPause;
+
+        void ResetBlurPause()
+        {
+            s_blurPause.Reset();
+        }
+
+        bool HoldSceneVelocity()
+        {
+            const uint64_t picture = gpu::FrameCount();
+            if (s_blurPause.Picture() != picture)
+            {
+                motionvectors::BlurMotion motion;
+                const bool have = motionvectors::LookupBlurMotion(picture, motion);
+                s_blurPause.BeginPicture(picture, have ? &motion : nullptr,
+                    s_velocityClearedPicture, s_motionVectorsRequired);
+            }
+            return s_blurPause.Holding();
+        }
 
         RenderTarget* SceneVelocityTarget(bool wide)
         {
+            if (s_motionBlurSetting == settings::kMotionBlurPerObject)
+                s_blurPause.NoteWrite();
             if (!s_velocityTarget)
             {
                 s_velocityTarget = CreateTarget(0, 0, false, 1280, wide, VK_FORMAT_R16G16_SFLOAT, 1024);
@@ -10145,6 +10174,8 @@ void main()
         // scale) and when the setting goes to another mode (the GPU idle: the caller flushed).
         void ReleaseVelocityTarget()
         {
+            if (s_motionBlurSetting == settings::kMotionBlurPerObject)
+                ResetBlurPause();
             if (!s_velocityTarget)
                 return;
             std::erase_if(s_pendingClears, [&](const PendingClear& pc) { return pc.rt == s_velocityTarget.get(); });
@@ -10567,6 +10598,8 @@ void main()
             return;
         const bool wasGenerating = VelocityWanted();
         s_motionVectorsRequired = required;
+        if (s_motionBlurSetting == settings::kMotionBlurPerObject)
+            ResetBlurPause();
         UpdateMotionVectorDemand();
         s_motionVectorRequestPicture = required && !wasGenerating ? gpu::FrameCount() : ~0ull;
     }
@@ -11330,7 +11363,9 @@ void main()
             (((depth->base == 1024 || depth->base == 1312 || depth->base == 1328) && depth->pitch == 1280) ||
                 (depth->base == 1312 && depth->pitch == 640 && surface.msaa_samples != xenos::MsaaSamples::k1X)) &&
             (!color[0] || (!color[0]->depth && color[0]->base == 0 && color[0]->pitch == depth->pitch));
-        if (VelocityWanted() && sceneSurfaces && (!color[3] || color[3] == s_velocityTarget.get()) && (writeMask >> 12) == 0)
+        const bool velocityFrozen = s_motionBlurSetting == settings::kMotionBlurPerObject &&
+            sceneSurfaces && HoldSceneVelocity();
+        if (VelocityWanted() && !velocityFrozen && sceneSurfaces && (!color[3] || color[3] == s_velocityTarget.get()) && (writeMask >> 12) == 0)
         {
             motionprofile::CpuTimer vectorProfile(motionprofile::Phase::Vectors);
             color[3] = SceneVelocityTarget(depth->wide);
@@ -11737,6 +11772,8 @@ void main()
             motionVariant |= kPipelineVariantVehicleVelocity;
         key.pad |= motionVariant << kPipelineMotionShift;
         const bool velocityDraw = (motionVariant & kPipelineVariantPerObjectBlur) != 0;
+        if (velocityDraw)
+            HoldSceneVelocity();
         bool pipelinePending;
         VkPipeline pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending);
         const uint32_t fallbackVariants = samplesBit | (key.pad & kPipelineMotionMask);
@@ -11983,7 +12020,16 @@ void main()
                 {
                     // The per-object blur's constants: slots the shader's packed constants leave free.
                     float velocity[motionvectors::kSlots * 4];
-                    motionvectors::VelocityConstants(gpu::FrameCount(), velocity);
+                    if (s_blurPause.Holding())
+                        motionvectors::VelocityConstants(s_blurPause.Snapshot(), velocity);
+                    else
+                    {
+                        motionvectors::BlurMotion motion;
+                        motionvectors::LookupBlurMotion(gpu::FrameCount(), motion);
+                        motionvectors::VelocityConstants(motion, velocity);
+                        if (!s_motionVectorsRequired)
+                            s_blurPause.Capture(motion, s_velocityClearedPicture);
+                    }
                     memcpy(c + (256 + kVelocityConstants) * 16, velocity, sizeof(velocity));
                 }
                 s_lastConstLayoutVs = constLayoutVs;

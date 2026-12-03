@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <game/hfr_blend.h>
+#include <game/pause_menu_signal.h>
 
 namespace motionvectors
 {
@@ -191,6 +192,8 @@ namespace motionvectors
         Matrix smoothedReprojection = Identity();
         Matrix smoothedPrevious = Identity();
         bool nitrous = false;  // the camera anchor's engaged nitrous, not the input button
+        game::PauseMenuState pauseMenu;
+        Matrix view = Identity();
     };
 
     inline std::mutex g_mutex;
@@ -206,7 +209,8 @@ namespace motionvectors
     // Guest render thread, after a view setup of the player's view: its view
     // and view-projection matrices. A jump of the camera since the last
     // picture (a cut) shows no motion.
-    inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous)
+    inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous,
+        game::PauseMenuState pauseMenu)
     {
         // The picture before is the last one's final view; a picture that sets
         // its view up more than once compares each with that same one.
@@ -302,8 +306,13 @@ namespace motionvectors
             smoothedReprojection = Identity();
         std::lock_guard lock(g_mutex);
         static uint64_t s_serial = 0;
-        g_entries[picture % g_entries.size()] = { picture, reprojection, viewProjection, cut, std::move(vehicles), ++s_serial,
-            smoothedReprojection, smoothedPrevious, nitrous };
+        Entry& entry = g_entries[picture % g_entries.size()];
+        // The first player-view setup follows the guest's wait for the preceding render.
+        // Later setups must not let a newer frontend event relabel this picture.
+        if (entry.picture == picture)
+            pauseMenu = entry.pauseMenu;
+        entry = { picture, reprojection, viewProjection, cut, std::move(vehicles), ++s_serial,
+            smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view };
     }
 
     // Command processor: the reprojection of the picture whose draws are being run (picture = swaps run so far),
@@ -345,9 +354,48 @@ namespace motionvectors
         return true;
     }
 
+    inline bool LookupPauseMenu(uint64_t picture, game::PauseMenuState& out)
+    {
+        out = {};
+        std::lock_guard lock(g_mutex);
+        const Entry& entry = g_entries[picture % g_entries.size()];
+        if (entry.picture != picture)
+            return false;
+        out = entry.pauseMenu;
+        return true;
+    }
+
     // The pixel shader constants the blur reads, from the slot of the
     // reprojection matrix (four slots), followed by the anchor's nitrous state.
     constexpr int kSlots = 5;
+    struct BlurMotion
+    {
+        uint64_t picture = ~0ull;
+        Matrix view = Identity();
+        Matrix reprojection = Identity();
+        bool nitrous = false;
+        bool cut = true;
+        game::PauseMenuState pauseMenu;
+    };
+
+    inline bool LookupBlurMotion(uint64_t picture, BlurMotion& out)
+    {
+        out = {};
+        std::lock_guard lock(g_mutex);
+        const Entry& entry = g_entries[picture % g_entries.size()];
+        if (entry.picture != picture)
+            return false;
+        out = { picture, entry.view, entry.smoothedReprojection, entry.nitrous, entry.cut, entry.pauseMenu };
+        return true;
+    }
+
+    inline void VelocityConstants(const BlurMotion& motion, float* out)
+    {
+        memcpy(out, motion.reprojection.data(), sizeof(Matrix));
+        out[16] = motion.nitrous ? 1.0f : 0.0f;
+        out[17] = out[18] = out[19] = 0.0f;
+    }
+
     inline void VelocityConstants(uint64_t picture, float* out)
     {
         std::lock_guard lock(g_mutex);

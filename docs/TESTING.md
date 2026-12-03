@@ -156,6 +156,45 @@ reprojection and ownership after repeated publication, singular-matrix recovery
 and snapshot-ring overwrite. Re-run the same profiling race to measure gains;
 a successful build does not establish a performance improvement.
 
+### Paused per-object blur (USA; PAL port pending)
+
+Per-object mode retains the last adjacent unpaused picture's object-velocity
+image together with its camera reprojection and engaged-nitrous state. The
+frontend's accepted package push/switch pause requests begin the hold, including
+pause, D-pad map/reputation/SMS and contextual results/event-entry screens.
+Suppressed/out-of-game operations and standalone loading/error requests cannot
+begin it. Nested requests prolong the pause until the last release/reset.
+Each picture latches its pause state on its first player-view setup, so newer
+frontend events cannot relabel a prepared picture.
+
+The target stays in place and paused scene draws skip its clears/writes and
+matching work; no extra GPU image, per-picture copy, pass or wait is added.
+This is blur-only presentation state, not current-picture temporal motion. A
+raw motion-vector consumer disables holding so its vectors stay current.
+Resume, missing metadata, image/picture/event gaps, camera cuts (including
+cumulative view changes) and render-scale/blur-mode changes discard held data.
+Unavailable holds use the live path rather than resurrecting old motion.
+
+Pause signaling and holding are inactive in Original/Off. Switching modes
+resets them at the renderer settings boundary. Enabling Per-object inside an
+already open menu does not synthesize a pause request: drive again and reopen
+the menu. Live shutter-length changes still apply, using retained nitrous.
+
+Check moving car/camera pauses, stationary pauses (zero motion must stay zero),
+pausing during nitrous then releasing its button, and a long pause exceeding
+the 16-picture history ring. Exercise Start/Back/Resume, nested Options/Tuning,
+D-pad Left/Down/Right and contextual Up results/event dialogs. Accepting an
+event, restarting or entering a location can change scenes: no old field should
+survive that transition. Check 30 fps/HFR, resolution changes, resume without a
+streak, and Per-object -> Off -> Original -> Per-object. The PR build excludes
+the experimental F9/F10 and pause tracing; use visual checks and the passive
+profiling below. The USA desktop experimental build passed a user play-test;
+the PR port still needs its own visual check, and overhead is not yet measured.
+The nine new hooks and frontend pause-counter address lack verified mappings
+for both PAL releases. The two regional address checks and regional parity
+check fail for those entries; PAL-enabled builds are not ready. This port is
+published as work in progress until the regional survey inputs are available.
+
 ### Measuring motion blur cost
 
 For passive profiling, launch with `NFSMW_MOTION_BLUR_PROFILE=1` (Steam launch
