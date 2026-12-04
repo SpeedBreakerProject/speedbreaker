@@ -19,6 +19,7 @@
 #include "motion_vector_frame.h"
 #include "motion_vectors.h"
 #include "motion_blur_pause.h"
+#include "motion_blur_spread.h"
 #include "command_processor.h"
 #include "pipeline_cache_header.h"
 #include "shader_translator.h"
@@ -2100,6 +2101,7 @@ namespace gpu::renderer
         void UpdateMotionVectorDemand()
         {
             s_generateMotionVectors = s_motionVectorsRequired || s_motionBlurSetting == settings::kMotionBlurPerObject;
+            motionvectors::g_captureRequired.store(s_generateMotionVectors, std::memory_order_release);
             const bool perObject = s_motionBlurSetting == settings::kMotionBlurPerObject;
             if (game::g_pauseMenuSignal.Enabled() != perObject)
             {
@@ -2124,17 +2126,16 @@ namespace gpu::renderer
 
         // The per-object blur (Motion Blur: Per-object), in place of the blur pass's own. A
         // pixel's motion is the vehicles' velocity where a vehicle's draw wrote it, else the
-        // camera's from its depth; the strongest motion of a nearer
-        // object within a few pixels takes over (so a fast object's blur spreads over the edge of
-        // its silhouette); the picture is then sampled along that motion, as far as the shutter
+        // camera's from its depth; nearby motion from a nearer object can spread a little along
+        // its blur direction. The picture is then sampled along that motion, as far as the shutter
         // is open, the length capped, skipping what is in front of the pixel.
-        constexpr std::string_view kPerObjectBlurHelpers = R"GLSL(
+        constexpr std::string_view kPerObjectBlurHelpers = GLSL_BLUR_SPREAD R"GLSL(
 // A vehicle's draw wrote this pixel's velocity. Only those pixels spread their motion over their neighbours
 // (a car's blur reaches past its edge); the scenery's blur stays inside its own geometry.
 vec2 sbObjectAt(vec2 sbUv)
 {
     ivec2 sbSize = textureSize(sbVelocityTex, 0);
-    ivec2 sbTexel = min(ivec2(sbUv * vec2(float(sbSize.x), float(sbSize.y) * 0.703125)), sbSize - 1);
+    ivec2 sbTexel = clamp(ivec2(sbUv * vec2(float(sbSize.x), float(sbSize.y) * 0.703125)), ivec2(0), sbSize - 1);
     return texelFetch(sbVelocityTex, sbTexel, 0).xy;
 }
 vec2 sbObjectVelocity(vec2 sbObject)
@@ -2146,19 +2147,32 @@ vec2 sbObjectVelocity(vec2 sbObject)
     if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
     return sbVelocity;
 }
-vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
+vec2 sbClampView(vec2 sbUv, float sbCenterY)
+{
+    if (u.c[pc.psConstBase + 68u].y < 0.5) return sbUv;
+    float sbHalfPixel = 0.5 / fetchSize2D(4u).y;
+    float sbTop = sbCenterY < 0.5 ? 0.0 : 0.5;
+    sbUv.y = clamp(sbUv.y, sbTop + sbHalfPixel, sbTop + 0.5 - sbHalfPixel);
+    return sbUv;
+}
+vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
 {
     sbDepth = texture(t2d_4, sbUv).x;
     vec2 sbObject = sbObjectAt(sbUv);
-    if (sbObject.x < 100.0)
+    sbIsObject = sbObject.x < 100.0;
+    if (sbIsObject)
         return sbObjectVelocity(sbObject);
     // An empty depth copy (some pictures' copy is all zero) would give every pixel the near
     // plane's motion; the far plane's (the camera's turn) is the better guess.
     float sbUsed = sbDepth > 0.0 ? sbDepth : 0.995;
-    vec2 sbNdc = vec2(sbUv.x * 2.0 - 1.0, 1.0 - sbUv.y * 2.0);
-    vec4 sbPrev = sbNdc.x * u.c[pc.psConstBase + 64u] + sbNdc.y * u.c[pc.psConstBase + 65u] +
-        sbUsed * u.c[pc.psConstBase + 66u] + u.c[pc.psConstBase + 67u];
-    vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, -0.5) : vec2(0.0);
+    bool sbSplit = u.c[pc.psConstBase + 68u].y > 0.5;
+    bool sbSecond = sbSplit && sbUv.y >= 0.5;
+    float sbLocalY = sbSplit ? sbUv.y * 2.0 - (sbSecond ? 1.0 : 0.0) : sbUv.y;
+    vec2 sbNdc = vec2(sbUv.x * 2.0 - 1.0, 1.0 - sbLocalY * 2.0);
+    uint sbBase = pc.psConstBase + (sbSecond ? 69u : 64u);
+    vec4 sbPrev = sbNdc.x * u.c[sbBase] + sbNdc.y * u.c[sbBase + 1u] +
+        sbUsed * u.c[sbBase + 2u] + u.c[sbBase + 3u];
+    vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbSplit ? -0.25 : -0.5) : vec2(0.0);
     if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
     return sbVelocity;
 }
@@ -2169,27 +2183,35 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
         constexpr std::string_view kPerObjectBlurReplace = R"GLSL(vec4 vres = (xmul(r[5].xyzz, r[0].xxxx) + r[3].xyzz);
 #ifdef IN0
         {
-            float sbShutter = u.c[pc.psConstBase + 68u].x > 0.5 ? %NITROUS_SHUTTER% : %SHUTTER%;
+            bool sbSecond = u.c[pc.psConstBase + 68u].y > 0.5 && i_i0.y >= 0.5;
+            float sbNitrous = sbSecond ? u.c[pc.psConstBase + 73u].x : u.c[pc.psConstBase + 68u].x;
+            float sbShutter = sbNitrous > 0.5 ? %NITROUS_SHUTTER% : %SHUTTER%;
             const float sbMaxPixels = %MAXPIXELS%;
             vec2 sbUv = i_i0.xy;
             vec2 sbPictureSize = fetchSize2D(4u);
             float sbDepth0;
-            vec2 sbV = sbVelocityAt(sbUv, sbDepth0);
-            float sbReach = min(sbMaxPixels * 0.5, 14.0);
+            bool sbIsObject;
+            vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject);
+            vec2 sbSpread = sbV;
+            float sbReach = 3.0;
             for (int sbI = 0; sbI < 8; sbI++)
             {
                 float sbAngle = float(sbI) * 0.78539816;
-                vec2 sbUvN = sbUv + vec2(cos(sbAngle), sin(sbAngle)) * sbReach / sbPictureSize;
+                vec2 sbOffset = vec2(cos(sbAngle), sin(sbAngle)) * sbReach;
+                vec2 sbUvN = sbClampView(sbUv + sbOffset / sbPictureSize, sbUv.y);
                 vec2 sbObjectN = sbObjectAt(sbUvN);
                 // Keep implicit depth derivatives outside the object-dependent branch.
                 float sbDepthN = texture(t2d_4, sbUvN).x;
-                if (sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                if (!sbIsObject && sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
                 {
                     vec2 sbVn = sbObjectVelocity(sbObjectN);
-                    vec2 sbA = sbVn * sbPictureSize, sbB = sbV * sbPictureSize;
-                    if (dot(sbA, sbA) > dot(sbB, sbB)) sbV = sbVn;
+                    vec2 sbA = sbVn * sbPictureSize, sbB = sbSpread * sbPictureSize;
+                    if (dot(sbA, sbA) > dot(sbB, sbB) &&
+                        sbBlurSpreadReaches(sbOffset.x, sbOffset.y, sbA.x, sbA.y, sbShutter, sbMaxPixels))
+                        sbSpread = sbVn;
                 }
             }
+            sbV = mix(sbV, sbSpread, 0.35);
             float sbLength = length(sbV * sbPictureSize);
             if (sbLength > sbMaxPixels)
             {
@@ -2207,11 +2229,14 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
                 for (int sbI = 0; sbI < 16; sbI++)
                 {
                     if (sbI >= sbN) break;
-                    vec2 sbS = sbUv + sbV * ((float(sbI) + 0.5 + sbJitter) / float(sbN) - 0.5);
+                    vec2 sbS = sbClampView(sbUv + sbV * ((float(sbI) + 0.5 + sbJitter) / float(sbN) - 0.5), sbUv.y);
                     float sbDepthS = texture(t2d_4, sbS).x;
                     // A sample of something nearer (the car in front of the road) is left out, not
                     // replaced by this pixel's colour: that kept a sharp band along the car's edge.
                     if (sbDepth0 > 0.0 && sbDepthS > 0.0 && (1.0 - sbDepthS) > (1.0 - sbDepth0) * 1.08) continue;
+                    // Depth can be lower resolution than the velocity target, so also reject samples
+                    // across the vehicle silhouette to avoid mixing the car and road at its edge.
+                    if (sbIsObject != (sbObjectAt(sbS).x < 100.0)) continue;
                     // Implicit derivatives in this divergent loop cause anisotropic sampling seams on Mesa.
                     sbSum += textureLod(t2d_0, sbS, fetchLodBias(0u)).xyz;
                     sbWeight += 1.0;
@@ -2266,7 +2291,8 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth)
         vec2 sbNdc = gl_FragCoord.xy * sbMap.xy + sbMap.zw;
         vec4 sbPrev = sbNdc.x * uintBitsToFloat(u.drawInfo[0]) + sbNdc.y * uintBitsToFloat(u.drawInfo[1]) +
             gl_FragCoord.z * uintBitsToFloat(u.drawInfo[2]) + uintBitsToFloat(u.drawInfo[3]);
-        vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, -0.5) : vec2(0.0);
+        float sbYScale = uintBitsToFloat(u.drawInfo[5].y);
+        vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbYScale) : vec2(0.0);
         if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
         o_c3 = vec4(sbVelocity, 0.0, 0.0);
         }
@@ -7138,30 +7164,46 @@ void main()
         // coordinates, where a vehicle was drawn.
         std::unique_ptr<RenderTarget> s_velocityTarget;
         uint64_t s_velocityClearedPicture = ~0ull;
-        motionvectors::BlurPause s_blurPause;
+        std::array<motionvectors::BlurPause, motionvectors::kViewCount> s_blurPause;
 
         void ResetBlurPause()
         {
-            s_blurPause.Reset();
+            for (auto& pause : s_blurPause)
+                pause.Reset();
         }
 
         bool HoldSceneVelocity()
         {
             const uint64_t picture = gpu::FrameCount();
-            if (s_blurPause.Picture() != picture)
+            const bool split = SplitFrame();
+            static bool previousSplit = false;
+            if (split != previousSplit)
             {
-                motionvectors::BlurMotion motion;
-                const bool have = motionvectors::LookupBlurMotion(picture, motion);
-                s_blurPause.BeginPicture(picture, have ? &motion : nullptr,
-                    s_velocityClearedPicture, s_motionVectorsRequired);
+                ResetBlurPause();
+                previousSplit = split;
             }
-            return s_blurPause.Holding();
+            if (s_blurPause[0].Picture() != picture)
+            {
+                const size_t count = split ? 2 : 1;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    motionvectors::BlurMotion motion;
+                    const bool have = motionvectors::LookupBlurMotion(picture, motion, i);
+                    s_blurPause[i].BeginPicture(picture, have ? &motion : nullptr,
+                        s_velocityClearedPicture, s_motionVectorsRequired);
+                }
+                if (split && s_blurPause[0].Holding() != s_blurPause[1].Holding())
+                    for (auto& pause : s_blurPause)
+                        pause.BeginPicture(picture, nullptr, s_velocityClearedPicture, true);
+            }
+            return s_blurPause[0].Holding() && (!split || s_blurPause[1].Holding());
         }
 
         RenderTarget* SceneVelocityTarget(bool wide)
         {
             if (s_motionBlurSetting == settings::kMotionBlurPerObject)
-                s_blurPause.NoteWrite();
+                for (auto& pause : s_blurPause)
+                    pause.NoteWrite();
             if (!s_velocityTarget)
             {
                 s_velocityTarget = CreateTarget(0, 0, false, 1280, wide, VK_FORMAT_R16G16_SFLOAT, 1024);
@@ -10525,11 +10567,22 @@ void main()
         motionvectors::CameraMotion camera;
         if (!motionvectors::LookupCameraMotion(picture, camera))
             return false;
+        const bool split = SplitFrame();
+        motionvectors::CameraMotion secondCamera;
+        if (split && !motionvectors::LookupCameraMotion(picture, secondCamera, 1))
+            return false;
         const RenderTarget& target = *s_velocityTarget;
         out.picture = picture;
         out.cameraSerial = camera.serial;
         out.cameraCut = camera.cut;
         out.cameraReprojection = camera.reprojection;
+        out.viewCount = split ? 2 : 1;
+        if (split)
+        {
+            out.secondCameraSerial = secondCamera.serial;
+            out.secondCameraCut = secondCamera.cut;
+            out.secondCameraReprojection = secondCamera.reprojection;
+        }
         out.objectImage = target.image.image;
         out.objectView = target.image.view;
         out.format = target.vkFormat;
@@ -11277,7 +11330,8 @@ void main()
                 // is a car's whatever its shader; any other draw of another shader is not followed.
                 constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d };
                 const uint32_t vertexShaderId = uint32_t(s_vs->hash >> 32);
-                const auto& pictures = motionvectors::LookupPictures(gpu::FrameCount());
+                const size_t viewIndex = SplitFrame() && RegF(XE_GPU_REG_PA_CL_VPORT_YOFFSET) > 360.0f ? 1 : 0;
+                const auto& pictures = motionvectors::LookupPictures(gpu::FrameCount(), viewIndex);
                 const bool vehiclePart = motionvectors::AnyCarOwnsDraw(gpu::FrameCount(), pictures) ||
                     std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
                 motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
@@ -11904,17 +11958,22 @@ void main()
                 if (velocityDraw && constLayoutPs)
                 {
                     // The per-object blur's constants: slots the shader's packed constants leave free.
-                    float velocity[motionvectors::kSlots * 4];
-                    if (s_blurPause.Holding())
-                        motionvectors::VelocityConstants(s_blurPause.Snapshot(), velocity);
-                    else
+                    float velocity[motionvectors::kSlots * 4 * motionvectors::kViewCount]{};
+                    const bool split = SplitFrame();
+                    for (size_t i = 0; i < (split ? 2u : 1u); ++i)
                     {
                         motionvectors::BlurMotion motion;
-                        motionvectors::LookupBlurMotion(gpu::FrameCount(), motion);
-                        motionvectors::VelocityConstants(motion, velocity);
-                        if (!s_motionVectorsRequired)
-                            s_blurPause.Capture(motion, s_velocityClearedPicture);
+                        if (s_blurPause[i].Holding())
+                            motion = s_blurPause[i].Snapshot();
+                        else
+                        {
+                            motionvectors::LookupBlurMotion(gpu::FrameCount(), motion, i);
+                            if (!s_motionVectorsRequired)
+                                s_blurPause[i].Capture(motion, s_velocityClearedPicture);
+                        }
+                        motionvectors::VelocityConstants(motion, velocity + i * motionvectors::kSlots * 4);
                     }
+                    velocity[17] = split ? 1.0f : 0.0f;
                     memcpy(c + (256 + kVelocityConstants) * 16, velocity, sizeof(velocity));
                 }
                 s_lastConstLayoutVs = constLayoutVs;
@@ -11929,6 +11988,11 @@ void main()
                 {
                     const uint32_t one = 1;
                     memcpy(c + (kDrawInfoSlot + 5) * 16, &one, sizeof(one));
+                }
+                if (vehicleIndex >= 0)
+                {
+                    const float yScale = SplitFrame() ? -0.25f : -0.5f;
+                    memcpy(c + (kDrawInfoSlot + 5) * 16 + sizeof(uint32_t), &yScale, sizeof(yScale));
                 }
                 s_lastConstantsOffset = at;
                 s_lastConstantsSubmission = s_submissionCounter;

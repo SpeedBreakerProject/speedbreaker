@@ -14,9 +14,16 @@ namespace gpu::renderer
         uint64_t picture = ~0ull;
         uint64_t cameraSerial = 0;
         bool cameraCut = true;
-        // Row-major, row vectors: current (NDC x, NDC y, depth, 1) to previous clip.
+        // Row-major, row vectors: current view-local (NDC x, NDC y, depth, 1) to previous clip.
         // Raw camera motion: no blur smoothing, small-motion knee or shutter scale.
         std::array<float, 16> cameraReprojection{};
+        // One full-frame view, or two equal-height views (player 1 top, player 2 bottom).
+        // On split screen convert frame UV to view-local UV before reprojection and
+        // scale the resulting vertical UV displacement by 0.5.
+        uint32_t viewCount = 1;
+        uint64_t secondCameraSerial = 0;
+        bool secondCameraCut = true;
+        std::array<float, 16> secondCameraReprojection{};
         VkImage objectImage = VK_NULL_HANDLE;
         VkImageView objectView = VK_NULL_HANDLE;
         VkFormat format = VK_FORMAT_UNDEFINED;

@@ -47,6 +47,7 @@
 #include "frame_time.h"
 #include "pause_menu_signal.h"
 #include <gpu/motion_vectors.h>
+#include <game/split_screen.h>
 
 #include <kernel/function.h>
 #include <kernel/write_watch.h>
@@ -1590,11 +1591,12 @@ SB_HOOK(sub_8243EAC0)
     hfrdiag::OnViewSetup(base, view);
     const uint32_t matrices = ctx.r3.u32;
     SB_ORIGINAL(sub_8243EAC0)(ctx, base);
-    // The player's view (id 1) lays out its matrices at the first argument:
+    // Player views (ids 1 and 2) lay out their matrices at the first argument:
     // view +0, projection +64, view-projection +128 (16 floats each). Only the
-    // per-object motion blur uses them (and the car list below): with another
-    // Motion Blur setting none of this is read or kept.
-    if (matrices && PPC_LOAD_U32(view + 4) == 1 && settings::GetInt(settings::Id::MotionBlur) == settings::kMotionBlurPerObject)
+    // per-object motion blur or a motion-vector consumer uses them and the car list below.
+    const uint32_t viewId = view ? PPC_LOAD_U32(view + 4) : 0;
+    if (matrices && (viewId == 1 || (viewId == 2 && game::split_screen::GameSaysSplit())) &&
+        motionvectors::g_captureRequired.load(std::memory_order_acquire))
     {
         motionvectors::Matrix v, vp;
         Load(base, matrices, v.data());
@@ -1645,7 +1647,7 @@ SB_HOOK(sub_8243EAC0)
                             nitrous = PPC_LOAD_U32(info + 4492) != 0;  // CarRenderInfo::NOSstate, also used by light trails
                     vehicles.push_back(car);
                 }
-        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot());
+        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1);
     }
 }
 

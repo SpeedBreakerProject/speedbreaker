@@ -276,6 +276,64 @@ static void CheckVehicleSnapshots()
     assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::NotClip);
 }
 
+static void CheckIndependentViews()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    Matrix top = identity, bottom = identity;
+    g_guestPictures.store(400);
+    Publish(identity, top, {}, false, {}, 0);
+    Publish(identity, bottom, {}, true, {}, 1);
+    NoteGuestSwap();
+    top[12] = 0.01f;
+    bottom[13] = -0.02f;
+    Publish(identity, top, {}, false, {}, 0);
+    Publish(identity, bottom, {}, true, {}, 1);
+    CameraMotion first, second;
+    assert(LookupCameraMotion(401, first, 0) && !first.cut);
+    assert(LookupCameraMotion(401, second, 1) && !second.cut);
+    assert(first.reprojection == Reprojection(top, identity));
+    assert(second.reprojection == Reprojection(bottom, identity));
+    BlurMotion blur;
+    assert(LookupBlurMotion(401, blur, 1) && blur.nitrous);
+    assert(LookupPictures(401, 0).Find(401)->entry.viewProjection == top);
+    assert(LookupPictures(401, 1).Find(401)->entry.viewProjection == bottom);
+
+    // A view absent for a picture must not acquire either stale or other-view motion.
+    NoteGuestSwap();
+    Publish(identity, top, {}, false, {}, 0);
+    assert(!LookupCameraMotion(402, second, 1));
+    NoteGuestSwap();
+    Publish(identity, bottom, {}, false, {}, 1);
+    assert(LookupCameraMotion(403, second, 1) && second.cut);
+    assert(second.reprojection == identity);
+    assert(!LookupCameraMotion(403, second, 2));
+
+    Vehicle car;
+    car.id = 73;
+    car.world[12] = 10.0f;
+    car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x1000, 0x2000 });
+    const Matrix before = car.world;
+    g_guestPictures.store(410);
+    Publish(identity, identity, { car }, false, {}, 0);
+    Publish(identity, bottom, { car }, false, {}, 1);
+    NoteGuestSwap();
+    car.world[12] = 11.0f;
+    Publish(identity, identity, { car }, false, {}, 0);
+    Publish(identity, bottom, { car }, false, {}, 1);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x1008;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        const Matrix vp = i == 0 ? identity : bottom;
+        const Matrix clip = Multiply(car.world, vp);
+        Matrix inverseClip, result;
+        assert(Inverse(clip, inverseClip));
+        assert(NoteDraw(411, 456, clip, result, LookupPictures(411, i)) == DrawMotion::Moving);
+        assert(result == Multiply(inverseClip, Multiply(before, vp)));
+    }
+}
+
 int main()
 {
     using namespace motionvectors;
@@ -346,4 +404,5 @@ int main()
     CheckPauseMenuSignals();
     CheckPausePictureSnapshots();
     CheckPausedBlur();
+    CheckIndependentViews();
 }

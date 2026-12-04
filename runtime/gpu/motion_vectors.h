@@ -198,7 +198,15 @@ namespace motionvectors
 
     inline std::mutex g_mutex;
     inline std::array<Entry, 16> g_entries;
+    inline std::array<Entry, 16> g_secondEntries;
     inline std::atomic<uint64_t> g_guestPictures{ 0 };  // VdSwaps made by the guest
+    inline std::atomic<bool> g_captureRequired{ false };
+    constexpr size_t kViewCount = 2;
+
+    inline std::array<Entry, 16>& Entries(size_t view)
+    {
+        return view == 0 ? g_entries : g_secondEntries;
+    }
 
     // Guest render thread, from VdSwap: the picture that was being drawn is done.
     inline void NoteGuestSwap()
@@ -210,42 +218,57 @@ namespace motionvectors
     // and view-projection matrices. A jump of the camera since the last
     // picture (a cut) shows no motion.
     inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous,
-        game::PauseMenuState pauseMenu)
+        game::PauseMenuState pauseMenu, size_t viewIndex = 0)
     {
+        if (viewIndex >= kViewCount)
+            return;
         // The picture before is the last one's final view; a picture that sets
         // its view up more than once compares each with that same one.
-        static Matrix s_current = Identity(), s_before = Identity(), s_currentView = Identity(), s_beforeView = Identity();
-        static bool s_haveCurrent = false, s_haveBefore = false;
-        static uint64_t s_lastPicture = ~0ull;
-        const uint64_t picture = g_guestPictures.load(std::memory_order_relaxed);
-        if (picture != s_lastPicture)
+        struct History
         {
-            s_before = s_current;
-            s_beforeView = s_currentView;
-            s_haveBefore = s_haveCurrent;
-            s_lastPicture = picture;
+            uint64_t picture;
+            Matrix view, viewProjection;
+            bool cut;
+            float step;
+        };
+        struct ViewHistory
+        {
+            Matrix current = Identity(), before = Identity(), currentView = Identity(), beforeView = Identity();
+            bool haveCurrent = false, haveBefore = false;
+            uint64_t lastPicture = ~0ull, historyPicture = ~0ull;
+            float typicalStep = 0.003f;
+            std::vector<History> history;
+        };
+        static std::array<ViewHistory, kViewCount> histories;
+        ViewHistory& state = histories[viewIndex];
+        const uint64_t picture = g_guestPictures.load(std::memory_order_relaxed);
+        if (picture != state.lastPicture)
+        {
+            state.before = state.current;
+            state.beforeView = state.currentView;
+            state.haveBefore = state.haveCurrent && state.lastPicture + 1 == picture;
+            state.lastPicture = picture;
         }
-        s_current = viewProjection;
-        s_currentView = view;
-        s_haveCurrent = true;
-        bool cut = !s_haveBefore || hfr::blend::ViewCut(s_beforeView.data(), view.data(), 8.0f, 30.0f);
-        Matrix reprojection = cut ? Identity() : Reprojection(viewProjection, s_before);
+        state.current = viewProjection;
+        state.currentView = view;
+        state.haveCurrent = true;
+        bool cut = !state.haveBefore || hfr::blend::ViewCut(state.beforeView.data(), view.data(), 8.0f, 30.0f);
+        Matrix reprojection = cut ? Identity() : Reprojection(viewProjection, state.before);
         // A camera that jumps far further than it has been moving (the finish line's cut to
         // another camera, which moves under the 8 m / 30 degree test) is a cut too: its one
         // picture of "motion" would smear the whole screen.
         if (!cut)
         {
-            static float s_typicalStep = 0.003f;
             const float pw = 0.99f * reprojection[11] + reprojection[15];
             const float step = std::fabs(pw) > 1e-6f ? std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw,
                 (0.99f * reprojection[9] + reprojection[13]) / pw) : 0.0f;
-            if (step > 0.05f && step > 10.0f * s_typicalStep)
+            if (step > 0.05f && step > 10.0f * state.typicalStep)
             {
                 cut = true;
                 reprojection = Identity();
             }
             else
-                s_typicalStep = std::max(0.0005f, 0.9f * s_typicalStep + 0.1f * step);
+                state.typicalStep = std::max(0.0005f, 0.9f * state.typicalStep + 0.1f * step);
         }
         // The camera's step smoothed in size, not in direction: the previous view is the current one
         // stepped back by the last picture's own step, scaled to the average size of the last few
@@ -253,21 +276,13 @@ namespace motionvectors
         // are averaged; their directions are kept, because an average of the motions themselves
         // cancels a shaking camera's (the back-and-forth of a few pictures nets to nothing) and
         // the blur drops out while the picture shakes.
-        struct History
+        auto& history = state.history;
+        if (picture != state.historyPicture)
         {
-            uint64_t picture;
-            Matrix view, viewProjection;
-            bool cut;
-            float step;  // the step to the picture before, in NDC at the far end of the view
-        };
-        static std::vector<History> s_history;
-        static uint64_t s_historyPicture = ~0ull;
-        if (picture != s_historyPicture)
-        {
-            s_history.push_back({});
-            if (s_history.size() > 8)
-                s_history.erase(s_history.begin());
-            s_historyPicture = picture;
+            history.push_back({});
+            if (history.size() > 8)
+                history.erase(history.begin());
+            state.historyPicture = picture;
         }
         float currentStep = 0.0f;
         if (!cut)
@@ -276,28 +291,28 @@ namespace motionvectors
             if (std::fabs(pw) > 1e-6f)
                 currentStep = std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw, (0.99f * reprojection[9] + reprojection[13]) / pw);
         }
-        s_history.back() = { picture, view, viewProjection, cut, currentStep };
-        Matrix smoothedPrevious = cut ? viewProjection : s_before;
+        history.back() = { picture, view, viewProjection, cut, currentStep };
+        Matrix smoothedPrevious = cut ? viewProjection : state.before;
         Matrix smoothedReprojection = reprojection;
         constexpr int kSmoothPictures = 6;
         if (!cut && currentStep > 1e-6f)
         {
-            const int size = int(s_history.size());
+            const int size = int(history.size());
             float sum = currentStep;
             int n = 1;
-            while (n < kSmoothPictures && size - 1 - n >= 0 && !s_history[size - 1 - n].cut &&
-                s_history[size - 1 - n].picture + uint64_t(n) == picture)
+            while (n < kSmoothPictures && size - 1 - n >= 0 && !history[size - 1 - n].cut &&
+                history[size - 1 - n].picture + uint64_t(n) == picture)
             {
-                sum += s_history[size - 1 - n].step;
+                sum += history[size - 1 - n].step;
                 n++;
             }
             Matrix inverseView, inverseBeforeView;
-            if (n >= 2 && Inverse(view, inverseView) && Inverse(s_history[size - 2].view, inverseBeforeView))
+            if (n >= 2 && Inverse(view, inverseView) && Inverse(history[size - 2].view, inverseBeforeView))
             {
                 const float scale = std::clamp(sum / float(n) / currentStep, 0.25f, 4.0f);
-                const Matrix step = Multiply(inverseView, s_history[size - 2].view);
+                const Matrix step = Multiply(inverseView, history[size - 2].view);
                 const Matrix previousView = Multiply(view, ScaleRigid(step, scale));
-                const Matrix projectionBefore = Multiply(inverseBeforeView, s_history[size - 2].viewProjection);
+                const Matrix projectionBefore = Multiply(inverseBeforeView, history[size - 2].viewProjection);
                 smoothedPrevious = Multiply(previousView, projectionBefore);
                 smoothedReprojection = Reprojection(viewProjection, smoothedPrevious);
             }
@@ -306,7 +321,8 @@ namespace motionvectors
             smoothedReprojection = Identity();
         std::lock_guard lock(g_mutex);
         static uint64_t s_serial = 0;
-        Entry& entry = g_entries[picture % g_entries.size()];
+        auto& entries = Entries(viewIndex);
+        Entry& entry = entries[picture % entries.size()];
         // The first player-view setup follows the guest's wait for the preceding render.
         // Later setups must not let a newer frontend event relabel this picture.
         if (entry.picture == picture)
@@ -332,11 +348,14 @@ namespace motionvectors
     };
 
     // A raw camera snapshot without copying the vehicle list or inverting a matrix.
-    inline bool LookupCameraMotion(uint64_t picture, CameraMotion& out)
+    inline bool LookupCameraMotion(uint64_t picture, CameraMotion& out, size_t viewIndex = 0)
     {
         out = {};
+        if (viewIndex >= kViewCount)
+            return false;
         std::lock_guard lock(g_mutex);
-        const Entry& e = g_entries[picture % g_entries.size()];
+        const auto& entries = Entries(viewIndex);
+        const Entry& e = entries[picture % entries.size()];
         if (e.picture != picture)
             return false;
         out = { e.reprojection, e.serial, e.cut };
@@ -378,11 +397,14 @@ namespace motionvectors
         game::PauseMenuState pauseMenu;
     };
 
-    inline bool LookupBlurMotion(uint64_t picture, BlurMotion& out)
+    inline bool LookupBlurMotion(uint64_t picture, BlurMotion& out, size_t viewIndex = 0)
     {
         out = {};
+        if (viewIndex >= kViewCount)
+            return false;
         std::lock_guard lock(g_mutex);
-        const Entry& entry = g_entries[picture % g_entries.size()];
+        const auto& entries = Entries(viewIndex);
+        const Entry& entry = entries[picture % entries.size()];
         if (entry.picture != picture)
             return false;
         out = { picture, entry.view, entry.smoothedReprojection, entry.nitrous, entry.cut, entry.pauseMenu };
@@ -425,6 +447,7 @@ namespace motionvectors
     struct PictureCache
     {
         std::array<PictureSnapshot, 16> pictures;
+        size_t viewIndex = 0;
 
         const PictureSnapshot* Find(uint64_t picture) const
         {
@@ -438,9 +461,11 @@ namespace motionvectors
     // Command processor only: take one coherent snapshot for a draw, copying only pictures
     // republished since the last draw. Inverses and axis lengths are computed once per serial,
     // outside the guest's lock; ownership and part matching use this same snapshot throughout.
-    inline const PictureCache& LookupPictures(uint64_t frame)
+    inline const PictureCache& LookupPictures(uint64_t frame, size_t viewIndex = 0)
     {
-        static PictureCache cache;
+        static std::array<PictureCache, kViewCount> caches;
+        PictureCache& cache = caches[viewIndex];
+        cache.viewIndex = viewIndex;
         PictureSnapshot* changed[6];
         size_t changedCount = 0;
         {
@@ -450,7 +475,8 @@ namespace motionvectors
                 if (int64_t(frame) + offset < 0)
                     continue;
                 const uint64_t picture = frame + offset;
-                const Entry& e = g_entries[picture % g_entries.size()];
+                const auto& entries = Entries(viewIndex);
+                const Entry& e = entries[picture % entries.size()];
                 PictureSnapshot& p = cache.pictures[picture % cache.pictures.size()];
                 if (e.picture != picture)
                 {
@@ -513,7 +539,7 @@ namespace motionvectors
         uint64_t frame = ~0ull;
         std::vector<LocalPart> now, before;
     };
-    inline std::unordered_map<uint32_t, LocalCar> g_localCars;
+    inline std::array<std::unordered_map<uint32_t, LocalCar>, kViewCount> g_localCars;
     // Set by the caller for a vertex shader that also draws scenery (trees, props): its parts only belong to a
     // car when they are inside the car's box, matched before or not.
     inline bool g_strictOwnership = false;
@@ -613,7 +639,7 @@ namespace motionvectors
             const Matrix& carWorld = vehicle.world;
             const Matrix& w0 = c.world;
             const Matrix l = Multiply(w0, transform.inverseWorld);
-            LocalCar& other = g_localCars[vehicle.id];
+            LocalCar& other = g_localCars[pictures.viewIndex][vehicle.id];
             if (other.frame != frame)
             {
                 if (other.frame + 1 == frame)
@@ -685,7 +711,7 @@ namespace motionvectors
             // when it is outside the box (a wheel or a grille of a traffic car's the box is too small for).
             if (declinedId && !g_strictOwnership)
             {
-                LocalCar& car = g_localCars[declinedId];
+                LocalCar& car = g_localCars[pictures.viewIndex][declinedId];
                 if (car.frame == frame && car.now.size() < 256)
                 {
                     LocalPart part{ key, declinedLocal };
@@ -718,7 +744,7 @@ namespace motionvectors
                     }
         }
 
-        LocalCar& car = g_localCars[bestId];
+        LocalCar& car = g_localCars[pictures.viewIndex][bestId];
         if (car.frame != frame)
         {
             if (car.frame + 1 == frame)

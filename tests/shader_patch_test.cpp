@@ -1,9 +1,21 @@
 // SpeedBreaker tests. GPL-3.0-or-later (see COPYING).
 #include <gpu/shader_translator.h>
+#include <gpu/motion_blur_spread.h>
 #include <cassert>
 
 int main()
 {
+    using gpu::motionblur::sbBlurSpreadReaches;
+    assert(sbBlurSpreadReaches(3.0f, 0.0f, 20.0f, 0.0f, 0.4f, 40.0f));
+    assert(sbBlurSpreadReaches(-3.0f, 0.0f, 20.0f, 0.0f, 0.4f, 40.0f));
+    assert(!sbBlurSpreadReaches(0.0f, 3.0f, 20.0f, 0.0f, 0.4f, 40.0f));
+    assert(!sbBlurSpreadReaches(3.0f, 0.0f, 10.0f, 0.0f, 0.4f, 40.0f));
+    assert(sbBlurSpreadReaches(3.0f, 0.0f, 10.0f, 0.0f, 0.8f, 40.0f));
+    assert(sbBlurSpreadReaches(2.0f, 2.0f, 20.0f, 20.0f, 0.4f, 40.0f));
+    assert(!sbBlurSpreadReaches(2.0f, -2.0f, 20.0f, 20.0f, 0.4f, 40.0f));
+    assert(!sbBlurSpreadReaches(3.0f, 0.0f, 0.0f, 0.0f, 0.4f, 40.0f));
+    assert(!sbBlurSpreadReaches(9.0f, 0.0f, 100.0f, 0.0f, 0.4f, 40.0f));
+
     constexpr std::string_view find = "vec4 vres = (xmul(r[5].xyzz, r[0].xxxx) + r[3].xyzz);";
     constexpr std::string_view replacement = "vec4 vres = r[3]; vec4 previous = r[0];";
     for (const bool scalar : { false, true })
