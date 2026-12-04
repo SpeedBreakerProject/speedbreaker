@@ -298,14 +298,23 @@ namespace ui
             return mid;
         }
 
+        const char* DisabledReason(Id id)
+        {
+            if (id == Id::Fullscreen && video::FullscreenLocked())
+                return "Always on in Game Mode: Steam sets the resolution (Properties > Game Resolution).";
+            if (id == Id::MotionBlurShutter && settings::GetInt(Id::MotionBlur) != settings::kMotionBlurPerObject)
+                return "Select Per-object Motion Blur to change Shutter Speed. Your shutter choice is kept while blur is Original or Off.";
+            return nullptr;
+        }
+
         void OptionRow(const settings::Option& o, float valueWidth, bool focus)
         {
             float s = Scale();
             const float rowHeight = RowHeight();
             double stored = settings::GetStoredValue(o.id);
             // Game Mode always runs fullscreen: shown, not changeable.
-            const bool locked = o.id == Id::Fullscreen && video::FullscreenLocked();
-            if (locked)
+            const bool locked = DisabledReason(o.id) != nullptr;
+            if (locked && o.id == Id::Fullscreen)
                 stored = 1.0;
             ImGui::PushID(int(o.id));
             ImGui::TableNextRow(ImGuiTableRowFlags_None, rowHeight);
@@ -316,13 +325,18 @@ namespace ui
             // The highlight spans the row wherever the label starts.
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + LabelInset());
             ImVec2 labelPos = ImGui::GetCursorScreenPos();
+            // Locked rows stay focusable so controller users can read the reason.
             bool activated = ImGui::Selectable("##row", false,
                 ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, ImVec2(0, rowHeight));
             bool focused = ImGui::IsItemFocused();
             bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
             if (focused || (hovered && s_described == Id::Count))
                 s_described = o.id;
+            if (locked)
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             const float mid = RowLabel(labelPos, o.label);
+            if (locked)
+                ImGui::PopStyleColor();
 
             // Markers after the label: set by the environment, waits for a restart.
             {
@@ -376,6 +390,7 @@ namespace ui
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (rowHeight - arrow) * 0.5f);
             ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+            ImGui::BeginDisabled(locked);
             if (ImGui::ArrowButton("##less", ImGuiDir_Left))
                 delta = -1;
             ImGui::SameLine(0, 0);
@@ -384,13 +399,14 @@ namespace ui
             ImGui::SameLine(0, 0);
             if (ImGui::ArrowButton("##more", ImGuiDir_Right))
                 delta = 1;
+            ImGui::EndDisabled();
             ImGui::PopStyleColor();
             ImGui::PopItemFlag();
 
             std::string text = ValueText(o, stored);
             ImVec2 size = ImGui::CalcTextSize(text.c_str());
             ImDrawList* draw = ImGui::GetWindowDrawList();
-            ImU32 color = ImGui::GetColorU32(focused ? ImGuiCol_PlotLines : ImGuiCol_Text);
+            ImU32 color = ImGui::GetColorU32(locked ? ImGuiCol_TextDisabled : focused ? ImGuiCol_PlotLines : ImGuiCol_Text);
             draw->AddText(ImVec2(valueMin.x + (valueWidth - size.x) * 0.5f, CentredTextTop(mid)), color, text.c_str());
             // Numbers get a bar showing where they sit in their range.
             if ((o.type == settings::Type::Int || o.type == settings::Type::Float) && o.max > o.min)
@@ -810,9 +826,9 @@ namespace ui
                     also.empty() ? "" : "  Also: ", also.c_str(), also.empty() ? "" : ".");
                 return;
             }
-            if (o.id == Id::Fullscreen && video::FullscreenLocked())
+            if (const char* reason = DisabledReason(o.id))
             {
-                ImGui::TextDisabled("Always on in Game Mode: Steam sets the resolution (Properties > Game Resolution).");
+                ImGui::TextDisabled("%s", reason);
                 return;
             }
             // The window's own fullscreen button (or the system) changed it for

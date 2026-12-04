@@ -172,6 +172,7 @@ namespace gpu::renderer
     // shadow edges on this machine (Auto's pick: gpu/shadow_auto.h). For the
     // menu's Auto label. Any thread.
     bool SmoothShadowEdges(int32_t setting);
+    // Raw motion resources and independent consumer demand: gpu/motion_vector_frame.h.
     // GLSL to SPIR-V (glslang, through the shader disk cache): stage 0
     // vertex, 1 fragment, 2 compute. Empty on failure, with `log` set.
     std::vector<uint32_t> CompileShader(const std::string& glsl, int stage, std::string& log);

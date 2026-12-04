@@ -185,6 +185,17 @@ namespace settings
             { 4, "2x", "2x (3200x3200)" },
         };
 
+        constexpr EnumEntry kMotionBlurEntries[] = {
+            { kMotionBlurOriginal, "original", "Original" },
+            { kMotionBlurOff, "off", "Off" },
+            { kMotionBlurPerObject, "per_object", "Per-object" },
+        };
+
+        constexpr EnumEntry kMotionBlurShutterEntries[] = {
+            { kMotionBlurShutterShort, "short", "Short" },
+            { kMotionBlurShutterLong, "long", "Long" },
+        };
+
         constexpr EnumEntry kShadowEdgesEntries[] = {
             { int32_t(ShadowEdgesMode::Auto), "auto", "Auto" },
             { int32_t(ShadowEdgesMode::Smooth), "smooth", "Smooth" },
@@ -385,6 +396,14 @@ namespace settings
                   ? "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, FSR 1's edge-aware upscale where it reaches the screen at 1x, for cleaner edges and text. Original: as before."
                   : "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, a Lanczos filter where it reaches the screen at 1x. Original: as before.",
               .env = "NFSMW_MOVIE_UPSCALE", .defaultValue = double(MovieUpscalingMode::Sharper), .entries = kMovieUpscalingEntries },
+            { .id = Id::MotionBlur, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
+              .table = "video", .key = "motion_blur", .label = "Motion Blur",
+              .description = "The game's screen-wide blur while boosting and at speed. Off removes it and keeps the rest of the picture. Per-object (experimental) blurs along each object's own motion, the camera's and the vehicles', instead.",
+              .env = "NFSMW_MOTION_BLUR", .defaultValue = kMotionBlurOriginal, .entries = kMotionBlurEntries },
+            { .id = Id::MotionBlurShutter, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
+              .table = "video", .key = "motion_blur_shutter", .label = "Shutter Speed",
+              .description = "Per-object blur only. Short uses 0.4 frames of motion (0.6 during nitrous), suited to 60 fps. Long uses 0.8 frames (1.2 during nitrous) for stronger trails at 30 fps. Exposure follows the frame interval; this does not change the frame rate. Original and Off are unchanged.",
+              .env = "NFSMW_MOTION_BLUR_SHUTTER", .defaultValue = kMotionBlurShutterShort, .entries = kMotionBlurShutterEntries },
             { .id = Id::WindowWidth, .category = Category::Display, .type = Type::Int, .apply = Apply::Restart, .hidden = true,
               .table = "video", .key = "window_width", .label = "Window Width",
               .description = "The window's width when the game starts.",

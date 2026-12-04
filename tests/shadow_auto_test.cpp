@@ -225,7 +225,8 @@ int main(int argc, char** argv)
             "the Classic variant: the receiver translated without PCF");
         CHECK(r.find("if (!s_shadowEdgesSmooth && s_ps->info.shadowPcfGroups && !(key.pad & 3))\n            key.pad |= 1u << 4;") != std::string::npos,
             "taken by the receivers only, outside Sharper UI's draws");
-        CHECK(r.find("(key.pad >> 4) & 1);") != std::string::npos, "the pipeline passes it to its pixel shader variant");
+        CHECK(r.find("(key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x1F);") != std::string::npos,
+            "the pipeline passes Shadow Edges independently of the motion variant");
     }
     if (argc > 2)
     {
