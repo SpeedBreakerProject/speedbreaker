@@ -372,7 +372,7 @@ over it. While you play, the mouse pointer hides after two seconds without movin
 SpeedBreaker isn't on the App Store. There are two ways to get it onto your iPhone or iPad:
 
 - **Sideload the IPA (experimental).** Each release has an IPA, `SpeedBreaker-<version>-ios.ipa`,
-  on the [release page][releases]. A sideloading tool such as AltStore signs it with your own Apple
+  on the [release page][releases]. A sideloading tool such as AltStore or [BeamIPA (macOS)](https://beamipa.app/install?repo=SpeedBreakerProject/speedbreaker) signs it with your own Apple
   Account and installs it. The game asks iOS for more memory than most apps, and a free Apple
   Account can't give all of it, so with a free account it may not start, or iOS may close it in
   busy scenes. When iOS refuses the memory, the game says so on screen. The IPA itself hasn't been
