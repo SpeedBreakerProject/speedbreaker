@@ -23,6 +23,10 @@
 </p>
 
 <p align="center">
+  <a href="https://reversedwithai.com/p/need-for-speed-most-wanted-xbox-360-recomp-speedbreaker-claude"><img src="https://reversedwithai.com/badge.svg" alt="Listed on Reversed with AI"></a>
+</p>
+
+<p align="center">
   <img src="assets/screenshots/speedbreaker-00-ultrawide-chase-cam-race.jpg" alt="A race on a 21:9 ultrawide screen, seen from the camera behind the player's car: an open expressway into a low sun, with the race HUD and the rear-view mirror" width="100%">
   <br>
   <sub>What you see in a race, on a 21:9 ultrawide: a wider view, not a stretched one, with the HUD and the mirror where they belong.</sub>
