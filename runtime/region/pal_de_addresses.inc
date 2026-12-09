@@ -67,11 +67,17 @@ SB_PAL_DE_ADDRESS(0x824439B0, 0x82443B18)  // in sub_824439B0 (reloc-equal), rel
 SB_PAL_DE_ADDRESS(0x82444178, 0x824442E0)  // in sub_82444178 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82444520, 0x82444688)  // in sub_82444520 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x824457B0, 0x82445918)  // outside .pdata, neighbour delta +0x168, exact; game/cover_callers.cpp
+SB_PAL_DE_ADDRESS(0x82452700, 0x82452868)  // in sub_82452700 (reloc-equal), reloc-equal; game/skeletal_motion.cpp
 SB_PAL_DE_ADDRESS(0x82454DC8, 0x82454F30)  // in sub_82454DC8 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82456030, 0x82456198)  // in sub_82456030 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x824E6220, 0x824E63D8)  // in sub_824E6220 (reloc-equal), reloc-equal; game/hfr_diag.cpp
 SB_PAL_DE_ADDRESS(0x824E63D4, 0x824E658C)  // in sub_824E6220 (reloc-equal), exact; game/light_trails.h
 SB_PAL_DE_ADDRESS(0x824E9C38, 0x824E9DF0)  // in sub_824E9C38 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_DE_ADDRESS(0x824F91F0, 0x824F93A8)  // in sub_824F91F0 (reloc-equal), reloc-equal; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x824F92C8, 0x824F9480)  // in sub_824F92C8 (reloc-equal), reloc-equal; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x824F9438, 0x824F95F0)  // in sub_824F9438 (reloc-equal), exact; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x824F9540, 0x824F96F8)  // in sub_824F9540 (reloc-equal), exact; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x824F9970, 0x824F9B28)  // in sub_824F9970 (reloc-equal), reloc-equal; game/skeletal_motion.cpp
 SB_PAL_DE_ADDRESS(0x825616E8, 0x825618E0)  // in sub_825616E8 (exact), exact; game/quick_race_cops.cpp
 SB_PAL_DE_ADDRESS(0x825617E8, 0x825619E0)  // in sub_825617E8 (reloc-equal), exact; game/quick_race_cops.cpp
 SB_PAL_DE_ADDRESS(0x825618B8, 0x82561AB0)  // in sub_825618B8 (reloc-equal), exact; game/quick_race_cops.cpp
@@ -104,6 +110,9 @@ SB_PAL_DE_ADDRESS(0x82909658, 0x82909658)  // .data (same layout), same bytes; g
 SB_PAL_DE_ADDRESS(0x8290965C, 0x8290965C)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82909730, 0x82909730)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82909770, 0x82909770)  // .data (same layout), same bytes; game/hfr.cpp
+SB_PAL_DE_ADDRESS(0x8297CDA0, 0x8297CDA0)  // .data (same layout), same bytes; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x829AFA60, 0x829AFA60)  // .data (same layout), same bytes; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x829AFA64, 0x829AFA64)  // .data (same layout), same bytes; game/skeletal_motion.cpp
 SB_PAL_DE_ADDRESS(0x82A2C480, 0x82A2C480)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82A2C5CC, 0x82A2C5CC)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82A2C684, 0x82A2C684)  // .data (same layout), same bytes; game/quick_race_cops.h, game/split_screen.h
@@ -111,6 +120,8 @@ SB_PAL_DE_ADDRESS(0x82A2CB6C, 0x82A2CB6C)  // .data (same layout), same bytes; g
 SB_PAL_DE_ADDRESS(0x82A2CC08, 0x82A2CC08)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82A2CE06, 0x82A2CE06)  // .data (same layout), same bytes; game/black_edition.h
 SB_PAL_DE_ADDRESS(0x82A2CF40, 0x82A2CF40)  // .data (same layout), same bytes; game/hfr.cpp
+SB_PAL_DE_ADDRESS(0x82A2CFB5, 0x82A2CFB5)  // .data (same layout), same bytes; game/skeletal_motion.cpp
+SB_PAL_DE_ADDRESS(0x82A2D14C, 0x82A2D14C)  // .data (same layout), same bytes; game/skeletal_motion.cpp
 SB_PAL_DE_ADDRESS(0x82A2D190, 0x82A2D190)  // .data (same layout), same bytes; game/front_end_matrix.h
 SB_PAL_DE_ADDRESS(0x82A2D5E0, 0x82A2D5E0)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82A34940, 0x82A34940)  // .data (same layout), same bytes; game/hfr.cpp

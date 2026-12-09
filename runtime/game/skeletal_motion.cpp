@@ -25,8 +25,6 @@ namespace
 
     void WorldConstruction(PPCContext& ctx, uint8_t* base, void (*original)(PPCContext&, uint8_t*))
     {
-        if (region::Current() != region::Release::Usa)
-            return original(ctx, base);
         const uint32_t world = ctx.r3.u32;
         uint64_t lifetime;
         {
@@ -45,39 +43,32 @@ namespace
 
 bool skeletal_motion::Enabled()
 {
-    return region::Current() == region::Release::Usa &&
-        motionvectors::g_captureRequired.load(std::memory_order_acquire) && !hfr::Render2();
+    return motionvectors::g_captureRequired.load(std::memory_order_acquire) && !hfr::Render2();
 }
 
-extern "C" PPC_FUNC(__imp__sub_824F9438);
-PPC_FUNC(sub_824F9438) { WorldConstruction(ctx, base, __imp__sub_824F9438); }
-extern "C" PPC_FUNC(__imp__sub_824F91F0);
-PPC_FUNC(sub_824F91F0) { WorldConstruction(ctx, base, __imp__sub_824F91F0); }
-extern "C" PPC_FUNC(__imp__sub_824F92C8);
-PPC_FUNC(sub_824F92C8) { WorldConstruction(ctx, base, __imp__sub_824F92C8); }
+SB_HOOK(sub_824F9438) { WorldConstruction(ctx, base, SB_ORIGINAL(sub_824F9438)); }
+SB_HOOK(sub_824F91F0) { WorldConstruction(ctx, base, SB_ORIGINAL(sub_824F91F0)); }
+SB_HOOK(sub_824F92C8) { WorldConstruction(ctx, base, SB_ORIGINAL(sub_824F92C8)); }
 
-extern "C" PPC_FUNC(__imp__sub_824F9540);
-PPC_FUNC(sub_824F9540)
+SB_HOOK(sub_824F9540)
 {
-    if (region::Current() == region::Release::Usa)
     {
         std::lock_guard lock(s_mutex);
         s_lifetimes.Retire(ctx.r3.u32);
     }
-    __imp__sub_824F9540(ctx, base);
+    SB_ORIGINAL(sub_824F9540)(ctx, base);
 }
 
-extern "C" PPC_FUNC(__imp__sub_824F9970);
-PPC_FUNC(sub_824F9970)
+SB_HOOK(sub_824F9970)
 {
     if (!skeletal_motion::Enabled() || !ctx.r7.u32)
-        return __imp__sub_824F9970(ctx, base);
+        return SB_ORIGINAL(sub_824F9970)(ctx, base);
     const uint32_t world = ctx.r3.u32;
     if (!skeletal_motion::GuestRange(world, 52))
-        return __imp__sub_824F9970(ctx, base);
+        return SB_ORIGINAL(sub_824F9970)(ctx, base);
     const uint32_t node = PPC_LOAD_U32(world + 48);
     if (!skeletal_motion::GuestRange(node, 252))
-        return __imp__sub_824F9970(ctx, base);
+        return SB_ORIGINAL(sub_824F9970)(ctx, base);
     uint64_t lifetime;
     {
         std::lock_guard lock(s_mutex);
@@ -86,30 +77,29 @@ PPC_FUNC(sub_824F9970)
     const Owner owner{ world, ctx.r5.u32, ctx.r7.u32, PPC_LOAD_U32(node + 248), lifetime };
     const Owner* previous = s_owner;
     s_owner = &owner;
-    __imp__sub_824F9970(ctx, base);
+    SB_ORIGINAL(sub_824F9970)(ctx, base);
     s_owner = previous;
 }
 
-extern "C" PPC_FUNC(__imp__sub_82452700);
-PPC_FUNC(sub_82452700)
+SB_HOOK(sub_82452700)
 {
     const Owner* owner = s_owner;
     if (!owner || !skeletal_motion::Enabled())
-        return __imp__sub_82452700(ctx, base);
+        return SB_ORIGINAL(sub_82452700)(ctx, base);
 
     const uint32_t section = ctx.r4.u32, solid = ctx.r5.u32, stack = ctx.r1.u32;
     if (!skeletal_motion::GuestRange(section, 96) || !skeletal_motion::GuestRange(stack, 96) ||
         PPC_LOAD_U32(stack + 92) != owner->pose || owner->pose != owner->nodePose ||
         !PPC_LOAD_U16(section + 40))
-        return __imp__sub_82452700(ctx, base);
+        return SB_ORIGINAL(sub_82452700)(ctx, base);
 
-    const bool alternate = PPC_LOAD_U8(kImmediate) != 0;
-    const uint32_t countAddress = alternate ? kAlternateQueueCount : kQueueCount;
-    const uint32_t queueAddress = alternate ? kAlternateQueue : kQueue;
+    const bool alternate = PPC_LOAD_U8(region::Addr(kImmediate)) != 0;
+    const uint32_t countAddress = region::Addr(alternate ? kAlternateQueueCount : kQueueCount);
+    const uint32_t queueAddress = region::Addr(alternate ? kAlternateQueue : kQueue);
     const uint32_t queueLimit = alternate ? 8000 : 4000;
     const uint64_t picture = motionvectors::g_guestPictures.load(std::memory_order_relaxed);
     const uint32_t before = PPC_LOAD_U32(countAddress);
-    __imp__sub_82452700(ctx, base);
+    SB_ORIGINAL(sub_82452700)(ctx, base);
     const uint32_t after = PPC_LOAD_U32(countAddress);
     if (before >= queueLimit || after != before + 1)
         return;
