@@ -94,7 +94,8 @@ namespace cpuuse
             }
             line += std::format(" {} others {:.3f}", restCount, double(rest) / wallNs);
             static const char* const kNames[kCounters] = { "CP idle yields", "CP idle sleeps", "CP wait yields", "CP wait sleeps",
-                "main delays" };
+                "main delays", "CP parks", "CP parks missed", "regmem vblank blocks", "D3D blocks", "D3D timeouts",
+                "yield blocks", "yield blocks missed (player)", "yield blocks missed (game)", "stall blocks", "stall blocks missed" };
             line += "; polls a second:";
             for (int c = 0; c < kCounters; c++)
                 line += std::format("{} {} {:.0f}", c ? "," : "", kNames[c], double(g_counts[c].exchange(0, std::memory_order_relaxed)) / seconds);

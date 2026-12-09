@@ -139,6 +139,9 @@ int main(int argc, char** argv)
         { 1920, 1080, 1, false, false, "Windows Intel UHD 620 at 1080p (Auto renders 1280x720): 1x" },
         { 1920, 991, 1, false, false, "Windows Intel iGPU, maximized 1920x991 window: 1x" },
         { 3840, 2160, 1, false, false, "Windows Intel iGPU at 4K: 1x" },
+        // Desktop Linux, another integrated GPU (video::DeviceScaleBudget: 4).
+        { 1920, 1200, video::DeviceScaleBudget(1, 0x1002, video::System::Linux), false, true,
+            "Linux AMD integrated GPU at 1920x1200 (2x2): the 2x map" },
         // iPhone and iPad (video::MobileScaleBudget: 1 on every chip).
         { 2868, 1320, video::MobileScaleBudget("Apple A17 Pro GPU").pixels, true, false, "iPhone 15 Pro Max: 1x" },
         { 2868, 1320, video::MobileScaleBudget("Apple A20 Pro GPU").pixels, true, false, "iPhone 18 Pro Max: 1x" },
@@ -146,6 +149,22 @@ int main(int argc, char** argv)
     };
     for (const Case& c : cases)
         CHECK(AutoShadowScale(AutoNativeScale(c.w, c.h, c.budget), c.apple) == (c.above ? (c.apple ? kWide : kTwo) : kOne), c.name);
+
+    // An Intel integrated GPU on Windows or desktop Linux (budget 1, GitHub
+    // #121): Auto renders the 1x entry's own rows there (video::AutoIsOneXEntry,
+    // video::OneXRowsAuto: 1x10/9 on 16:10), still 1x: the 1x map.
+    for (const video::System system : { video::System::Windows, video::System::Linux })
+    {
+        const uint32_t budget = video::DeviceScaleBudget(1, video::kIntelVendor, system);
+        CHECK(budget == 1 && video::AutoIsOneXEntry(budget, system), "Intel integrated: budget 1, the 1x entry's rows");
+        const uint32_t screens[][2] = { { 1920, 1200 }, { 1280, 800 }, { 2560, 1600 }, { 1920, 1080 }, { 1366, 768 }, { 1920, 991 }, { 3840, 2160 } };
+        for (const auto& wh : screens)
+        {
+            const RenderScale scene = video::OneXRowsAuto(wh[0], wh[1]);
+            CHECK(scene.x.IsOne() && AutoShadowScale(scene, false) == kOne, "Windows/Linux Intel iGPU, the 1x entry's rows: the 1x map");
+        }
+        CHECK(!(video::OneXRowsAuto(1920, 1200) == RenderScale::Whole(1, 1)), "1920x1200: rows above 720 (1x10/9), the map still 1x");
+    }
 
     // Steam Deck and Steam Frame (integrated: 4): 1x at every output, though
     // Internal Resolution's Auto renders 2x2 docked at 1080p (the 2x map cost
@@ -212,9 +231,6 @@ int main(int argc, char** argv)
         CHECK(r.find("AutoShadowHalves") == std::string::npos, "no second rule left");
         CHECK(r.find("return std::format(\"Auto: {} (a {}x{} map; {}; the scene at {})\"") != std::string::npos,
             "the log names the map Auto built and says why it is 1x on a Deck or Frame");
-        CHECK(r.find("return std::format(\"Auto: {} (a {}x{} map; the scene at {})\", gpu::ScaleName(s_shadowScale), gpu::shadow_ab::MapWidth(s_shadowScale),\n"
-                     "                gpu::shadow_ab::MapHeight(s_shadowScale), gpu::ScaleName(s_renderScale));") != std::string::npos,
-            "the log names the map Auto built");
         CHECK(r.find("s_shadowScale = WantedShadowScale(s_shadowResolutionSetting);") != std::string::npos, "at start, after the render scale");
         CHECK(r.find("UpdateShadowResolution();  // Auto follows the new scale") != std::string::npos, "again after a render scale change");
         CHECK(r.find("s_shadowEdgesSmooth = gpu::ShadowEdgesSmooth(setting, video::ThisSteamDevice());") != std::string::npos,
@@ -225,7 +241,7 @@ int main(int argc, char** argv)
             "the Classic variant: the receiver translated without PCF");
         CHECK(r.find("if (!s_shadowEdgesSmooth && s_ps->info.shadowPcfGroups && !(key.pad & 3))\n            key.pad |= 1u << 4;") != std::string::npos,
             "taken by the receivers only, outside Sharper UI's draws");
-        CHECK(r.find("(key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x1F);") != std::string::npos,
+        CHECK(r.find("(key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x3F);") != std::string::npos,
             "the pipeline passes Shadow Edges independently of the motion variant");
     }
     if (argc > 2)

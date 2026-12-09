@@ -50,6 +50,8 @@
 #ifdef _WIN32
 #include "repeats.h"
 #include <platform/timer.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
+#include "scale_budget.h"
 #endif
 #include <kernel/memory_status.h>
 
@@ -4071,6 +4073,15 @@ void main()
         vkGetPhysicalDeviceProperties(s_physical, &props);
 #ifdef _WIN32
         const bool integratedGpuDefaults = IntegratedGpuDefaults(props);  // before anything reads those settings
+#elif defined(__linux__) && !defined(__ANDROID__)
+        // Desktop Linux on an Intel integrated GPU: Internal Resolution Auto
+        // at 1x, the renderer's budget (video/scale_budget.h,
+        // DeviceScaleBudget), and none of Windows' other defaults for it.
+        if (video::DeviceScaleBudget(props.deviceType, props.vendorID, video::System::Linux) == 1)
+            fprintf(stderr, "[video] %s is an Intel integrated GPU: Internal Resolution Auto at 1x by default (a screen taller than 16:9 "
+                "with the 1x entry's own rows), as on Windows (Auto would take 2x2 for a 1080p screen or larger); every other default as "
+                "on other GPUs (settings.toml and NFSMW_RENDER_SCALE win)\n",
+                props.deviceName);
 #endif
 
         // The renderer needs dynamic rendering, and imports guest memory as

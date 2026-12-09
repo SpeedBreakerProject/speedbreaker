@@ -1,9 +1,11 @@
 // Tests for efficiency::Choose (runtime/cpu/efficiency_choice.h): which of item #71's waiting changes a run starts
-// with. Without NFSMW_EFFICIENCY: all four on Apple; cpspin and lateguard on a Steam Deck (the DMI names
+// with. Without NFSMW_EFFICIENCY: all four on Apple, and PR #93's four there too; cpspin and lateguard on a Steam Deck (the DMI names
 // video/steam_device.h reads), gpuwait and sleep0 off there; cpspin, sleep0 and lateguard on the Steam Machine (Valve
-// "Fremont"), gpuwait off there; none on the Steam Frame, other Linux and the rest. With it: exactly what it names, on
-// any machine ("0" none, "1"/"all" all). Then cpu/efficiency.cpp (the path in argv[1]) is read to check it takes its
-// start state from Choose, the Deck from ThisSteamDevice and the Steam Machine from its DMI names. From the repo root:
+// "Fremont"), gpuwait off there; none on the Steam Frame, other Linux and the rest; PR #93's four (cpsync, d3dsync,
+// regmemsync, yieldsync) off everywhere but Apple. With it: exactly what it names, on any machine ("0" none, "1"/"all" all,
+// "sync" PR #93's four), or with a leading "+" the machine's defaults and what it names. The [efficiency] line's states
+// (StateText): d3dsync says it has no effect where the GPU-wait back-off is off. Then cpu/efficiency.cpp (the path in argv[1]) is read to check it takes its
+// start state from Choose, the Deck from ThisSteamDevice and the Steam Machine from its DMI names, and its line's states from StateText. From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/efficiency_choice_test.cpp -o build/efficiency_choice_test
 //   build/efficiency_choice_test runtime/cpu/efficiency.cpp
 #include <cpu/efficiency_choice.h>
@@ -48,7 +50,7 @@ static Machine LinuxMachine(bool arm64, const char* vendor, const char* product)
 
 static void Defaults()
 {
-    CHECK(Chosen(nullptr, Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard", "%s", Chosen(nullptr, Machine::Apple).c_str());
+    CHECK(Chosen(nullptr, Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "%s", Chosen(nullptr, Machine::Apple).c_str());
     CHECK(Chosen(nullptr, Machine::SteamDeck) == "cpspin+lateguard", "%s", Chosen(nullptr, Machine::SteamDeck).c_str());
     CHECK(Chosen(nullptr, Machine::SteamMachine) == "cpspin+sleep0+lateguard", "%s", Chosen(nullptr, Machine::SteamMachine).c_str());
     CHECK(Chosen(nullptr, Machine::Other) == "none", "%s", Chosen(nullptr, Machine::Other).c_str());
@@ -71,8 +73,11 @@ static void Overrides()
     for (Machine m : all)
     {
         CHECK(Chosen("0", m) == "none", "0 on machine %d: %s", int(m), Chosen("0", m).c_str());
-        CHECK(Chosen("1", m) == "cpspin+gpuwait+sleep0+lateguard", "1 on machine %d", int(m));
-        CHECK(Chosen("all", m) == "cpspin+gpuwait+sleep0+lateguard", "all on machine %d", int(m));
+        CHECK(Chosen("1", m) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "1 on machine %d", int(m));
+        CHECK(Chosen("all", m) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "all on machine %d", int(m));
+        CHECK(Chosen("sync", m) == "cpsync+d3dsync+regmemsync+yieldsync", "sync on machine %d: %s", int(m), Chosen("sync", m).c_str());
+        CHECK(Chosen("d3dsync,cpspin", m) == "cpspin+d3dsync", "d3dsync,cpspin on machine %d", int(m));
+        CHECK(Chosen("syncx", m) == "none", "no exact group name on machine %d", int(m));
         CHECK(Chosen("gpuwait", m) == "gpuwait", "gpuwait on machine %d: %s", int(m), Chosen("gpuwait", m).c_str());
         CHECK(Chosen("sleep0,cpspin", m) == "cpspin+sleep0", "sleep0,cpspin on machine %d", int(m));
         CHECK(Chosen("cpspin,gpuwait,sleep0,lateguard", m) == "cpspin+gpuwait+sleep0+lateguard", "the four named on machine %d", int(m));
@@ -82,6 +87,36 @@ static void Overrides()
 }
 
 // cpu/efficiency.cpp uses this choice, with the Deck and the Steam Machine from video/steam_device.h.
+// "+names": the machine's defaults and those (PR #93's switches over item #71's defaults).
+static void Additions()
+{
+    CHECK(Chosen("+cpsync", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "%s", Chosen("+cpsync", Machine::Apple).c_str());
+    CHECK(Chosen("+sync", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "+sync on Apple");
+    CHECK(Chosen("+yieldsync,regmemsync", Machine::SteamDeck) == "cpspin+lateguard+regmemsync+yieldsync", "%s",
+        Chosen("+yieldsync,regmemsync", Machine::SteamDeck).c_str());
+    CHECK(Chosen("+d3dsync", Machine::Other) == "d3dsync", "+d3dsync elsewhere");
+    CHECK(Chosen("+", Machine::SteamMachine) == "cpspin+sleep0+lateguard", "+ alone: the defaults");
+    CHECK(Chosen("+0", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "+0 adds nothing");
+    CHECK(Chosen("cpspin,gpuwait,sleep0,lateguard", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard", "Apple without PR #93's four: name #71's");
+    CHECK(Chosen("+all", Machine::Other) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "+all");
+}
+
+// The [efficiency] line's states: d3dsync names its lack of effect where the GPU-wait back-off is off (Windows, or
+// NFSMW_GPU_WAIT_BACKOFF=0); every other state, and d3dsync where the back-off is on (Apple's default), as before.
+static void States()
+{
+    for (int c = 0; c < kChoiceCount; c++)
+        for (bool backOff : { false, true })
+        {
+            CHECK(std::string(StateText(c, false, backOff)) == " off", "%s off (back-off %d)", kChoiceNames[c], backOff);
+            const std::string on = StateText(c, true, backOff);
+            if (std::string(kChoiceNames[c]) == "d3dsync" && !backOff)
+                CHECK(on == " on (no effect: the GPU-wait back-off is off here)", "d3dsync without the back-off: '%s'", on.c_str());
+            else
+                CHECK(on == " on", "%s on (back-off %d): '%s'", kChoiceNames[c], backOff, on.c_str());
+        }
+}
+
 static void Source(const char* path)
 {
     std::ifstream f(path);
@@ -97,12 +132,17 @@ static void Source(const char* path)
         "the Steam Machine by its DMI names");
     CHECK(s.find("#if defined(__APPLE__)\n            return Machine::Apple;") != std::string::npos, "Apple first");
     CHECK(s.find("#elif defined(__linux__) && !defined(__ANDROID__)") != std::string::npos, "Linux but not Android");
+    CHECK(s.find("const bool gpuWaitBackOff = backoff::Enabled(backoff::kGpuWait);") != std::string::npos
+            && s.find("+ StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitBackOff);") != std::string::npos,
+        "Describe gives each state by StateText, with the GPU-wait back-off's switch");
 }
 
 int main(int argc, char** argv)
 {
     Defaults();
     Overrides();
+    Additions();
+    States();
     if (argc > 1)
         Source(argv[1]);
     else

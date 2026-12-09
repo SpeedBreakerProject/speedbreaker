@@ -22,6 +22,18 @@ namespace gpu
     void EnableReadPointerWriteBack(uint32_t guestAddress, uint32_t blockSizeLog2);
     void SetInterruptCallback(uint32_t callback, uint32_t userData);
 
+    // cpu/efficiency.h's kCpSync (PR #93): the command processor parks when
+    // it has nothing to do. Wakes it if parked (any thread, cheap otherwise):
+    // the game's ring update (sub_82596A20's hook) and the write watch when it
+    // asks for a submission (writewatch::g_submitRequested: from its fault
+    // handler; only an atomic and the park's mutex, which no faulting thread
+    // holds).
+    void WakeCommandProcessor();
+    // The GPU's completion thread, after a submission completed: wakes the
+    // command processor only if it parked with a recording waiting for the
+    // queue to get shallower (renderer::SubmitIfDue).
+    void NoteSubmissionDone();
+
     // Frames completed (XE_SWAP packets executed).
     uint64_t FrameCount();
 

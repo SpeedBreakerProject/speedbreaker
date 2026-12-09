@@ -96,7 +96,8 @@ and a settings menu you can open mid-race.
   verifies all 49 files as it copies them. An interrupted install never leaves a broken game.
 - **Your controller, or the keyboard.** Controllers work as an Xbox 360 pad, with hot-plugging
   and rumble support; with more than one connected, the one you last pressed is player 1. Every
-  keyboard control can be reassigned in the settings.
+  keyboard control can be reassigned in the settings, and since v0.2.8 so can the controller's
+  button for each driving action.
 - **A settings menu that pauses the game.** Open it with F1, Back + Start, or a three-finger
   tap. Every change applies at once, and *Quit Game* leaves the game from a controller too.
 - **Suspend and resume on iPhone and iPad.** Switch away and the game freezes; come back and it
@@ -133,11 +134,11 @@ belongs to its owners.</sub>
 | Platform | How to get it | Tested on |
 |---|---|---|
 | **Steam Deck** and **Steam Machine** (SteamOS) | [Download][dl-steamos-x86_64]<br>`SpeedBreaker-steamos-x86_64.tar.xz` | Steam Deck OLED (SteamOS 3.9.2). Steam Machine (SteamOS 3.8) on a 3440x1440 ultrawide. The Steam Deck LCD hasn't been tested yet. |
-| **Steam Frame** (SteamOS, arm64) | [Download][dl-steamos-arm64]<br>`SpeedBreaker-steamos-arm64.tar.xz` | Steam Frame (SteamOS 0.3.0). It plays as a big flat screen in the headset; it is not a VR mode. |
+| **Steam Frame** (SteamOS, arm64) | [Download][dl-steamos-arm64]<br>`SpeedBreaker-steamos-arm64.tar.xz` | Steam Frame (SteamOS 0.5.11). It plays as a big flat screen in the headset; it is not a VR mode. |
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.7-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.8-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
 | **Android** | Coming soon | |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
@@ -163,9 +164,9 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 - **Steam Deck, Steam Machine and Linux PCs** (the x86-64 SteamOS download): a 64-bit x86 CPU
   with AVX2 (x86-64-v3): Intel Haswell (2013) or newer, or AMD Excavator, Zen or newer. A
   Vulkan 1.2 graphics card.
-- **Steam Frame** (the arm64 SteamOS download): SteamOS on the Steam Frame, kept up to date
-  (v0.1.2 needs the September 2026 release or later). The arm64 download is for the Frame only;
-  it hasn't been tested on any other arm64 Linux device.
+- **Steam Frame** (the arm64 SteamOS download): SteamOS on the Steam Frame, kept up to date. Since
+  v0.2.8, SpeedBreaker needs SteamOS 0.5.11 or later on the Frame. The arm64 download is for the
+  Frame only; it hasn't been tested on any other arm64 Linux device.
 - **Windows (beta):** Windows 10 or 11, 64-bit; a CPU with AVX2 (Intel Haswell from 2013 or
   newer, or any AMD Ryzen); a Vulkan 1.2 graphics card with a current driver.
 - **Mac:** Apple silicon and **macOS 15** (Sequoia) or later. The app won't open on older
@@ -325,7 +326,7 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
 Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
-Download `SpeedBreaker-0.2.7-windows-x64-beta.zip` from the [Releases page][all-releases],
+Download `SpeedBreaker-0.2.8-windows-x64-beta.zip` from the [Releases page][all-releases],
 right-click it, choose **Extract All**, and double-click
 `SpeedBreaker.exe` in the extracted folder (not inside the zip). SpeedBreaker isn't signed, so
 Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
@@ -441,6 +442,14 @@ is B, Square is X and Triangle is Y.
   you want (Esc or B cancels). Y or Backspace clears a key, X or Delete puts the row's defaults
   back, and *Reset page* restores this whole table. A key may drive several controls, as the
   arrows do. There is no mouse control in game.
+- Since v0.2.8 the controller's buttons can be reassigned too: **Settings > Controls >
+  Controller**, under the keyboard's rows, has a row for each driving action. Press A on a row,
+  then the button you want for it: any button, a trigger, a stick click, a push of the right
+  stick or the D-pad. The action that had that button takes the row's old one. Start cancels, X
+  puts a row back, and *Reset to Default* puts them all back to the game's own controls. A change
+  applies at once, even in a race, and the game's own controls pictures, on the loading screens
+  and in Options > Controls, show your buttons. Steering stays on the left stick, the menus keep
+  A and B, and the keyboard and a steering wheel keep the game's own bindings.
 
 **To open the settings:**
 
@@ -496,7 +505,7 @@ then Yes, puts it back.
 | Sharpening | 0.00 to 1.00 | 0.30 (0 turns it off). With FSR 1, the share of its sharpening pass's full strength. |
 | Anisotropic Filtering | Auto / Off / 2x / 4x / 8x / 16x / Original | Auto: 16x on dedicated graphics cards and M-series iPads, and on a Mac at 1x Internal Resolution; 4x elsewhere. Original uses each texture's own setting, as on the 360. |
 | Mipmaps | On / Off | On, so distant textures don't shimmer |
-| Internal Resolution | Auto / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone and iPad, Auto always picks 1x. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
+| Internal Resolution | Auto / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone and iPad, and on Windows and Linux with an Intel integrated GPU, Auto always picks 1x. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
 | Shadow Resolution | Auto / 1x / 1.5x / 2x | Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x; always 1x on Steam Deck and Steam Frame. Auto shows the shadow map size it picked, for example "Auto (3200x3200)", or "Auto (3600x1600)" on a Mac. 1x (1600x1600) is the Xbox 360's map size, now spread over the whole picture so shadows reach its sides (a little softer than on the 360). 1.5x and 2x draw the sun's shadow map larger for sharper shadow edges, at more GPU time and memory. A 1x saved by an earlier version becomes Auto once, after the update. |
 | Shadow Edges | Auto / Smooth / Classic | Auto: Smooth everywhere except the Steam Deck. Smooth softens the stair steps along the edges of car, building and pole shadows; Classic keeps the edges as the Xbox 360 drew them. On the Steam Deck, Auto is Classic because the busiest city scenes would otherwise drop an occasional frame; you can still choose Smooth there. The change takes effect at once, without a restart. |
 | Sharper UI | On / Off | On. Above 1x Internal Resolution, the menus' and the HUD's text, icons and panels are enlarged with a sharper filter instead of a blur, so they look crisper on 1440p and 4K screens. Where the finished picture is then enlarged to the screen by an uneven factor (for example 1440p to 4K), the UI's pixels also take FSR 1's edge-aware upscale and skip the anti-aliasing pass. The art, layout and colors are the game's own; at 1x on a 16:9 screen it changes nothing. |
@@ -530,7 +539,29 @@ other than the G29: both ends of its turn, each pedal, then a button for each co
 
 **Controls:** the keyboard keys for each Xbox 360 control, two per control, as in the table under
 [Controls](#controls). The keys are saved by name in `settings.toml`'s `[keys]` table (`w`,
-`left_shift`, `keypad_1`, or `none`; `runtime/user/key_names.h` lists them).
+`left_shift`, `keypad_1`, or `none`; `runtime/user/key_names.h` lists them). Under them,
+**Controller** (since v0.2.8): the controller's button for each of the 15 driving actions
+(Accelerate, Brake / Reverse, E-Brake, Nitrous, Speedbreaker, the gears, the camera, Look Back,
+Reset Car, the shops and events, the World Map, SMS and the Blacklist), the game's own controls by
+default, and *Reset to Default*; saved in `settings.toml`'s `[controller]` table (see
+[Controls](#controls)).
+
+**Fixes** (since v0.2.8): fifteen rows for bugs in the original game and for choices it never
+offered. Each starts at what the original game does, so nothing changes until you change one. The
+bug fixes: Fix Timebug (the race clock drifts over a long session: after 5 hours of play it runs
+about 5 % fast), Fix Stuck Weather (weather a cutscene set and never cleared), Fix Busted Scenes
+(heat levels 2 and 3 play the busted scenes meant for them, not those of level 4 and up), Fix
+Leaderboard Refresh (the race leaderboard switches between names and gaps every 3.1 seconds at
+60 fps, as it does at 30), Fix Cop Spoiler Damage (Sgt. Cross's Corvette and the unmarked
+Corvettes show damage on their spoilers) and Fix Pursuit Crashes (two crashes during pursuits).
+The choices: Intro Videos (which ones play at start), Subtitles (the story movies' subtitles:
+Auto, Force On or Force Off), Skip EA Trax™ In-Game (in a race, D-pad Up skips to the next song
+and the standings move to D-pad Down), Percent Complete in 1-Lap Races (the COMPLETE % meter of
+Sprint races instead of LAP 1/1), Main Menu Quit (B on the main menu quits the game; not on
+iPhone and iPad), Hide Xbox Live Entry, Hide ESRB Disclaimer (on the USA disc), Mirror in Chase
+Cams (Hidden takes the rear-view mirror out of the two chase cameras) and Tips on Loading Screens
+(Hidden shows neither a tip nor the gamepad layout while loading). Fix Timebug, Fix Cop Spoiler
+Damage, Intro Videos and Main Menu Quit take effect the next time the game starts.
 
 **Advanced:** Asynchronous Shaders (On: an object is skipped for a frame or two while its shader
 compiles, instead of the game stuttering), Performance Overlay (Off: fps, frame times, and CPU
@@ -562,8 +593,10 @@ also shows which build you're running.
 - **Between 1x and 2x,** try 1.5x (1080p): much sharper than 1x, with a little over half the
   pixels of 2x.
 - **On iPhone and iPad,** keep Internal Resolution at Auto (1x). On the tested iPad Pro (M2), 2x
-  is too slow for races. The iPhone 18 Pro Max holds 60 fps at 1.5x, but on a cable it reached
-  iOS's "serious" heat level in about nine minutes (1x did in about six). Since v0.2.6, Frame Rate
+  is too slow for races. The iPhone 18 Pro Max holds 60 fps at 1.5x, but before v0.2.8, on a cable,
+  it reached iOS's "serious" heat level in about nine minutes (1x did in about six). Since v0.2.8,
+  in 33-minute races at 1x and Frame Rate 60 on the charger, it stayed at iOS's coolest heat level
+  the whole way (1.5x hasn't been measured again). Since v0.2.6, Frame Rate
   Auto keeps 60 there for as long as the game holds it, and drops to 30 when it can't. Screen
   Resolution 75% saves more.
 - **Docked Deck or Steam Machine:** set the shortcut's Game Resolution to Native.
@@ -696,7 +729,7 @@ SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
 2. A notice says where the zip file went: your **Desktop** (on SteamOS, pick it up in Desktop
    Mode, or in the Desktop app on a Steam Frame), the **SpeedBreaker** folder in the Files app on
    iPhone and iPad, or the data folder above when there is no Desktop. Its name says which
-   version you were running, for example `speedbreaker-bug-report-v0.2.7-<date>_<time>.zip`.
+   version you were running, for example `speedbreaker-bug-report-v0.2.8-<date>_<time>.zip`.
 3. Open an [issue][issues], attach the zip, and say what you were doing, what you expected, what
    happened, and roughly how long into the session it happened.
 
@@ -968,6 +1001,7 @@ research.
 | [toml++](https://github.com/marzer/tomlplusplus) (Mark Gillard) | `settings.toml` | MIT |
 | [SIMDe](https://github.com/simd-everywhere/simde) (Evan Nemerson and contributors) | SIMD in the recompiled code | MIT |
 | [libmspack](https://github.com/kyz/libmspack) (Stuart Caie) | LZX decompression | LGPL-2.1 |
+| [Zstandard](https://github.com/facebook/zstd) (Meta Platforms, Inc. and affiliates) | Unpacking texture packs' `.zst` files (its single-file decoder) | BSD-3-Clause |
 | [tiny-AES-c](https://github.com/kokke/tiny-AES-c) | XEX decryption | Unlicense |
 | [TinySHA1](https://github.com/mohaps/TinySHA1) (Saurav Mohapatra) | SHA-1, via XenonUtils | ISC-style |
 | [extract-xiso](https://github.com/XboxDev/extract-xiso) | Developer tool for unpacking disc images (not shipped) | Its own license |
@@ -996,11 +1030,11 @@ SpeedBreaker is an unofficial, fan-made project by project(u). It is **not affil
 endorsed by or sponsored by Electronic Arts Inc., the Need for Speed brand or Valve
 Corporation.**
 
-"Need for Speed", "Most Wanted" and "Carbon" are trademarks of Electronic Arts Inc. Steam,
+"Need for Speed", "Most Wanted", "Carbon" and "EA Trax" are trademarks of Electronic Arts Inc. Steam,
 Steam Deck, Steam Machine, Steam Frame, SteamOS and their logos and icons are trademarks of
-Valve Corporation. All other trademarks, including Xbox, Xbox 360, PlayStation, Apple, Mac,
-macOS, iPhone, iPad, iCloud, Xcode, App Store, Backbone, Vulkan, Linux, Windows, Android, NVIDIA,
-GeForce, AMD and Intel,
+Valve Corporation. All other trademarks, including Xbox, Xbox 360, PlayStation,
+Apple, Mac, macOS, iPhone, iPad, iCloud, Xcode, App Store, Backbone, Vulkan, Linux, Windows,
+Android, NVIDIA, GeForce, AMD and Intel,
 belong to their respective owners. They are used here only to describe what SpeedBreaker works
 with. The game is named only to say which game SpeedBreaker runs; no logos, box art or key art
 of the game are used. The game content visible in screenshots belongs to its owners.

@@ -4,6 +4,67 @@ What changed in each SpeedBreaker release, newest first. Each release's notes on
 its entry here, and the game shows the entry once, the first time a new version starts (offline:
 it's built into the game).
 
+## v0.2.8
+
+### What's new
+
+- **Controller remapping** (GitHub issue #27, asked for by m9cy884mv6-a11y): Settings > Controls >
+  Controller has a row for each driving action, under the keyboard's rows. Press A on a row, then
+  the button you want for it: any button, a trigger, a stick click, a push of the right stick or
+  the D-pad. The action that had that button takes the row's old one. Start cancels, X puts a row
+  back, and Reset to Default puts them all back to the game's own controls. A change applies at
+  once, even in a race, and the game's own controls pictures, on the loading screens and in
+  Options > Controls, show your buttons. Steering stays on the left stick, the menus keep A and B,
+  and the keyboard and a racing wheel keep the game's own bindings. It builds on feelbadinc's work
+  in PR #109.
+- **Settings > Fixes** (from feelbadinc's PR #109): fifteen rows for bugs in the original game and
+  for choices it never offered. Each starts at what the original game does, so nothing changes
+  until you change one. To fit the new page, the Settings tabs are a little wider and each page
+  shows one row fewer.
+- **The bug fixes there**: Fix Timebug (the race clock drifts over a long session: after 5 hours of
+  play it runs about 5 % fast), Fix Stuck Weather (weather a cutscene set and never cleared), Fix
+  Busted Scenes (heat levels 2 and 3 play the busted scenes meant for them, not those of level 4
+  and up), Fix Leaderboard Refresh (the race leaderboard switches between names and gaps every 3.1
+  seconds at 60 fps, as it does at 30), Fix Cop Spoiler Damage (Sgt. Cross's Corvette and the
+  unmarked Corvettes show damage on their spoilers) and Fix Pursuit Crashes (two crashes during
+  pursuits).
+- **The choices there**: Intro Videos (which ones play at start), Subtitles (the story movies'
+  subtitles: Auto, Force On or Force Off), Skip EA Trax™ In-Game (in a race, D-pad Up skips to the
+  next song and the standings move to D-pad Down), Percent Complete in 1-Lap Races (the COMPLETE %
+  meter of Sprint races instead of LAP 1/1), Main Menu Quit (B on the main menu quits the game; not
+  on iPhone and iPad), Hide Xbox Live Entry, Hide ESRB Disclaimer (on the USA disc), Mirror in Chase
+  Cams (Hidden takes the rear-view mirror out of the two chase cameras) and Tips on Loading Screens
+  (Hidden shows neither a tip nor the gamepad layout while loading).
+- **Less power on a Mac, iPhone and iPad** (PR #93 by Simonxdd): the game's command processor and
+  its waits for the GPU and for the next frame now sleep until there's work, instead of checking
+  again and again. It's on by default on Apple's systems. On our iPhone 18 Pro Max, in 33-minute
+  races at Frame Rate 60 on the charger, the phone stayed at iOS's coolest heat level the whole
+  way, where without it the phone reached "serious" in 8 to 14 minutes, and the game's CPU drew
+  0.24 W in a race instead of 1.36 W. On a Mac the CPU wakes about 80 % less often. Other systems
+  keep the old waits until they're measured there. To wait the old way, start the game with
+  `NFSMW_EFFICIENCY=cpspin,gpuwait,sleep0,lateguard`.
+- **Faster shadows on three kinds of machine, with the same picture**: on the Steam Frame, about
+  0.6 ms (6 %) less GPU time a frame at 1x; on a Steam Deck, 0.4 ms (3.6 %) less in handheld mode;
+  on Windows with an Intel integrated GPU, 1.3 ms less a frame in a race and about 1 fps more on a
+  ThinkPad T14 (UHD 620). The game's own check found the shadows identical, texel for texel. To
+  turn it off, start the game with `NFSMW_SHADOW_DEFER=0` (the Frame and the Deck) or
+  `NFSMW_SHADOW_COPY=0` (Windows).
+- **Linux with an Intel integrated GPU** (GitHub issue #121, reported by YALdysse): Internal
+  Resolution's Auto now picks 1x there, as it does on Windows. It picked 2x, and the laptop in #121
+  raced at 26 to 32 fps with it. An Internal Resolution you set yourself still wins. On Windows and
+  Linux, Auto's 1x on a screen taller than 16:9 now renders 1x's own rows (1280x800 on a 1920x1200
+  screen) instead of 1280x720 stretched to fit.
+
+### Fixed
+
+- **Polish text in the save messages** (from feelbadinc's PR #109): with the game's language set
+  to Polish, the save system's messages read "LANGUAGE NOT SUPPORTED". They're now in Polish, and
+  six other Polish texts were corrected.
+- **Steam Frame on SteamOS 0.5.11**: the game crashed about 47 seconds after it started, every
+  time, and v0.2.7 does too. The graphics driver that came with that update (Mesa 27) fails on the
+  way the game's shaders write the Xbox 360's multiply. On the Frame, SpeedBreaker now writes it
+  another way, with the same picture. Other devices are unchanged.
+
 ## v0.2.7
 
 ### What's new

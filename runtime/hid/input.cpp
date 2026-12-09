@@ -2,6 +2,7 @@
 // A steering wheel's own side of this is hid/wheel.cpp.
 #include <stdafx.h>
 #include "input.h"
+#include "input_sources.h"
 #include "key_map.h"
 #include "last_pad.h"
 #include "player_slots.h"
@@ -47,6 +48,10 @@ namespace
 
     std::mutex s_mutex;
     Pad s_pad;                      // latest sample (devices only)
+    hid::Sources s_sources;         // ...which of it the keyboard or a wheel holds
+    // The sources of the state this thread last read for player 1
+    // (XamInputGetState, user 0): hid::PlayerOneSources.
+    thread_local hid::Sources t_readSources;
     bool s_deviceConnected = false; // a gamepad, or the keyboard of our window
     uint32_t s_packet = 0;
     uint16_t s_rumbleLow = 0, s_rumbleHigh = 0;
@@ -355,11 +360,13 @@ namespace
         fprintf(stderr, "[input] script: %zu taps\n", s_script.size());
     }
 
-    // Apply the scripted inputs active now on top of the device state.
-    void ApplyScript(Pad& p)
+    // Apply the scripted inputs active now on top of the device state; the
+    // buttons it pressed (the controller's, for hid::PlayerOneSources).
+    uint16_t ApplyScript(Pad& p)
     {
         if (s_script.empty())
-            return;
+            return 0;
+        uint16_t pressed = 0;
         double t = SecondsSinceLaunch();
         const double steps = t >= s_stepsAfter ? WorldSteps() : -1.0;
         // The first world-step tap that applies: a line saying when (checks the clock).
@@ -377,14 +384,61 @@ namespace
                           : t >= tap.time && t < tap.time + tap.duration)
             {
                 p.buttons |= tap.buttons;
+                pressed |= tap.buttons;
                 p.leftTrigger = std::max(p.leftTrigger, tap.lt);
                 p.rightTrigger = std::max(p.rightTrigger, tap.rt);
                 if (tap.lx) p.lx = tap.lx;
                 if (tap.ly) p.ly = tap.ly;
             }
+        return pressed;
     }
 
     const bool s_scriptParsed = (ParseScript(), true);
+
+    // NFSMW_KEY_SCRIPT="96:backspace,102:left_shift,90~140:w" (tests): keys
+    // of the keyboard held as if pressed, by their names in settings.toml
+    // (user/key_names.h): a tap of 0.15 s at a second since launch, or held
+    // over [from, to). They go through the keyboard's own path (Settings >
+    // Controls' keys) as a person's would; guest time, as NFSMW_INPUT_SCRIPT.
+    struct KeyTap { double from, to; uint16_t code; };
+    const std::vector<KeyTap> s_keyScript = [] {
+        std::vector<KeyTap> taps;
+        const char* s = std::getenv("NFSMW_KEY_SCRIPT");
+        if (!s)
+            return taps;
+        std::string all = s;
+        for (size_t pos = 0; pos < all.size();)
+        {
+            size_t end = all.find(',', pos);
+            std::string item = all.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+            pos = end == std::string::npos ? all.size() : end + 1;
+            size_t colon = item.find(':');
+            uint16_t code = colon == std::string::npos ? settings::keynames::kUnknown : settings::keynames::Code(item.substr(colon + 1));
+            if (code == settings::keynames::kUnknown || code == settings::keynames::kNone)
+            {
+                fprintf(stderr, "[input] key script: no key in \"%s\"\n", item.c_str());
+                continue;
+            }
+            std::string when = item.substr(0, colon);
+            KeyTap tap{ std::atof(when.c_str()), 0, code };
+            size_t tilde = when.find('~');
+            tap.to = tilde != std::string::npos ? std::atof(when.substr(tilde + 1).c_str()) : tap.from + 0.15;
+            taps.push_back(tap);
+        }
+        fprintf(stderr, "[input] key script: %zu keys\n", taps.size());
+        return taps;
+    }();
+
+    bool ScriptKeyDown(int code)
+    {
+        if (s_keyScript.empty())
+            return false;
+        const double t = SecondsSinceLaunch();
+        for (const KeyTap& k : s_keyScript)
+            if (k.code == code && t >= k.from && t < k.to)
+                return true;
+        return false;
+    }
 
     // NFSMW_VIRTUAL_PAD="2:LX=0.05,4:LX=0.2,6:RT=0.01": an SDL virtual
     // controller, the only one opened, whose axes move to those values at
@@ -1326,6 +1380,11 @@ namespace hid
             ApplyDeadzone(rx, ry, deadzone);
         }
         const float rawLt = lt, rawRt = rt;
+        // Which of it is whose (hid::PlayerOneSources): the wheel's whole
+        // state, or the controller's buttons; the keyboard's below.
+        hid::Sources sources;
+        sources.wheel = onWheel;
+        sources.padButtons = onWheel ? 0 : p.buttons;
 
         // Keyboard (digital; replaces the controller's value for what it
         // touches): each control's key is Settings > Controls (the Key
@@ -1337,11 +1396,30 @@ namespace hid
             bool pressed[keymap::kControls] = {};
             auto down = [&](settings::Id id) {
                 int code = settings::GetInt(id);  // 0: no key
-                return code > 0 && code < SDL_SCANCODE_COUNT && k[code];
+                return code > 0 && code < SDL_SCANCODE_COUNT && (k[code] || ScriptKeyDown(code));
             };
             for (size_t i = 0; i < keymap::kControls; i++)
                 pressed[i] = down(keymap::kEntries[i].id) || down(keymap::kEntries[i].id2);
             keymap::Resolved r = keymap::Resolve(pressed);
+            if (!s_keyScript.empty())
+            {
+                // NFSMW_KEY_SCRIPT: what its keys press, when that changes.
+                static keymap::Resolved said;
+                bool axesSame = true;
+                for (size_t a = 0; a < size_t(keymap::Axis::Count); a++)
+                    axesSame &= r.axisSet[a] == said.axisSet[a] && r.axis[a] == said.axis[a];
+                if (r.buttons != said.buttons || r.leftTrigger != said.leftTrigger || r.rightTrigger != said.rightTrigger || !axesSame)
+                    fprintf(stderr, "[input] key script at %.2f s: the keyboard holds buttons %04X%s%s, axes %s%s%s%s\n",
+                        SecondsSinceLaunch(), unsigned(r.buttons), r.leftTrigger ? ", LT" : "", r.rightTrigger ? ", RT" : "",
+                        r.axisSet[0] ? "LX " : "", r.axisSet[1] ? "LY " : "", r.axisSet[2] ? "RX " : "", r.axisSet[3] ? "RY" : "");
+                said = r;
+            }
+            sources.keyButtons = r.buttons;
+            sources.keyLeftTrigger = r.leftTrigger;
+            sources.keyRightTrigger = r.rightTrigger;
+            for (size_t a = 0; a < size_t(keymap::Axis::Count); a++)
+                if (r.axisSet[a])
+                    sources.keyAxes |= uint8_t(1u << a);
             p.buttons |= r.buttons;
             if (r.rightTrigger)
                 rt = 1.0f;
@@ -1403,7 +1481,10 @@ namespace hid
         s_wasBlocked = blocked;
         s_latchedButtons &= p.buttons;
         if (blocked)
+        {
             p = Pad{};
+            sources = {};
+        }
         else
             p.buttons &= ~s_latchedButtons;
 
@@ -1412,6 +1493,7 @@ namespace hid
         {
             std::lock_guard lock(s_mutex);
             s_pad = p;
+            s_sources = sources;
             s_scriptSuppressed = blocked;
             rumble = s_rumbleDirty;
             s_rumbleDirty = false;
@@ -1462,16 +1544,23 @@ namespace hid
 
         UpdateOtherPlayers(blocked, menuClosed, deadzone, triggerDeadzone, vibration, vibrationChanged, padTaken);
     }
+
+    Sources PlayerOneSources()
+    {
+        return t_readSources;
+    }
 }
 
 namespace
 {
-    // The pad as the game sees it: devices plus scripted taps. Caller holds s_mutex.
-    Pad CurrentPadLocked()
+    // The pad as the game sees it: devices plus scripted taps. Caller holds
+    // s_mutex. `taps`: the buttons the script pressed.
+    Pad CurrentPadLocked(uint16_t* taps = nullptr)
     {
         Pad p = s_pad;
-        if (!s_scriptSuppressed)
-            ApplyScript(p);
+        const uint16_t pressed = s_scriptSuppressed ? 0 : ApplyScript(p);
+        if (taps)
+            *taps = pressed;
         return p;
     }
 
@@ -1625,7 +1714,14 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         std::lock_guard lock(s_mutex);
         if ((userIndex != 0 && userIndex != 0xFF) || !(s_deviceConnected || !s_script.empty()))
             return ERROR_DEVICE_NOT_CONNECTED;
-        p = CurrentPadLocked();
+        uint16_t taps = 0;
+        p = CurrentPadLocked(&taps);
+        // Which of this state is the keyboard's or a wheel's, as of this
+        // read (the game reads a map's values from it on this thread:
+        // game/controller_split.h); the script's taps are the controller's.
+        t_readSources = s_sources;
+        if (!t_readSources.wheel)
+            t_readSources.padButtons |= taps;
         static Pad last;
         if (memcmp(&p, &last, sizeof(p)) != 0)
         {

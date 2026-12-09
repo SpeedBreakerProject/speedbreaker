@@ -39,7 +39,17 @@ namespace cpuuse
     // Polls of the loops that wait for work by waking again and again, a
     // second in the [cpu] line: the command processor's idle loop and its
     // WAIT_REG_MEM (yields, short sleeps), and the host's main thread waiting
-    // for the game's next picture (its short delays).
+    // for the game's next picture (its short delays). Then PR #93's blocking
+    // waits (cpu/efficiency.h's sync changes), each block a wake-up: the
+    // command processor's parks and those that ended at the 20 ms backstop
+    // with work waiting (a wake-up that never came), WAIT_REG_MEM's vblank
+    // blocks, D3D's fence blocks and those that ran out (20 ms), and the
+    // frame hand-over's blocks and those that ran out (2 ms) with the flag
+    // already changed (again a wake-up that never came), the player's and the
+    // game thread's apart; the write watch's stall blocks (a guest store
+    // waiting for the GPU while the command processor parks) and those that
+    // ran out (1 ms) with the GPU already done (a completion's wake-up that
+    // never came).
     enum Counter
     {
         kCpIdleYield,
@@ -47,6 +57,16 @@ namespace cpuuse
         kCpWaitYield,
         kCpWaitSleep,
         kMainDelay,
+        kCpPark,
+        kCpParkMissed,
+        kRegMemVblank,
+        kD3dBlock,
+        kD3dTimeout,
+        kYieldBlock,
+        kYieldMissedPlayer,
+        kYieldMissedGame,
+        kStallBlock,
+        kStallMissed,
         kCounters
     };
     extern std::atomic<uint64_t> g_counts[kCounters];
@@ -54,5 +74,10 @@ namespace cpuuse
     {
         if (On())
             g_counts[c].fetch_add(1, std::memory_order_relaxed);
+    }
+    inline void Count(Counter c, uint64_t n)
+    {
+        if (n && On())
+            g_counts[c].fetch_add(n, std::memory_order_relaxed);
     }
 }

@@ -3,6 +3,7 @@
 // vulkan/vulkan_pipeline_cache.cc.
 #include <stdafx.h>
 #include "renderer.h"
+#include "command_processor.h"
 #include <cpu/guest_thread.h>
 #include <cpu/host_cpu.h>
 #include <cpu/guest_time.h>
@@ -21,6 +22,7 @@
 #include "motion_blur_pause.h"
 #include "motion_blur_spread.h"
 #include "command_processor.h"
+#include "pass_area.h"
 #include "pipeline_cache_header.h"
 #include "shader_translator.h"
 #include "skeletal_shader.h"
@@ -36,6 +38,13 @@
 #include "shadow_auto.h"
 #include "shadow_ab.h"
 #include "split_views.h"
+#include "texture_override.h"
+#ifdef _WIN32
+#include "shadow_copy_default.h"
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "shadow_defer_default.h"
+#endif
 #include "xenos/registers.h"
 
 #include <kernel/vmem.h>
@@ -312,6 +321,11 @@ namespace gpu::renderer
         constexpr VkDeviceSize kSharedPart = 128ull << 20;
         constexpr uint32_t kSharedPartBinding = 13;
         bool s_splitMemory = false;
+        // Turnip: the SM3 multiply's zero test on the exponent bits (XMUL_BITS,
+        // gpu/shader_translator.cpp): Mesa 27.0.0-devel (SteamOS 0.5.11) forms
+        // fmadz from the float form and its ir3 backend crashes on it.
+        // NFSMW_XMUL_BITS=1|0 forces the choice.
+        bool s_xmulBits = false;
         VkDescriptorBufferInfo s_sharedInfo[4]{};  // the binding(s): [0] alone, or the four parts
 
         void SetSharedInfo()
@@ -441,6 +455,7 @@ namespace gpu::renderer
             Image image;
             VkImageView sampleView = VK_NULL_HANDLE;          // depth aspect (resolves)
             std::unordered_map<uint32_t, VkImageView> views;  // depth aspect, by a texture's swizzle
+            VkImageView stencilView = VK_NULL_HANDLE;         // stencil aspect (NFSMW_SHADOW_VERIFY's copy check only)
             VkFormat format = VK_FORMAT_UNDEFINED;
             uint32_t width = 0, height = 0;
         };
@@ -839,7 +854,16 @@ namespace gpu::renderer
         // Per profiled pass, also what was recorded in the gap before it:
         // resolves, texture uploads, submissions, guest memory synced to the
         // GPU copy (KB).
-        struct PassInfo { std::string desc; uint32_t draws = 0; uint32_t slot, query; uint32_t resolves = 0, uploads = 0, submits = 0; uint64_t shadowKB = 0; };
+        // lrzAlways, lrzBlend: the first draw (its index in the pass, -1:
+        // none) of what Turnip's LRZ notes name, as far as this renderer's
+        // state tells (no blend factor or shader analysis): a depth write
+        // with ALWAYS or NOT_EQUAL ("Disabling LRZ because 'Depth write +
+        // ALWAYS/NOT_EQUAL'": off for the rest of the pass), a depth write
+        // with blending or a partial colour write mask on an attachment it
+        // writes ("Disabling LRZ write for the rest of the RP because 'Depth
+        // write + blending'").
+        struct PassInfo { std::string desc; uint32_t draws = 0; uint32_t slot, query; uint32_t resolves = 0, uploads = 0, submits = 0; uint64_t shadowKB = 0;
+            int32_t lrzAlways = -1, lrzBlend = -1; };
         struct GapCounters { uint64_t resolves = 0, uploads = 0, submits = 0, shadowBytes = 0; } s_gapLast;
         std::vector<PassInfo> s_passInfos;
         bool s_profiling = false;
@@ -1768,6 +1792,7 @@ namespace gpu::renderer
                     sub.inFlight = false;
                 }
                 s_submitCv.notify_all();
+                gpu::NoteSubmissionDone();  // a parked command processor may have a recording to send now
             }
         }
 
@@ -2535,7 +2560,8 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         std::vector<uint32_t> CompileGlsl(const std::string& source, glslang_stage_t stage, std::string& log,
             const std::string& shaderPreamble = {})
         {
-            const std::string preamble = s_splitMemory ? "#define SPLIT_MEMORY\n" + shaderPreamble : shaderPreamble;
+            const std::string preamble = (s_xmulBits ? std::string("#define XMUL_BITS\n") : std::string()) +
+                (s_splitMemory ? "#define SPLIT_MEMORY\n" + shaderPreamble : shaderPreamble);
             if (!s_shaderCacheEnabled)
                 return CompileGlslUncached(source, stage, log, preamble);
             std::filesystem::path file = ShaderCacheFile(source, stage, preamble);
@@ -3025,6 +3051,13 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             VkExtent2D cutReach{};
             bool cut = false;
             bool wholeArea = false;
+            // NFSMW_UNTILED_AREA_VERIFY: the twin image every pass on this
+            // target is drawn again into (s_uaVerify), its depth view, and
+            // whether it still follows the target (false: never made, or a
+            // pass it couldn't be drawn again in).
+            Image twin;
+            VkImageView twinSample = VK_NULL_HANDLE;
+            bool twinOk = false;
         };
         std::unordered_map<uint64_t, std::unique_ptr<RenderTarget>> s_targets;
 
@@ -3139,12 +3172,36 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             return !v ? (kLighterPasses ? 1u : 0u) : v[0] == '1' ? 1u : strcmp(v, "alt") == 0 ? 2u : 0u;
         }();
         const bool s_logUntiledArea = [] { const char* v = std::getenv("NFSMW_LOG_UNTILED_AREA"); return v && v[0] == '1'; }();
+        // NFSMW_UNTILED_AREA_VERIFY=1 (the pass-area item's check; a test
+        // switch, off by default, with NFSMW_UNTILED_AREA on): every render
+        // target but the sun's shadow map (lent to textures) and the cube's
+        // 4-sample images gets a twin image, and every pass on twinned
+        // targets is drawn again into the twins right after it as
+        // NFSMW_UNTILED_AREA=0 draws it: each untiled draw cut to its
+        // viewport gets the whole target as its scissor (a counted draw its
+        // viewport inside that), and the pass's pending clears are cleared
+        // inside a pass over the attachments' whole size. Before each
+        // resolve the rectangle it reads is compared, bit for bit, between
+        // the target and its twin (a compute pass), the counts with each
+        // [perf] line: the same frame drawn both ways. =same: the twins get
+        // the targets' own scissors (only the area and the clears as =1).
+        // =exact: the passes replayed as the targets' are (their area, their
+        // load ops): the check's control, which must find nothing. =clears:
+        // the target pass's area, but every clear drawn inside it (the clears
+        // alone as =same changes them). The first 64 texels that differ are
+        // kept and logged with their values. Costs a second drawing of every
+        // pass.
+        const int s_uaVerify = [] {
+            const char* v = std::getenv("NFSMW_UNTILED_AREA_VERIFY");
+            return !v ? 0 : v[0] == '1' ? 1 : strcmp(v, "same") == 0 ? 2 : strcmp(v, "exact") == 0 ? 3 : strcmp(v, "clears") == 0 ? 4 : 0;
+        }();
         struct UntiledAreaCounts
         {
             uint64_t cut = 0, whole = 0, clipOff = 0, noViewport = 0, wholeArea = 0, empty = 0, restarts = 0;
             uint64_t passes = 0, passPixels = 0, passBytes = 0;                // every pass: its area, its attachments' bytes there
             uint64_t untiledPasses = 0, untiledPixels = 0, untiledBytes = 0;  // passes on wide or MSAA-tiled targets
             uint64_t resolvesPast = 0;
+            uint64_t loadOpClears = 0, inPassClears = 0, inPassPasses = 0;  // pending clears taken as load ops, drawn in passes; passes with any
         } s_ua;
 
         // Internal resolution. Render targets of the scene's surface pitches
@@ -3200,6 +3257,17 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             const char* v = std::getenv("NFSMW_NATIVE_SHAPE");
             return !(v && v[0] == '0');
         }();
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        // Whether Auto is the 1x entry's scale here (ReadRenderScale: a
+        // budget of 1, an Intel integrated GPU), and the system for
+        // video::AutoIsOneXEntry: Windows or desktop Linux.
+        bool s_autoOneX = false;
+#ifdef _WIN32
+        constexpr video::System kDesktopSystem = video::System::Windows;
+#else
+        constexpr video::System kDesktopSystem = video::System::Linux;
+#endif
+#endif
 
         // NFSMW_SHADOW_AB (gpu/shadow_ab.h, a diagnostic, GitHub #90): the
         // variant in force (-1: none) and each variant's GPU time.
@@ -3301,6 +3369,16 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             fprintf(stderr, "[renderer] shadow edges %s\n", ShadowEdgesName(setting, s_shadowEdgesSmooth).c_str());
         }
 
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        // Auto where it is the 1x entry's scale (s_autoOneX): the picture's
+        // own rows at 1x (video::OneXRowsAuto: 1x10/9, 1280x800, for a 16:10
+        // picture), or 1x1 with NFSMW_NATIVE_SHAPE=0, as the 1x entry.
+        gpu::RenderScale OneXAuto(uint32_t regionW, uint32_t regionH)
+        {
+            return s_nativeShape ? video::OneXRowsAuto(regionW, regionH) : gpu::RenderScale::Whole(1, 1);
+        }
+
+#endif
         // What the Internal Resolution setting asks for with the picture
         // covering `regionW` x `regionH` of the swapchain.
         // The setting's value is the scale in half steps (settings.h: 2 is
@@ -3339,6 +3417,13 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 sx = sy = std::min(sx, sy);
                 return gpu::RenderScale::Whole(sx, sy);
             }
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            // A budget of 1 here (an Intel integrated GPU): Auto renders the
+            // 1x entry's own rows, 1280x800 for a 16:10 picture, where the
+            // budget's whole 1x1 stretched 720 rows to it (GitHub #121).
+            if (s_autoOneX)
+                return OneXAuto(regionW, regionH);
+#endif
             video::AutoRenderScale(regionW, regionH, s_scaleBudget, sx, sy);
             // A Vert+ or Hor+ picture's own rows or columns at that scale,
             // within the budget too (video::NativeAuto: the Deck's 1x10/9).
@@ -3408,6 +3493,16 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             // (presenter.cpp, IntegratedGpuDefaults).
             if (s_vk->integratedGpuDefaults)
                 s_scaleBudget = 1;
+#elif defined(__linux__) && !defined(__ANDROID__)
+            // Desktop Linux: 1x on an Intel integrated GPU too, and only that
+            // of Windows' defaults for it (video/scale_budget.h,
+            // DeviceScaleBudget; GitHub #121: Auto took 2x2 for an Arrow Lake
+            // laptop's 1920x1200 screen). Any other GPU gets the 6 or 4 above.
+            static_assert(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU == 1 && VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU == 2);
+            s_scaleBudget = video::DeviceScaleBudget(props.deviceType, props.vendorID, video::System::Linux);
+#endif
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            s_autoOneX = video::AutoIsOneXEntry(s_scaleBudget, kDesktopSystem);
 #endif
 #if defined(__APPLE__) && TARGET_OS_IOS
             // iPhones and iPads: chip by chip (video/scale_budget), more than
@@ -3727,6 +3822,31 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 s_vk->cmdBeginRendering(s_cmd, &ri);
                 s_vk->cmdEndRendering(s_cmd);
             }
+            // NFSMW_UNTILED_AREA_VERIFY: the twin, made and cleared alike.
+            if (s_uaVerify && !multisampled && !(depth && pitch == 1600))
+            {
+                rt->twin = CreateImage(VK_IMAGE_TYPE_2D, rt->vkFormat, { rt->width, rt->height, 1 }, 1, usage, VK_IMAGE_VIEW_TYPE_2D, aspect);
+                if (depth)
+                {
+                    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+                    vci.image = rt->twin.image;
+                    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                    vci.format = rt->vkFormat;
+                    vci.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+                    Check(vkCreateImageView(s_dev, &vci, nullptr, &rt->twinSample), "vkCreateImageView(twin depth)");
+                }
+                else
+                {
+                    rt->twinSample = rt->twin.view;
+                }
+                StepBegin(gpu::markers::Kind::Clear, "NFSMW_UNTILED_AREA_VERIFY: the twin of a new EDRAM target cleared (%ux%u)", rt->width, rt->height);
+                ToGeneral(rt->twin.image, aspect, 1);
+                if (depth)
+                    vkCmdClearDepthStencilImage(s_cmd, rt->twin.image, VK_IMAGE_LAYOUT_GENERAL, &first.depthStencil, 1, &range);
+                else
+                    vkCmdClearColorImage(s_cmd, rt->twin.image, VK_IMAGE_LAYOUT_GENERAL, &first.color, 1, &range);
+                rt->twinOk = true;
+            }
             FullBarrier();
 
             fprintf(stderr, "[renderer] EDRAM target: base %u %s format %u pitch %u -> %ux%u%s%s\n",
@@ -3740,6 +3860,14 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         void DestroyTarget(RenderTarget& rt)
         {
             InvalidateShadowResolve(&rt);
+            if (rt.twin.image)
+            {
+                if (rt.twinSample && rt.twinSample != rt.twin.view)
+                    vkDestroyImageView(s_dev, rt.twinSample, nullptr);
+                rt.twinSample = VK_NULL_HANDLE;
+                DestroyImage(rt.twin);
+                rt.twinOk = false;
+            }
             if (rt.msImage.image)
                 DestroyImage(rt.msImage);
             if (rt.shared)
@@ -3803,6 +3931,11 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         // ~0.15-0.25: the glow and flare draws still run).
         PASS_CONST uint32_t s_passMerge = [] { const char* v = std::getenv("NFSMW_PASS_MERGE"); return v ? uint32_t(std::atoi(v)) : kFewerPasses ? 3u : 0u; }();
 
+        // NFSMW_UNTILED_AREA_VERIFY: the open pass is being recorded for its
+        // twins (TwinReplay draws it again when it ends).
+        bool s_twinActive = false;
+        void TwinReplay();
+
         void EndPass()
         {
             if (!s_passActive)
@@ -3814,6 +3947,8 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_passQueries, s_passInfos.back().query + 1);
             PassEndBarrier();
             SignalWrites();
+            if (s_twinActive)
+                TwinReplay();
         }
 
         // Guest rectangle [x0, x1) x [y0, y1) in host pixels at `scale`: its
@@ -3825,39 +3960,13 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             return { { hx0, hy0 }, { uint32_t(std::max(hx1 - hx0, 0)), uint32_t(std::max(hy1 - hy0, 0)) } };
         }
 
-        bool Contains(const VkRect2D& outer, const VkRect2D& inner)
-        {
-            return inner.offset.x >= outer.offset.x && inner.offset.y >= outer.offset.y &&
-                inner.offset.x + int32_t(inner.extent.width) <= outer.offset.x + int32_t(outer.extent.width) &&
-                inner.offset.y + int32_t(inner.extent.height) <= outer.offset.y + int32_t(outer.extent.height);
-        }
-
-        VkRect2D Union(const VkRect2D& a, const VkRect2D& b)
-        {
-            int32_t x0 = std::min(a.offset.x, b.offset.x), y0 = std::min(a.offset.y, b.offset.y);
-            int32_t x1 = std::max(a.offset.x + int32_t(a.extent.width), b.offset.x + int32_t(b.extent.width));
-            int32_t y1 = std::max(a.offset.y + int32_t(a.extent.height), b.offset.y + int32_t(b.extent.height));
-            return { { x0, y0 }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
-        }
-
-        bool Overlaps(const VkRect2D& a, const VkRect2D& b)
-        {
-            return a.offset.x < b.offset.x + int32_t(b.extent.width) && b.offset.x < a.offset.x + int32_t(a.extent.width) &&
-                a.offset.y < b.offset.y + int32_t(b.extent.height) && b.offset.y < a.offset.y + int32_t(a.extent.height);
-        }
-
+        // (Rectangle rules: gpu/pass_area.h.)
+        bool Contains(const VkRect2D& outer, const VkRect2D& inner) { return gpu::pass_area::Contains(outer, inner); }
+        VkRect2D Union(const VkRect2D& a, const VkRect2D& b) { return gpu::pass_area::Union(a, b); }
+        bool Overlaps(const VkRect2D& a, const VkRect2D& b) { return gpu::pass_area::Overlaps(a, b); }
         // Stacked or side by side with a whole edge in common: their union is
         // exactly the two.
-        bool Adjoins(const VkRect2D& a, const VkRect2D& b)
-        {
-            int32_t ax1 = a.offset.x + int32_t(a.extent.width), ay1 = a.offset.y + int32_t(a.extent.height);
-            int32_t bx1 = b.offset.x + int32_t(b.extent.width), by1 = b.offset.y + int32_t(b.extent.height);
-            if (a.offset.x == b.offset.x && ax1 == bx1)
-                return ay1 == b.offset.y || by1 == a.offset.y;
-            if (a.offset.y == b.offset.y && ay1 == by1)
-                return ax1 == b.offset.x || bx1 == a.offset.x;
-            return false;
-        }
+        bool Adjoins(const VkRect2D& a, const VkRect2D& b) { return gpu::pass_area::Adjoins(a, b); }
 
         // `area` (in target pixels) is what the next draw or clear touches; a
         // pass on the same targets is kept while it covers that, else it is
@@ -3901,6 +4010,105 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         // wait for the next pass on their target, which must hold them
         // (BeginPass logs one that reaches past its pass).
         PASS_CONST bool s_clearFlushRect = [] { const char* v = std::getenv("NFSMW_CLEAR_FLUSH_RECT"); return v ? v[0] == '1' : kFewerPasses; }();
+
+        // NFSMW_UNTILED_AREA_VERIFY (s_uaVerify): the open pass's twin
+        // attachments, size, the pending clears it took (in order) and its
+        // draws' commands as recorded, replayed into the twins when it ends.
+        struct TwinPass
+        {
+            RenderTarget* color[4] = {};
+            RenderTarget* depth = nullptr;
+            uint32_t w = 0, h = 0;
+            VkRect2D area{};  // the target pass's (=exact replays it)
+            std::vector<PendingClear> clears;
+            std::vector<std::function<void()>> ops;
+        } s_twin;
+        struct TwinCounts
+        {
+            uint64_t passes = 0, draws = 0, wholeScissors = 0, dropped = 0;  // passes and draws drawn again, draws given the whole target, twins dropped
+            uint64_t countedDiffer = 0;                                        // counted draws whose scissor differs from the target's
+            uint64_t resolves = 0;                                             // resolves compared
+        } s_twinCounts;
+
+        void TwinReplay()
+        {
+            s_twinActive = false;
+            FullBarrier();
+            VkRenderingAttachmentInfoKHR colors[4]{};
+            for (int i = 0; i < 4; i++)
+            {
+                colors[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR;
+                colors[i].imageView = s_twin.color[i] ? s_twin.color[i]->twin.view : VK_NULL_HANDLE;
+                colors[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                colors[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
+            VkRenderingAttachmentInfoKHR ds{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR };
+            if (s_twin.depth)
+            {
+                ds.imageView = s_twin.depth->twin.view;
+                ds.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                ds.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                ds.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
+            // NFSMW_UNTILED_AREA=0's area for an untiled pass: the whole
+            // target (its draws' scissor), and every clear inside it. =exact:
+            // the target pass's area, and its clears as BeginPass took them
+            // (one covering the area its attachment's load op, superseding
+            // older ones of it; the rest inside the pass).
+            const bool exact = s_uaVerify == 3, ownArea = s_uaVerify == 3 || s_uaVerify == 4;
+            const VkRect2D area = ownArea ? s_twin.area : VkRect2D{ { 0, 0 }, { s_twin.w, s_twin.h } };
+            std::vector<PendingClear> inPass;
+            for (const PendingClear& pc : s_twin.clears)
+            {
+                VkRenderingAttachmentInfoKHR* att = pc.rt == s_twin.depth ? &ds : nullptr;
+                for (int i = 0; i < 4 && !att; i++)
+                    if (s_twin.color[i] == pc.rt)
+                        att = &colors[i];
+                if (exact && att && gpu::pass_area::ClearAs(pc.rect, area) == gpu::pass_area::ClearOp::Load)
+                {
+                    std::erase_if(inPass, [&](const PendingClear& o) { return o.rt == pc.rt; });
+                    att->loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                    att->clearValue = pc.value;
+                }
+                else
+                    inPass.push_back(pc);
+            }
+            VkRenderingInfoKHR ri{ VK_STRUCTURE_TYPE_RENDERING_INFO_KHR };
+            ri.renderArea = area;
+            ri.layerCount = 1;
+            ri.colorAttachmentCount = 4;
+            ri.pColorAttachments = colors;
+            ri.pDepthAttachment = s_twin.depth ? &ds : nullptr;
+            ri.pStencilAttachment = s_twin.depth ? &ds : nullptr;
+            StepBegin(gpu::markers::Kind::Pass, "NFSMW_UNTILED_AREA_VERIFY: the pass drawn again into its twins (%ux%u, %zu clears, %zu commands)", s_twin.w,
+                s_twin.h, s_twin.clears.size(), s_twin.ops.size());
+            s_vk->cmdBeginRendering(s_cmd, &ri);
+            for (const PendingClear& pc : inPass)
+            {
+                VkClearAttachment ca{};
+                ca.clearValue = pc.value;
+                if (pc.rt == s_twin.depth)
+                    ca.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+                else
+                {
+                    ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                    for (uint32_t i = 0; i < 4; i++)
+                        if (s_twin.color[i] == pc.rt)
+                            ca.colorAttachment = i;
+                }
+                VkClearRect cr{ ownArea ? pc.rect : gpu::pass_area::Clamp(pc.rect, s_twin.w, s_twin.h), 0, 1 };
+                if (cr.rect.extent.width && cr.rect.extent.height)
+                    vkCmdClearAttachments(s_cmd, 1, &ca, 1, &cr);
+            }
+            for (const auto& op : s_twin.ops)
+                op();
+            s_vk->cmdEndRendering(s_cmd);
+            FullBarrier();
+            s_stateEpoch++;  // the draws after it set their state again
+            s_twin.ops.clear();
+            s_twin.clears.clear();
+        }
 
         void BeginPass(RenderTarget* const color[4], RenderTarget* depth, VkRect2D area)
         {
@@ -3960,15 +4168,12 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             }
             s_passExtent = { w, h };
             // Clamp to the attachments.
-            int32_t x0 = std::clamp(area.offset.x, 0, int32_t(w)), y0 = std::clamp(area.offset.y, 0, int32_t(h));
-            int32_t x1 = std::clamp(area.offset.x + int32_t(area.extent.width), x0, int32_t(w));
-            int32_t y1 = std::clamp(area.offset.y + int32_t(area.extent.height), y0, int32_t(h));
-            s_passArea = { { x0, y0 }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } };
+            s_passArea = gpu::pass_area::Clamp(area, w, h);
             if (s_logUntiledArea)
             {
                 // What Metal loads and stores: MoltenVK's render target runs
                 // from (0,0) to the area's far corner. D32S8: 4 + 1 bytes.
-                uint64_t px = uint64_t(x1) * uint64_t(y1), bpp = depth ? 5 : 0;
+                uint64_t px = uint64_t(gpu::pass_area::X1(s_passArea)) * uint64_t(gpu::pass_area::Y1(s_passArea)), bpp = depth ? 5 : 0;
                 bool untiled = depth && depth->wide;
                 for (int i = 0; i < 4; i++)
                     if (color[i])
@@ -3990,7 +4195,7 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             }
 
             // Pending clears of these targets: whole-area ones become load ops.
-            std::vector<PendingClear> inPass;
+            std::vector<PendingClear> inPass, taken;
             for (auto it = s_pendingClears.begin(); it != s_pendingClears.end();)
             {
                 if (!attached(it->rt))
@@ -3998,7 +4203,9 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                     ++it;
                     continue;
                 }
-                bool whole = Contains(it->rect, s_passArea);
+                if (s_uaVerify)
+                    taken.push_back(*it);
+                bool whole = gpu::pass_area::ClearAs(it->rect, s_passArea) == gpu::pass_area::ClearOp::Load;
                 // One reaching past the attachments' common size (a target
                 // larger than another attached) is consumed here, but the
                 // part beyond this pass is never cleared; one not covering
@@ -4006,7 +4213,7 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 // area (invalid usage). A deferred clear relies on its
                 // target's next pass holding it, and NFSMW_CLEAR_FLUSH_RECT
                 // defers more of them: with it, logged once per target.
-                if (s_clearFlushRect && !Contains(s_passArea, it->rect))
+                if (s_clearFlushRect && gpu::pass_area::ReachesPast(it->rect, s_passArea))
                     LogOnce((0x27ull << 56) | (uint64_t(it->rt->base) << 24) | (uint64_t(it->rt->pitch) << 1) | uint64_t(it->rt->depth),
                         "pending clear %ux%u@%d,%d of target b%u p%u%s reaches past its pass (area %ux%u@%d,%d): the rest is not cleared%s",
                         it->rect.extent.width, it->rect.extent.height, it->rect.offset.x, it->rect.offset.y, it->rt->base, it->rt->pitch,
@@ -4031,6 +4238,31 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                     inPass.push_back(*it);
                 }
                 it = s_pendingClears.erase(it);
+            }
+            // NFSMW_LOG_UNTILED_AREA=1: the clears this pass takes, as load
+            // ops and inside it, counted with each [perf] line, and each
+            // distinct in-pass one (its target, rectangle and the pass's
+            // area) once.
+            if (s_logUntiledArea)
+            {
+                for (int i = 0; i < 4; i++)
+                    s_ua.loadOpClears += color[i] && colors[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+                s_ua.loadOpClears += depth && ds.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+                s_ua.inPassClears += inPass.size();
+                s_ua.inPassPasses += !inPass.empty();
+                for (const PendingClear& pc : inPass)
+                {
+                    uint64_t key = (uint64_t(pc.rt->base) << 20) ^ (uint64_t(pc.rt->pitch) << 1) ^ uint64_t(pc.rt->depth);
+                    for (int32_t v : { pc.rect.offset.x, pc.rect.offset.y, int32_t(pc.rect.extent.width), int32_t(pc.rect.extent.height),
+                             s_passArea.offset.x, s_passArea.offset.y, int32_t(s_passArea.extent.width), int32_t(s_passArea.extent.height) })
+                        key = key * 0x9E3779B97F4A7C15ull + uint64_t(uint32_t(v));
+                    LogOnce((0x3Aull << 56) | (key & 0x00FFFFFFFFFFFFFFull),
+                        "pass clears: frame %llu: pending clear %ux%u@%d,%d of target b%u p%u%s doesn't cover its pass (area %ux%u@%d,%d, "
+                        "extent %ux%u): cleared inside it (vkCmdClearAttachments)",
+                        (unsigned long long)s_frame, pc.rect.extent.width, pc.rect.extent.height, pc.rect.offset.x, pc.rect.offset.y, pc.rt->base,
+                        pc.rt->pitch, pc.rt->depth ? " (depth)" : "", s_passArea.extent.width, s_passArea.extent.height, s_passArea.offset.x,
+                        s_passArea.offset.y, w, h);
+                }
             }
             // A depth target whose image a texture samples in place (or a
             // deferred resolve still reads) gets an image of its own first:
@@ -4067,10 +4299,27 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                         n += snprintf(desc + n, sizeof(desc) - n, " C%d[b%u f%u p%u]", i, color[i]->base, color[i]->format, color[i]->pitch);
                 if (depth)
                     n += snprintf(desc + n, sizeof(desc) - n, " D[b%u p%u]", depth->base, depth->pitch);
+                // The clears it takes: load ops ("clear C0"), and those drawn
+                // inside it with their rectangles ("in-pass D 1280x720@0,0").
+                std::string clears;
+                for (int i = 0; i < 4; i++)
+                    if (color[i] && colors[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+                        clears += std::format(" clear C{}", i);
+                if (depth && ds.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR)
+                    clears += " clear D";
+                for (const PendingClear& pc : inPass)
+                {
+                    int slot = -1;
+                    for (int i = 0; i < 4; i++)
+                        if (color[i] == pc.rt)
+                            slot = i;
+                    clears += std::format(" in-pass {} {}x{}@{},{}", pc.rt == depth ? std::string("D") : std::format("C{}", slot),
+                        pc.rect.extent.width, pc.rect.extent.height, pc.rect.offset.x, pc.rect.offset.y);
+                }
                 vkCmdResetQueryPool(s_cmd, s_passQueries, s_passQueryNext, 2);
                 vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_passQueries, s_passQueryNext);
                 GapCounters now{ s_stats.resolves, s_stats.uploads, s_stats.submits, writewatch::GetGuardStats().uploadBytes };
-                s_passInfos.push_back({ desc, 0, s_slot, s_passQueryNext, uint32_t(now.resolves - s_gapLast.resolves),
+                s_passInfos.push_back({ std::string(desc) + clears, 0, s_slot, s_passQueryNext, uint32_t(now.resolves - s_gapLast.resolves),
                     uint32_t(now.uploads - s_gapLast.uploads), uint32_t(now.submits - s_gapLast.submits), (now.shadowBytes - s_gapLast.shadowBytes) / 1024 });
                 s_gapLast = now;
                 s_passQueryNext += 2;
@@ -4107,6 +4356,45 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 }
                 VkClearRect cr{ pc.rect, 0, 1 };
                 vkCmdClearAttachments(s_cmd, 1, &ca, 1, &cr);
+            }
+            // NFSMW_UNTILED_AREA_VERIFY: the pass is drawn again into its
+            // targets' twins when it ends (TwinReplay), from the clears it
+            // took; its draws record their state afresh for that. A pass on a
+            // twinned target with one that has none (or is lent to textures)
+            // can't be: those twins stop being compared.
+            if (s_uaVerify)
+            {
+                bool all = true, any = false;
+                for (RenderTarget* rt : { color[0], color[1], color[2], color[3], depth })
+                    if (rt)
+                    {
+                        const bool ok = rt->twinOk && !rt->shared;
+                        all = all && ok;
+                        any = any || rt->twinOk;
+                    }
+                if (all)
+                {
+                    s_twinActive = true;
+                    std::copy(color, color + 4, s_twin.color);
+                    s_twin.depth = depth;
+                    s_twin.w = w;
+                    s_twin.h = h;
+                    s_twin.area = s_passArea;
+                    s_twin.clears = std::move(taken);
+                    s_twin.ops.clear();
+                    s_stateEpoch++;
+                    s_twinCounts.passes++;
+                }
+                else if (any)
+                    for (RenderTarget* rt : { color[0], color[1], color[2], color[3], depth })
+                        if (rt && rt->twinOk)
+                        {
+                            rt->twinOk = false;
+                            s_twinCounts.dropped++;
+                            LogOnce((0x3Dull << 56) | (uint64_t(rt->base) << 24) | (uint64_t(rt->pitch) << 1) | uint64_t(rt->depth),
+                                "untiled area verify: frame %llu target b%u p%u%s drawn in a pass with a target without a twin: no longer compared",
+                                (unsigned long long)s_frame, rt->base, rt->pitch, rt->depth ? " (depth)" : "");
+                        }
             }
         }
 
@@ -5556,6 +5844,8 @@ void main()
             // frame it was last checked in.
             std::vector<uint64_t> verifyHashes;
             uint64_t verifyFrame = 0;
+            // Sampled instead while set (gpu/texture_override.h).
+            struct OverrideImage* overrideImage = nullptr;
         };
         void LoadScaledTexture(Texture& t, uint32_t base, uint32_t pitchBlocks, uint32_t endian);
         // Deferred shadow resolves (see ShadowLend): before `t`'s own image is
@@ -5934,14 +6224,174 @@ void main()
             return slot;
         }
 
+        // A texture override on the GPU (gpu/texture_override.h):
+        // BC as it came in, or RGBA8 with a full mip chain. Kept
+        // (views too) until the texture pack unloads or another
+        // minimap file takes over (EvictOverrides).
+        struct OverrideImage
+        {
+            Image image;
+            VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+            uint32_t levels = 1, generation = 0;
+            std::unordered_map<uint32_t, VkImageView> views;  // by swizzle
+        };
+        // By texture_override::Image::id (null: the load failed).
+        std::unordered_map<uint64_t, std::unique_ptr<OverrideImage>>
+            s_overrides;
+        uint32_t s_minimapGeneration = 1;
+
+        // Uploads level 0 through the ring in
+        // bands, then blits the mips (RGBA only).
+        OverrideImage* LoadOverride(const texture_override::Image& src)
+        {
+            // Tried only once: a failed load stays
+            // null (EvictOverrides drops it).
+            auto [it, added] = s_overrides.try_emplace(src.id);
+            auto& slot = it->second;
+            if (!added)
+                return slot.get();
+            using F = texture_override::Format;
+            const uint32_t w = src.width, h = src.height;
+            const bool bc = src.format != F::Rgba8;
+            // A row of texels (of 4x4 blocks for
+            // BC), and how many rows make the image.
+            const uint32_t blockBytes = src.format == F::Dxt1 ? 8 : 16;
+            const uint32_t rowBytes = bc ? (w + 3) / 4 * blockBytes : w * 4;
+            const uint32_t rowCount = bc ? (h + 3) / 4 : h, rowTexels = bc ? 4 : 1;
+            src.Decode();  // a DDS file gets decoded on its first draw
+            if (src.texels.size() < size_t(rowBytes) * rowCount)
+                return nullptr;
+            auto ovr = std::make_unique<OverrideImage>();
+            ovr->generation = src.generation;
+            ovr->format = src.format == F::Dxt1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
+                : src.format == F::Dxt3       ? VK_FORMAT_BC2_UNORM_BLOCK
+                : src.format == F::Dxt5       ? VK_FORMAT_BC3_UNORM_BLOCK
+                                              : VK_FORMAT_R8G8B8A8_UNORM;
+            ovr->levels = bc ? 1 : 32 - uint32_t(__builtin_clz(std::max(w, h)));
+            const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | (bc ? 0 : VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            ovr->image = CreateImage(VK_IMAGE_TYPE_2D, ovr->format, { w, h, 1 }, 1, usage,
+                VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, ovr->levels, nullptr,
+                nullptr, true);
+            if (!ovr->image.image)
+            {
+                fprintf(stderr, "[mods] Texture override: can't create a %ux%u image\n",
+                    w, h);
+                src.Release();
+                return nullptr;
+            }
+            const uint32_t band = std::max<uint32_t>(1, uint32_t((8u << 20) / rowBytes));
+            bool first = true;
+            for (uint32_t r = 0; r < rowCount; r += band)
+            {
+                const uint32_t rows = std::min(band, rowCount - r), y = r * rowTexels;
+                VkDeviceSize staging = RingAllocate(VkDeviceSize(rowBytes) * rows);
+                if (staging == ~VkDeviceSize(0))
+                {
+                    fprintf(stderr,
+                        "[mods] Texture override: can't upload a %ux%u image\n", w, h);
+                    DestroyImage(ovr->image);
+                    src.Release();
+                    return nullptr;
+                }
+                memcpy(s_ringHost + staging, src.texels.data() + size_t(r) * rowBytes,
+                    size_t(rowBytes) * rows);
+                EndPass();
+                Begin();
+                if (first)
+                    ToGeneral(ovr->image.image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+                first = false;
+                StepBegin(gpu::markers::Kind::Upload, "texture override %ux%u, from row %u",
+                    w, h, y);
+                VkBufferImageCopy region{};
+                region.bufferOffset = staging;
+                region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                region.imageOffset = { 0, int32_t(y), 0 };
+                region.imageExtent = { w, std::min(rows * rowTexels, h - y), 1 };
+                vkCmdCopyBufferToImage(s_cmd, s_ring, ovr->image.image,
+                    VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+            }
+            for (uint32_t level = 1; level < ovr->levels; level++)
+            {
+                FullBarrier();
+                VkImageBlit blit{};
+                blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1 };
+                auto extent = [&](uint32_t l) {
+                    return VkOffset3D{ int32_t(std::max(w >> l, 1u)),
+                        int32_t(std::max(h >> l, 1u)), 1 };
+                };
+                blit.srcOffsets[1] = extent(level - 1);
+                blit.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1 };
+                blit.dstOffsets[1] = extent(level);
+                vkCmdBlitImage(s_cmd, ovr->image.image, VK_IMAGE_LAYOUT_GENERAL,
+                    ovr->image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit,
+                    VK_FILTER_LINEAR);
+            }
+            FullBarrier();
+            SubmitIfStarving();
+            src.Release();  // copied to the ring, the GPU image is our copy now
+            slot = std::move(ovr);
+            return slot.get();
+        }
+
+        // Sampled with its own mips, linear in between.
+        VkSampler OverrideSampler(xenos::xe_gpu_texture_fetch_t f,
+            const OverrideImage& ovr)
+        {
+            f.mip_filter = xenos::TextureFilter::kLinear;
+            f.mip_min_level = 0;
+            return GetSampler(f, ovr.levels - 1);
+        }
+
         VkImageView LendView(PooledDepth& d, uint32_t swizzle);
+        VkImageView ComponentView(VkImage image, VkFormat format, VkImageViewType type,
+            uint32_t layers, uint32_t swizzle, const void* next = nullptr);
         VkImageView TextureView(Texture& t, uint32_t swizzle)
         {
+            if (t.overrideImage)
+            {
+                // Texels of an 8888 guest land as B,G,R,A (swapped ARGB), so red
+                // in the fetch swizzle is blue in the override.
+                const bool bgra = t.format == VK_FORMAT_R8G8B8A8_UNORM && t.convert == 0;
+                auto& view = t.overrideImage->views[swizzle | uint32_t(bgra) << 12];
+                if (!view)
+                {
+                    uint32_t s = swizzle;
+                    if (bgra)
+                        for (uint32_t i = 0; i < 4; i++)
+                        {
+                            const uint32_t c = (swizzle >> (3 * i)) & 7;
+                            if (c == 0 || c == 2)
+                                s ^= (c ^ (2 - c)) << (3 * i);
+                        }
+                    const OverrideImage& ovr = *t.overrideImage;
+                    view = ComponentView(ovr.image.image, ovr.format,
+                        VK_IMAGE_VIEW_TYPE_2D, 1, s);
+                }
+                return view;
+            }
             if (t.lend)
                 return LendView(*t.lend, swizzle);
             auto& view = t.views[swizzle];
             if (view)
                 return view;
+            // Sampled only (the format of a storable scaled
+            // texture doesn't have to support storage).
+            VkImageViewUsageCreateInfo usage{
+                VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, nullptr,
+                VK_IMAGE_USAGE_SAMPLED_BIT };
+            const VkImageViewType type = t.cube ? VK_IMAGE_VIEW_TYPE_CUBE
+                : t.volume ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
+            view = ComponentView(t.image.image, t.format, type, t.cube ? 6u : 1u, swizzle,
+                t.storeView ? &usage : nullptr);
+            return view;
+        }
+
+        // A view with the swizzle from the fetch constant.
+        VkImageView ComponentView(VkImage image, VkFormat format, VkImageViewType type,
+            uint32_t layers, uint32_t swizzle, const void* next)
+        {
             auto comp = [](uint32_t s) {
                 switch (s & 7)
                 {
@@ -5954,15 +6404,15 @@ void main()
                 default: return VK_COMPONENT_SWIZZLE_IDENTITY;
                 }
             };
-            // Sampled only (a storable scaled texture's format need not support storage).
-            VkImageViewUsageCreateInfo usage{ VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, nullptr, VK_IMAGE_USAGE_SAMPLED_BIT };
             VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-            vci.pNext = t.storeView ? &usage : nullptr;
-            vci.image = t.image.image;
-            vci.viewType = t.cube ? VK_IMAGE_VIEW_TYPE_CUBE : t.volume ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
-            vci.format = t.format;
+            vci.pNext = next;
+            vci.image = image;
+            vci.viewType = type;
+            vci.format = format;
             vci.components = { comp(swizzle), comp(swizzle >> 3), comp(swizzle >> 6), comp(swizzle >> 9) };
-            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, t.cube ? 6u : 1u };
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                VK_REMAINING_MIP_LEVELS, 0, layers };
+            VkImageView view;
             Check(vkCreateImageView(s_dev, &vci, nullptr, &view), "vkCreateImageView(texture)");
             return view;
         }
@@ -6444,6 +6894,25 @@ void main()
                         }
                     }
                     t.uploaded = true;
+                    t.overrideImage = nullptr;
+                    std::shared_ptr<const texture_override::Image> image;
+                    if (layers == 1 && !volume)
+                        image = texture_override::Find(base, width, height,
+                            s_sharedHost + base, size);
+                    if (image)
+                        switch (format)
+                        {
+                        // The override reads as RGBA: only guests that land as
+                        // RGBA/BGRA keep the swizzle right. Guards against files from
+                        // other mods (HD HUD: only DXT and 8888).
+                        case 3: case 4: case 6: case 14:
+                        case 15: case 18: case 19: case 20:
+                            t.overrideImage = LoadOverride(*image);
+                            break;
+                        default:
+                            fprintf(stderr, "[mods] Texture override: skipped %08X, "
+                                "guest format %u\n", base, format);
+                        }
                     writewatch::Watch(base, size);
                     GuardGpu(base, size, false, "texture", true);  // the untile runs later
                     if (mipSize)
@@ -6462,6 +6931,8 @@ void main()
             }
             if (out && !t.scaled)
                 out->texture = &t;
+            if (t.overrideImage)
+                sampler = OverrideSampler(f, *t.overrideImage);
             return TextureView(t, f.swizzle);
         }
 
@@ -7254,6 +7725,17 @@ void main()
                         }
                         break;
                     }
+            // NFSMW_LOG_UNTILED_AREA=1: each distinct pending clear (its
+            // target and rectangle, joined to the last one as above), once.
+            if (s_logUntiledArea)
+            {
+                uint64_t key = (uint64_t(rt->base) << 20) ^ (uint64_t(rt->pitch) << 1) ^ uint64_t(rt->depth);
+                for (int32_t v : { rect.offset.x, rect.offset.y, int32_t(rect.extent.width), int32_t(rect.extent.height) })
+                    key = key * 0x9E3779B97F4A7C15ull + uint64_t(uint32_t(v));
+                LogOnce((0x3Cull << 56) | (key & 0x00FFFFFFFFFFFFFFull), "pending clear: frame %llu target b%u p%u%s (host %ux%u%s): %ux%u@%d,%d",
+                    (unsigned long long)s_frame, rt->base, rt->pitch, rt->depth ? " (depth)" : "", rt->width, rt->height, rt->wide ? ", wide" : "",
+                    rect.extent.width, rect.extent.height, rect.offset.x, rect.offset.y);
+            }
             // A newer clear covering an older one replaces it.
             std::erase_if(s_pendingClears, [&](const PendingClear& pc) { return pc.rt == rt && Contains(rect, pc.rect); });
             s_pendingClears.push_back({ rt, rect, ca.clearValue });
@@ -7553,8 +8035,21 @@ void main()
         // an Intel UHD 620 measured 4.4-5 ms less GPU time a frame in menus
         // and 1.4-2.9 ms in races; 0 off, alt: in odd 120-frame [perf]
         // windows only, for A/B in one run) where the device samples its
-        // depth format with linear filtering. Elsewhere (Linux, SteamOS)
-        // it stays off until measured there.
+        // depth format with linear filtering. On desktop Linux on by default
+        // with Turnip (the Steam Frame) and with RADV on a Steam Deck
+        // (ShadowDeferForDevice; gpu/shadow_defer_default.h): on the Frame at
+        // 1x the start line's GPU executing -0.58 ms (-6.2 %), the city drive
+        // +0.22 fps, at 2x the city +0.88 fps, the run ranges apart,
+        // NFSMW_SHADOW_VERIFY 0 texels differ in 11,432 resolves; at 2x +17
+        // [hitch] lines in the city at the same late-frame rate
+        // (measured on a Steam Frame, 2026-11-28). On a Steam Deck OLED
+        // handheld GPU executing -0.41 ms (-3.6 %), apart in 16 of 16 runs,
+        // no fps change, hitches no worse pooled; at 1080 +1.11 fps (+2.0 %),
+        // apart, the same clock and watts, one run of 5 with 9 [hitch] lines
+        // at its heaviest moment; 0 texels differ in 16,940 resolves
+        // (measured 2026-11-28; the LCD Deck not measured, the same APU family
+        // and driver). The Steam Machine (RADV, no gain measured), other Linux
+        // machines and drivers: off until measured there.
         // NFSMW_SHADOW_VERIFY=1: each deferred resolve also runs (so the
         // texture's own image holds the resolve's texels) and a compute pass
         // compares every texel with the lent depth image; the [shadow] line
@@ -7565,10 +8060,24 @@ void main()
 #else
         constexpr int kShadowDeferDefault = 0;
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+        // Off until the device is known: ShadowDeferForDevice (Initialize,
+        // before the first frame) turns it on with Turnip or with RADV on a
+        // Steam Deck. The variable wins.
+        int s_shadowDefer = gpu::ShadowDeferValue(std::getenv("NFSMW_SHADOW_DEFER"), kShadowDeferDefault);
+        void ShadowDeferForDevice(uint32_t driverId)
+        {
+            const bool deck = video::ThisSteamDevice() == video::SteamDevice::Deck;
+            s_shadowDefer = gpu::ShadowDeferValue(std::getenv("NFSMW_SHADOW_DEFER"), gpu::ShadowDeferDefault(driverId, deck));
+            fprintf(stderr, "[renderer] shadow defer %s (%s; NFSMW_SHADOW_DEFER overrides)\n",
+                s_shadowDefer == 2 ? "alt" : s_shadowDefer ? "on" : "off", gpu::ShadowDeferWhy(driverId, deck));
+        }
+#else
         const int s_shadowDefer = [] {
             const char* v = std::getenv("NFSMW_SHADOW_DEFER");
             return !v ? kShadowDeferDefault : std::strcmp(v, "alt") == 0 ? 2 : v[0] == '1' ? 1 : 0;
         }();
+#endif
         const bool s_shadowVerify = [] { const char* v = std::getenv("NFSMW_SHADOW_VERIFY"); return v && v[0] == '1'; }();
         bool ShadowDeferOn()
         {
@@ -7602,7 +8111,22 @@ void main()
         // fetch), guest parts superseded by the same resolve again or dropped
         // for a CPU store; NFSMW_SHADOW_VERIFY's counts.
         struct LendCounts { uint64_t deferred, fresh, copies, textureRuns, guestRuns, vertexRuns, superseded, cpuDropped; } s_lendCounts{};
+        // NFSMW_SHADOW_COPY (LendTargetWrite): a lent target drawn into again
+        // goes on in a copy of its image; both resolves stay deferred. On
+        // Windows on by default with the Intel integrated-GPU profile
+        // (PassDefaultsForDevice; gpu/shadow_copy_default.h): on a UHD 620
+        // in the race's HIGH scene -1.33 ms GPU executing and +0.96 fps, 5
+        // runs an arm with their ranges apart, no added hitches, the copy
+        // check 0 depth and 0 stencil texels differ in 3,284 copies; the LOW
+        // scene not measured (a ThinkPad T14, 2026-11-28). Off
+        // everywhere else (on an M1 Pro the copy cost what the resolve did;
+        // Linux, Intel's included, unmeasured). The variable wins.
+#ifdef _WIN32
+        bool s_shadowCopy = gpu::ShadowCopyOn(std::getenv("NFSMW_SHADOW_COPY"), false);
+#else
         const bool s_shadowCopy = [] { const char* v = std::getenv("NFSMW_SHADOW_COPY"); return v && v[0] == '1'; }();
+#endif
+        const bool s_shadowCopyMutate = [] { const char* v = std::getenv("NFSMW_SHADOW_COPY_VERIFY_MUTATE"); return v && v[0] == '1'; }();
 
         VkImageView LendView(PooledDepth& d, uint32_t swizzle)
         {
@@ -7779,6 +8303,113 @@ void main()
             s_lendCounts.fresh++;
         }
 
+        // NFSMW_SHADOW_VERIFY with NFSMW_SHADOW_COPY (or a direct shadow
+        // sample's snapshot): right after the copy, before anything draws into
+        // it, a compute pass compares the copy with the image it was copied
+        // from, texel by texel: the depth's float bits and the stencil.
+        const char* kShadowCopyVerifyGlsl = R"(#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D depthFrom;
+layout(set = 0, binding = 1) uniform texture2D depthCopy;
+layout(set = 0, binding = 2) uniform utexture2D stencilFrom;
+layout(set = 0, binding = 3) uniform utexture2D stencilCopy;
+layout(std430, set = 0, binding = 4) buffer Counts { uint compared, depthDiffer, stencilDiffer; } c;
+layout(push_constant) uniform P { uint width, height; } p;
+void main()
+{
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x >= p.width || id.y >= p.height) return;
+    uint a = floatBitsToUint(texelFetch(depthFrom, ivec2(id), 0).r);
+    uint b = floatBitsToUint(texelFetch(depthCopy, ivec2(id), 0).r);
+    uint sa = texelFetch(stencilFrom, ivec2(id), 0).r;
+    uint sb = texelFetch(stencilCopy, ivec2(id), 0).r;
+    atomicAdd(c.compared, 1u);
+    if (a != b) atomicAdd(c.depthDiffer, 1u);
+    if (sa != sb) atomicAdd(c.stencilDiffer, 1u);
+}
+)";
+        VkPipeline s_shadowCopyVerifyPipeline = VK_NULL_HANDLE;
+        VkPipelineLayout s_shadowCopyVerifyLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout s_shadowCopyVerifySetLayout = VK_NULL_HANDLE;
+        VkBuffer s_shadowCopyVerifyBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory s_shadowCopyVerifyMemory = VK_NULL_HANDLE;
+        volatile uint32_t* s_shadowCopyVerifyCounts = nullptr;  // (GPU) texels compared, depth differ, stencil differ
+        uint64_t s_shadowCopyVerifyRuns = 0;                     // copies compared
+        // Draws into a 1600-pitch depth target (the sun shadow map's) with
+        // the stencil test on, and all draws into one (NFSMW_SHADOW_VERIFY
+        // only): whether the copy's stencil matters to the cars' pass.
+        uint64_t s_shadowTargetDraws = 0, s_shadowTargetStencilDraws = 0;
+
+        VkImageView StencilView(PooledDepth& d)
+        {
+            if (!d.stencilView)
+            {
+                VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+                vci.image = d.image.image;
+                vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                vci.format = d.format;
+                vci.subresourceRange = { VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
+                Check(vkCreateImageView(s_dev, &vci, nullptr, &d.stencilView), "vkCreateImageView(shadow copy verify stencil)");
+            }
+            return d.stencilView;
+        }
+
+        void ShadowCopyVerify(PooledDepth& from, PooledDepth& copy)
+        {
+            if (!s_shadowCopyVerifyPipeline)
+            {
+                VkDescriptorSetLayoutBinding b[5] = {
+                    { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                };
+                CreateComputePipeline(kShadowCopyVerifyGlsl, b, 5, 8, s_shadowCopyVerifySetLayout, s_shadowCopyVerifyLayout,
+                    s_shadowCopyVerifyPipeline, "");
+                VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+                bci.size = 256;
+                bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                Check(vkCreateBuffer(s_dev, &bci, nullptr, &s_shadowCopyVerifyBuffer), "vkCreateBuffer(shadow copy verify)");
+                VkMemoryRequirements req;
+                vkGetBufferMemoryRequirements(s_dev, s_shadowCopyVerifyBuffer, &req);
+                VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                Check(vkAllocateMemory(s_dev, &mai, nullptr, &s_shadowCopyVerifyMemory), "vkAllocateMemory(shadow copy verify)");
+                vkBindBufferMemory(s_dev, s_shadowCopyVerifyBuffer, s_shadowCopyVerifyMemory, 0);
+                void* map = nullptr;
+                Check(vkMapMemory(s_dev, s_shadowCopyVerifyMemory, 0, VK_WHOLE_SIZE, 0, &map), "vkMapMemory(shadow copy verify)");
+                memset(map, 0, 256);
+                s_shadowCopyVerifyCounts = static_cast<volatile uint32_t*>(map);
+                fprintf(stderr, "[renderer] NFSMW_SHADOW_VERIFY: each shadow depth copy is compared with its source (depth bits and stencil)%s\n",
+                    s_shadowCopyMutate ? " (NFSMW_SHADOW_COPY_VERIFY_MUTATE: each copy overwritten first, a test of the check)" : "");
+            }
+            EndPass();
+            Begin();
+            VkDescriptorImageInfo da{ VK_NULL_HANDLE, from.sampleView, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo db{ VK_NULL_HANDLE, copy.sampleView, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo sa{ VK_NULL_HANDLE, StencilView(from), VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo sb{ VK_NULL_HANDLE, StencilView(copy), VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorBufferInfo bi{ s_shadowCopyVerifyBuffer, 0, 16 };
+            VkWriteDescriptorSet w[5]{};
+            w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &da, nullptr, nullptr };
+            w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &db, nullptr, nullptr };
+            w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &sa, nullptr, nullptr };
+            w[3] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 3, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &sb, nullptr, nullptr };
+            w[4] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr };
+            s_stateEpoch++;
+            uint32_t size[2] = { std::min(from.width, copy.width), std::min(from.height, copy.height) };
+            StepBegin(gpu::markers::Kind::Compute, "NFSMW_SHADOW_VERIFY: a shadow depth copy compared with its source (%ux%u)", size[0], size[1]);
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_shadowCopyVerifyPipeline);
+            s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_shadowCopyVerifyLayout, 0, 5, w);
+            vkCmdPushConstants(s_cmd, s_shadowCopyVerifyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, size);
+            vkCmdDispatch(s_cmd, (size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+            FullBarrier();
+            s_shadowCopyVerifyRuns++;
+        }
+
         void LendTargetWrite(RenderTarget* rt, bool whole)
         {
             const bool lent = rt->shared && rt->shared.use_count() > 1;
@@ -7808,6 +8439,23 @@ void main()
                         rt->width, rt->height);
                     vkCmdCopyImage(s_cmd, old->image.image, VK_IMAGE_LAYOUT_GENERAL, rt->image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
                     FullBarrier();
+                    if (s_shadowVerify)
+                    {
+                        // NFSMW_SHADOW_COPY_VERIFY_MUTATE=1 (a test of the
+                        // check, with NFSMW_SHADOW_VERIFY only): the copy is
+                        // overwritten (depth 0.5, stencil 0x5A) before it is
+                        // compared, so the check must count texels that
+                        // differ. The cars' shadows are wrong with it.
+                        if (s_shadowCopyMutate)
+                        {
+                            const VkClearDepthStencilValue bad{ 0.5f, 0x5A };
+                            const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
+                            StepBegin(gpu::markers::Kind::Clear, "NFSMW_SHADOW_COPY_VERIFY_MUTATE: the depth copy overwritten (%ux%u)", rt->width, rt->height);
+                            vkCmdClearDepthStencilImage(s_cmd, rt->image.image, VK_IMAGE_LAYOUT_GENERAL, &bad, 1, &range);
+                            FullBarrier();
+                        }
+                        ShadowCopyVerify(*old, *rt->shared);
+                    }
                     s_lendCounts.copies++;
                     return;
                 }
@@ -7934,6 +8582,169 @@ void main()
             vkCmdDispatch(s_cmd, (t.width + 7) / 8, (t.height + 7) / 8, 1);
             FullBarrier();
             s_shadowVerifyRuns++;
+        }
+
+        // NFSMW_UNTILED_AREA_VERIFY: a rectangle of a target and of its twin,
+        // compared bit for bit (a depth target's depth alone), into running
+        // counts: texels compared, texels that differ, and the first one
+        // (the dispatch's tag, its x and y).
+        const char* kTwinCompareGlsl = R"(#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D target;
+layout(set = 0, binding = 1) uniform texture2D twin;
+layout(std430, set = 0, binding = 2) buffer Counts { uint compared, differ, firstSet, firstTag, firstX, firstY, samples, maxDiff; uint s[768]; } c;
+layout(push_constant) uniform P { int x0, y0; uint width, height, tag, depthOnly; } p;
+void main()
+{
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x >= p.width || id.y >= p.height) return;
+    ivec2 q = ivec2(p.x0, p.y0) + ivec2(id);
+    vec4 fa = texelFetch(target, q, 0), fb = texelFetch(twin, q, 0);
+    uvec4 a = floatBitsToUint(fa);
+    uvec4 b = floatBitsToUint(fb);
+    atomicAdd(c.compared, 1u);
+    bool same = p.depthOnly != 0u ? a.x == b.x : a == b;
+    if (!same)
+    {
+        atomicAdd(c.differ, 1u);
+        vec4 d = abs(fa - fb);
+        float m = p.depthOnly != 0u ? d.x : max(max(d.x, d.y), max(d.z, d.w));
+        atomicMax(c.maxDiff, floatBitsToUint(m));
+        if (atomicCompSwap(c.firstSet, 0u, 1u) == 0u)
+        {
+            c.firstTag = p.tag;
+            c.firstX = uint(q.x);
+            c.firstY = uint(q.y);
+        }
+        uint k = atomicAdd(c.samples, 1u);
+        if (k < 64u)
+        {
+            c.s[k * 12u + 0u] = p.tag;
+            c.s[k * 12u + 1u] = uint(q.x);
+            c.s[k * 12u + 2u] = uint(q.y);
+            for (uint i = 0u; i < 4u; i++)
+            {
+                c.s[k * 12u + 3u + i] = a[i];
+                c.s[k * 12u + 7u + i] = b[i];
+            }
+            c.s[k * 12u + 11u] = p.depthOnly;
+        }
+    }
+}
+)";
+        VkPipeline s_twinComparePipeline = VK_NULL_HANDLE;
+        VkPipelineLayout s_twinCompareLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout s_twinCompareSetLayout = VK_NULL_HANDLE;
+        VkBuffer s_twinCompareBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory s_twinCompareMemory = VK_NULL_HANDLE;
+        volatile uint32_t* s_twinCompareCounts = nullptr;  // (GPU) compared, differ, firstSet, firstTag, firstX, firstY, samples, maxDiff, 64 x 12 words
+
+        // Before a resolve reads `read` (host pixels) of `source`.
+        void TwinCompare(RenderTarget* source, const VkRect2D& read)
+        {
+            if (!source->twinOk || !read.extent.width || !read.extent.height)
+                return;
+            if (!s_twinComparePipeline)
+            {
+                VkDescriptorSetLayoutBinding b[3] = {
+                    { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                };
+                CreateComputePipeline(kTwinCompareGlsl, b, 3, 24, s_twinCompareSetLayout, s_twinCompareLayout, s_twinComparePipeline, "");
+                VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+                bci.size = 4096;
+                bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                Check(vkCreateBuffer(s_dev, &bci, nullptr, &s_twinCompareBuffer), "vkCreateBuffer(twin compare)");
+                VkMemoryRequirements req;
+                vkGetBufferMemoryRequirements(s_dev, s_twinCompareBuffer, &req);
+                VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                Check(vkAllocateMemory(s_dev, &mai, nullptr, &s_twinCompareMemory), "vkAllocateMemory(twin compare)");
+                vkBindBufferMemory(s_dev, s_twinCompareBuffer, s_twinCompareMemory, 0);
+                void* map = nullptr;
+                Check(vkMapMemory(s_dev, s_twinCompareMemory, 0, VK_WHOLE_SIZE, 0, &map), "vkMapMemory(twin compare)");
+                memset(map, 0, 4096);
+                s_twinCompareCounts = static_cast<volatile uint32_t*>(map);
+            }
+            EndPass();
+            Begin();
+            FullBarrier();
+            VkDescriptorImageInfo ai{ VK_NULL_HANDLE, source->sampleView, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo bi{ VK_NULL_HANDLE, source->twinSample, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorBufferInfo ci{ s_twinCompareBuffer, 0, 32 + 768 * 4 };
+            VkWriteDescriptorSet w[3]{};
+            w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ai, nullptr, nullptr };
+            w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &bi, nullptr, nullptr };
+            w[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ci, nullptr };
+            s_stateEpoch++;
+            StepBegin(gpu::markers::Kind::Compute, "NFSMW_UNTILED_AREA_VERIFY: target b%u p%u and its twin compared (%ux%u)", source->base, source->pitch,
+                read.extent.width, read.extent.height);
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_twinComparePipeline);
+            s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_twinCompareLayout, 0, 3, w);
+            const uint32_t pcv[6] = { uint32_t(read.offset.x), uint32_t(read.offset.y), read.extent.width, read.extent.height,
+                (source->base << 16) | (source->pitch << 1) | uint32_t(source->depth), source->depth ? 1u : 0u };
+            vkCmdPushConstants(s_cmd, s_twinCompareLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcv), pcv);
+            vkCmdDispatch(s_cmd, (read.extent.width + 7) / 8, (read.extent.height + 7) / 8, 1);
+            FullBarrier();
+            s_twinCounts.resolves++;
+            // NFSMW_UNTILED_AREA_VERIFY_DUMP=<frame>: in that frame, each
+            // 8-bit colour rectangle compared is also saved from the target
+            // and from its twin (build/twin-f<frame>-<n>-b<base>p<pitch>-
+            // <target|twin>.ppm; the GPU waited for once a rectangle).
+            static const int64_t dumpFrame = [] { const char* v = std::getenv("NFSMW_UNTILED_AREA_VERIFY_DUMP"); return v ? std::atoll(v) : -1; }();
+            static int dumped = 0;
+            if (int64_t(s_frame) == dumpFrame && !source->depth && source->vkFormat == VK_FORMAT_R8G8B8A8_UNORM && dumped < 16)
+            {
+                const VkDeviceSize one = VkDeviceSize(read.extent.width) * read.extent.height * 4;
+                VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+                bci.size = 2 * one;
+                bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                VkBuffer buf = VK_NULL_HANDLE;
+                Check(vkCreateBuffer(s_dev, &bci, nullptr, &buf), "vkCreateBuffer(twin dump)");
+                VkMemoryRequirements req;
+                vkGetBufferMemoryRequirements(s_dev, buf, &req);
+                VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                VkDeviceMemory mem = VK_NULL_HANDLE;
+                Check(vkAllocateMemory(s_dev, &mai, nullptr, &mem), "vkAllocateMemory(twin dump)");
+                vkBindBufferMemory(s_dev, buf, mem, 0);
+                StepBegin(gpu::markers::Kind::Copy, "NFSMW_UNTILED_AREA_VERIFY_DUMP: target b%u p%u and its twin read back (%ux%u)", source->base,
+                    source->pitch, read.extent.width, read.extent.height);
+                VkBufferImageCopy region{};
+                region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                region.imageOffset = { read.offset.x, read.offset.y, 0 };
+                region.imageExtent = { read.extent.width, read.extent.height, 1 };
+                vkCmdCopyImageToBuffer(s_cmd, source->image.image, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &region);
+                region.bufferOffset = one;
+                vkCmdCopyImageToBuffer(s_cmd, source->twin.image, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &region);
+                FullBarrier();
+                Flush();
+                Begin();
+                void* map = nullptr;
+                Check(vkMapMemory(s_dev, mem, 0, VK_WHOLE_SIZE, 0, &map), "vkMapMemory(twin dump)");
+                const uint8_t* px = static_cast<const uint8_t*>(map);
+                for (int k = 0; k < 2; k++)
+                {
+                    const std::string name = std::format("build/twin-f{}-{}-b{}p{}-{}.ppm", s_frame, dumped, source->base, source->pitch, k ? "twin" : "target");
+                    if (FILE* f = fopen(name.c_str(), "wb"))
+                    {
+                        fprintf(f, "P6\n%u %u\n255\n", read.extent.width, read.extent.height);
+                        for (VkDeviceSize i = 0; i < one; i += 4)
+                            fwrite(px + k * one + i, 1, 3, f);
+                        fclose(f);
+                    }
+                    fprintf(stderr, "[ua-verify] dump: %s (rectangle %ux%u@%d,%d)\n", name.c_str(), read.extent.width, read.extent.height, read.offset.x,
+                        read.offset.y);
+                }
+                vkUnmapMemory(s_dev, mem);
+                vkDestroyBuffer(s_dev, buf, nullptr);
+                vkFreeMemory(s_dev, mem, nullptr);
+                dumped++;
+            }
         }
 
         void Resolve()
@@ -8083,6 +8894,25 @@ void main()
                 {
                     EndPass();
                     Begin();
+                    // NFSMW_LOG_UNTILED_AREA=1: each distinct rectangle a
+                    // resolve reads from a target (host pixels, at screen
+                    // coordinates where untiled) and whether it clears, once.
+                    if (s_logUntiledArea)
+                    {
+                        auto [shiftX, shiftY] = TileShift();
+                        const int32_t x0 = source->scale.x.EdgeAt(r.x0 + shiftX), y0 = source->scale.y.EdgeAt(r.y0 + shiftY);
+                        const int32_t x1 = std::min(source->scale.x.EdgeAt(r.x1 + shiftX), int32_t(source->width));
+                        const int32_t y1 = std::min(source->scale.y.EdgeAt(r.y1 + shiftY), int32_t(source->height));
+                        uint64_t key = (uint64_t(source->base) << 20) ^ (uint64_t(source->pitch) << 1) ^ uint64_t(source->depth);
+                        for (int32_t v : { x0, y0, x1, y1, int32_t(copyControl.value & 0x300) })
+                            key = key * 0x9E3779B97F4A7C15ull + uint64_t(uint32_t(v));
+                        LogOnce((0x3Bull << 56) | (key & 0x00FFFFFFFFFFFFFFull),
+                            "resolve reads: frame %llu target b%u p%u%s (host %ux%u%s): %dx%d@%d,%d%s%s (guest rect (%d,%d)-(%d,%d), window offset %d,%d)",
+                            (unsigned long long)s_frame, source->base, source->pitch, source->depth ? " (depth)" : "", source->width, source->height,
+                            source->wide ? ", wide" : "", std::max(x1 - x0, 0), std::max(y1 - y0, 0), x0, y0,
+                            copyControl.color_clear_enable ? ", clears colour" : "", copyControl.depth_clear_enable ? ", clears depth" : "",
+                            r.x0, r.y0, r.x1, r.y1, -shiftX, -shiftY);
+                    }
                     // NFSMW_UNTILED_AREA: a resolve reading, inside what the
                     // untiled draws cut to their viewports could reach (their
                     // attachments' common size), past what they drew in the
@@ -8137,6 +8967,18 @@ void main()
                     }
                     EndPass();
                     Begin();
+                    // NFSMW_UNTILED_AREA_VERIFY: what this resolve reads, in
+                    // the target and in its twin (as above, clamped).
+                    if (s_uaVerify)
+                    {
+                        auto [shiftX, shiftY] = TileShift();
+                        auto texel = [](int32_t v, uint32_t size) { return std::clamp(v, 0, int32_t(size) - 1); };
+                        const int32_t x0 = texel(source->scale.x.EdgeAt(r.x0 + shiftX), source->width);
+                        const int32_t y0 = texel(source->scale.y.EdgeAt(r.y0 + shiftY), source->height);
+                        const int32_t x1 = texel(source->scale.x.EdgeAt(r.x1 + shiftX) - 1, source->width) + 1;
+                        const int32_t y1 = texel(source->scale.y.EdgeAt(r.y1 + shiftY) - 1, source->height) + 1;
+                        TwinCompare(source, VkRect2D{ { x0, y0 }, { uint32_t(x1 - x0), uint32_t(y1 - y0) } });
+                    }
                     ResolveConstants rc{};
                     rc.originX = r.x0;
                     rc.originY = r.y0;
@@ -10206,6 +11048,52 @@ void main()
             DestroyImage(t.image);
         }
 
+        // Frees overrides whose texture pack got unloaded, or whose minimap
+        // file was replaced by another one, once the GPU is done with them.
+        void EvictOverrides()
+        {
+            const uint32_t current = texture_override::MinimapGeneration();
+            const auto freedIds = texture_override::TakeFreed();
+            if (current == s_minimapGeneration && freedIds.empty())
+                return;
+            const bool newMinimap = current != s_minimapGeneration;
+            s_minimapGeneration = current;
+            const std::unordered_set<uint64_t> freed(freedIds.begin(), freedIds.end());
+            std::unordered_set<const OverrideImage*> old;
+            for (const auto& [id, ovr] : s_overrides)
+                if (ovr
+                    && (freed.contains(id)
+                        || (ovr->generation && ovr->generation != current)))
+                    old.insert(ovr.get());
+            // Null slots (failed loads) dont have a GPU image; for a minimap one the
+            // generation is unknown, so a new minimap file drops all of them.
+            std::erase_if(s_overrides, [&](const auto& e) {
+                return !e.second && (newMinimap || freed.contains(e.first));
+            });
+            if (old.empty())
+                return;
+            Flush();
+            for (auto& [key, t] : s_textures)
+                if (t->overrideImage && old.contains(t->overrideImage))
+                {
+                    t->overrideImage = nullptr;
+                    t->uploaded = false;  // (looked up again)
+                }
+            s_textureCache->generation++;
+            for (auto it = s_overrides.begin(); it != s_overrides.end();)
+            {
+                if (!it->second || !old.contains(it->second.get()))
+                {
+                    ++it;
+                    continue;
+                }
+                for (auto& [swizzle, view] : it->second->views)
+                    vkDestroyImageView(s_dev, view, nullptr);
+                DestroyImage(it->second->image);
+                it = s_overrides.erase(it);
+            }
+        }
+
         // Drops the cached textures `which` picks (the GPU idle); returns how many.
         template <typename Which>
         size_t DropTextures(Which which)
@@ -10524,9 +11412,22 @@ void main()
                     return;  // no picture to size it for: keep the scale
             }
             gpu::RenderScale want = WantedRenderScale(setting, regionW, regionH);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            // Split screen's cap is Auto's scale for the picture: the 1x
+            // entry's rows where Auto is that (s_autoOneX), else the
+            // budget's, as on the other systems (the #else).
+            gpu::RenderScale splitCap = want;
+            if (split)
+                splitCap = s_autoOneX ? video::AtMostScale(want, OneXAuto(regionW, regionH))
+                                      : video::SplitScreenScale(want, regionW, regionH, s_scaleBudget);
+            const bool splitCapped = !(splitCap == want);
+            if (splitCapped)
+                want = splitCap;
+#else
             const bool splitCapped = split && !(video::SplitScreenScale(want, regionW, regionH, s_scaleBudget) == want);
             if (splitCapped)
                 want = video::SplitScreenScale(want, regionW, regionH, s_scaleBudget);
+#endif
             if (want == s_renderScale)
             {
                 s_resolutionSetting = setting;
@@ -10623,7 +11524,8 @@ void main()
         // Fewer and lighter passes on an Intel integrated GPU (see
         // kFewerPasses): the values the initializers above give with both on,
         // for each variable not set, and what is derived from them; but the
-        // pass barrier stays at level 0 there (see s_passBarrierLevel).
+        // pass barrier stays at level 0 there (see s_passBarrierLevel). And
+        // the deferred shadow map's copy (see s_shadowCopy).
         void PassDefaultsForDevice()
         {
             if (!s_vk->integratedGpuDefaults)
@@ -10644,6 +11546,9 @@ void main()
                 "untiled area %s, barrier level %u (an Intel integrated GPU; NFSMW_* variables override)\n",
                 s_passMerge, s_clearFlushRect ? "on" : "off", s_directCube ? "on" : "off", s_fusePartial ? "on" : "off",
                 s_untiledArea ? "on" : "off", s_passBarrierLevel);
+            s_shadowCopy = gpu::ShadowCopyOn(std::getenv("NFSMW_SHADOW_COPY"), true);
+            fprintf(stderr, "[renderer] shadow copy %s (an Intel integrated GPU: a deferred shadow map drawn into again goes on in a copy; "
+                "NFSMW_SHADOW_COPY overrides)\n", s_shadowCopy ? "on" : "off");
         }
 #endif
     }
@@ -10706,12 +11611,23 @@ void main()
 #ifdef _WIN32
         PassDefaultsForDevice();  // before anything reads them
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+        {
+            VkPhysicalDeviceProperties props;
+            vkGetPhysicalDeviceProperties(s_vk->physical, &props);
+            ShadowDeferForDevice(DriverId(props));  // before the first frame
+        }
+#endif
         {
             VkPhysicalDeviceProperties props;
             vkGetPhysicalDeviceProperties(s_vk->physical, &props);
             ReadRenderScale(props);
             const char* split = std::getenv("NFSMW_SPLIT_MEMORY");
             s_splitMemory = split ? split[0] == '1' : props.limits.maxStorageBufferRange < kSharedSize;
+            const char* xmulBits = std::getenv("NFSMW_XMUL_BITS");
+            s_xmulBits = xmulBits ? xmulBits[0] == '1' : DriverId(props) == uint32_t(VK_DRIVER_ID_MESA_TURNIP);
+            fprintf(stderr, "[renderer] SM3 multiply: zero test on the %s (%s)\n", s_xmulBits ? "exponent bits" : "float value",
+                xmulBits ? "NFSMW_XMUL_BITS" : "the default for this driver");
             if (s_splitMemory)
                 fprintf(stderr, "[renderer] guest memory bound as 4 parts of %llu MB (storage buffers bind up to %u MB here)\n",
                     (unsigned long long)(kSharedPart >> 20), props.limits.maxStorageBufferRange >> 20);
@@ -10811,6 +11727,12 @@ void main()
         if (s_untiledArea)
             fprintf(stderr, "[renderer] NFSMW_UNTILED_AREA%s: untiled passes load and store their draws' guest viewport, not the whole target\n",
                 s_untiledArea == 2 ? "=alt (every other [perf] window)" : "");
+        if (s_uaVerify)
+            fprintf(stderr, "[renderer] NFSMW_UNTILED_AREA_VERIFY%s (a test): every pass drawn again into twin targets %s, each resolve's "
+                "rectangle compared between them%s\n", s_uaVerify == 2 ? "=same" : s_uaVerify == 3 ? "=exact" : s_uaVerify == 4 ? "=clears" : "",
+                s_uaVerify == 1 ? "as NFSMW_UNTILED_AREA=0 draws it" : s_uaVerify == 2 ? "with the targets' scissors, over the whole target, every clear inside"
+                    : s_uaVerify == 4 ? "with the targets' scissors and area, every clear inside" : "as the targets are drawn (the control)",
+                s_untiledArea == 1 ? "" : " (NFSMW_UNTILED_AREA isn't on: nothing to compare against)");
         CreateGpuMarkers();
         std::thread(CompletionThread).detach();
         if (s_imagePool)
@@ -11296,6 +12218,16 @@ void main()
         {
             auto di = Reg<reg::RB_DEPTH_INFO>();
             depth = GetTarget(di.depth_base, uint32_t(di.depth_format), true, pitch);
+            if (s_shadowVerify && depth && depth->pitch == 1600)
+            {
+                s_shadowTargetDraws++;
+                if (depthControl.stencil_enable)
+                {
+                    s_shadowTargetStencilDraws++;
+                    LogOnce((0x5Cull << 56) | 0x1600, "NFSMW_SHADOW_VERIFY: a draw into the 1600-pitch depth target (b%u) stencil-tests (depth control %08X)",
+                        depth->base, depthControl.value);
+                }
+            }
         }
         if (!depth && writeMask == 0)
             return;  // nothing visible (memexport-only draws are not supported yet)
@@ -12432,6 +13364,36 @@ void main()
                     "(VTE %03X, clip control %08X): not clamped to its viewport", vte.value & 0xFFF, clipCntl.value);
             }
         }
+        // NFSMW_UNTILED_AREA_VERIFY: this draw's scissor in the twins, as
+        // NFSMW_UNTILED_AREA=0 sets it: an untiled draw cut to its viewport
+        // (outside split screen, where both cut) gets the whole target, a
+        // counted one the pixels of its viewport inside that (the rule
+        // above). =same: the target's own.
+        VkRect2D twinScissor = drawScissor;
+        const bool twinWhole = s_uaVerify == 1 && untiledPass && untiledWhy == 0 && !SplitFrame();
+        if (twinWhole)
+        {
+            twinScissor = HostRect(scale, 0, 0, int32_t(w), int32_t(h));
+            s_twinCounts.wholeScissors++;
+            if (zpdCount && (vte.value & 0xF) == 0xF && !clipCntl.clip_disable)
+            {
+                const float fx = float(scaleX), fy = float(scaleY), ax = std::fabs(sx), ay = std::fabs(sy);
+                const float vx0 = (ox - ax) * fx, vx1 = (ox + ax) * fx, vy0 = (oy - ay) * fy, vy1 = (oy + ay) * fy;
+                const float lx = float(twinScissor.offset.x), hx = lx + float(twinScissor.extent.width);
+                const float ly = float(twinScissor.offset.y), hy = ly + float(twinScissor.extent.height);
+                auto edge = [](float v, float lo, float hi) { return int32_t(std::fmax(lo, std::fmin(std::ceil(v - 0.5f), hi))); };
+                const int32_t cx0 = edge(vx0, lx, hx), cx1 = edge(vx1, lx, hx), cy0 = edge(vy0, ly, hy), cy1 = edge(vy1, ly, hy);
+                twinScissor = { { cx0, cy0 }, { uint32_t(std::max(cx1 - cx0, 0)), uint32_t(std::max(cy1 - cy0, 0)) } };
+                if (memcmp(&twinScissor, &drawScissor, sizeof(VkRect2D)) != 0)
+                {
+                    s_twinCounts.countedDiffer++;
+                    LogOnce((0x3Eull << 56) | 1, "untiled area verify: frame %llu: a counted draw's scissor %ux%u@%d,%d would be %ux%u@%d,%d with "
+                        "NFSMW_UNTILED_AREA=0 (its samples counted differently)", (unsigned long long)s_frame, drawScissor.extent.width,
+                        drawScissor.extent.height, drawScissor.offset.x, drawScissor.offset.y, twinScissor.extent.width, twinScissor.extent.height,
+                        twinScissor.offset.x, twinScissor.offset.y);
+                }
+            }
+        }
         if (s_passBarrier >= 2)
             LendVertexCheck(pc.indexAddress, pc.indexAddress ? count << (src.is32 ? 2 : 1) : 0);
             VertexBarrierIfNeeded(layout.vsMasks, pc.indexAddress, pc.indexAddress ? count << (src.is32 ? 2 : 1) : 0);
@@ -12439,6 +13401,24 @@ void main()
         if (s_profiling && !s_passInfos.empty())
         {
             PassInfo& pi = s_passInfos.back();
+            // (PassInfo's lrz fields, from this draw's pipeline key.)
+            if (key.depthFormat)
+            {
+                reg::RB_DEPTHCONTROL dc{};
+                dc.value = key.depthControl;
+                const bool zWrite = dc.z_enable && dc.z_write_enable;
+                const uint32_t zfunc = uint32_t(dc.zfunc);
+                bool blends = false;
+                for (int i = 0; i < 4; i++)
+                {
+                    const uint32_t m = (key.colorMask >> (4 * i)) & 0xF;
+                    blends = blends || (key.colorFormats[i] && m && (key.blend[i] != ~0u || m != 0xF));
+                }
+                if (zWrite && (zfunc == 7 || zfunc == 5) && pi.lrzAlways < 0)
+                    pi.lrzAlways = int32_t(pi.draws);
+                if (zWrite && blends && pi.lrzBlend < 0)
+                    pi.lrzBlend = int32_t(pi.draws);
+            }
             if (pi.draws++ < 3)
                 pi.desc += std::format(" [vs_{:016x} ps_{:016x} n{}]", s_vs->hash, s_ps->hash, vertexCount);
         }
@@ -13328,15 +14308,24 @@ void main()
             bound = BoundState{};
             bound.epoch = s_stateEpoch;
         }
+        // NFSMW_UNTILED_AREA_VERIFY: each command recorded below for the
+        // pass's twins too (TwinReplay), the same but the draw's scissor.
+        // (Kept only while a twin records: nothing is allocated otherwise.)
+        auto twinOp = [](auto&& f) {
+            if (s_twinActive)
+                s_twin.ops.emplace_back(std::forward<decltype(f)>(f));
+        };
         if (fresh || bound.pipeline != pipeline)
         {
             vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound.pipeline = pipeline;
+            twinOp([pipeline] { vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline); });
         }
         if (fresh || memcmp(&bound.viewport, &viewport, sizeof(viewport)) != 0)
         {
             vkCmdSetViewport(s_cmd, 0, 1, &viewport);
             bound.viewport = viewport;
+            twinOp([viewport] { vkCmdSetViewport(s_cmd, 0, 1, &viewport); });
         }
         // The scissor and the push constants are recorded through these, so
         // the bound state always follows what was recorded: the edge-bar
@@ -13349,6 +14338,9 @@ void main()
         auto pushConstants = [&](const DrawConstants& c) {
             vkCmdPushConstants(s_cmd, layout.pipeline, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(c), &c);
             bound.pc = c;
+            twinOp([c, pl = layout.pipeline] {
+                vkCmdPushConstants(s_cmd, pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(c), &c);
+            });
         };
         if (fresh || memcmp(&bound.scissor, &scissor, sizeof(scissor)) != 0)
             setScissor(scissor);
@@ -13365,6 +14357,14 @@ void main()
             vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_BIT, front.stencilref);
             vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_BACK_BIT, back.stencilref);
             memcpy(bound.stencil, stencil, sizeof(stencil));
+            twinOp([st = std::to_array(stencil)] {
+                vkCmdSetStencilCompareMask(s_cmd, VK_STENCIL_FACE_FRONT_BIT, st[0]);
+                vkCmdSetStencilCompareMask(s_cmd, VK_STENCIL_FACE_BACK_BIT, st[1]);
+                vkCmdSetStencilWriteMask(s_cmd, VK_STENCIL_FACE_FRONT_BIT, st[2]);
+                vkCmdSetStencilWriteMask(s_cmd, VK_STENCIL_FACE_BACK_BIT, st[3]);
+                vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_FRONT_BIT, st[4]);
+                vkCmdSetStencilReference(s_cmd, VK_STENCIL_FACE_BACK_BIT, st[5]);
+            });
         }
         float blendConstants[4] = { RegF(XE_GPU_REG_RB_BLEND_RED), RegF(XE_GPU_REG_RB_BLEND_GREEN),
             RegF(XE_GPU_REG_RB_BLEND_BLUE), RegF(XE_GPU_REG_RB_BLEND_ALPHA) };
@@ -13372,6 +14372,7 @@ void main()
         {
             vkCmdSetBlendConstants(s_cmd, blendConstants);
             memcpy(bound.blend, blendConstants, sizeof(blendConstants));
+            twinOp([b = std::to_array(blendConstants)] { vkCmdSetBlendConstants(s_cmd, b.data()); });
         }
         float bias[3] = { 0.0f, 0.0f, 0.0f };
         if (depthBias)
@@ -13384,6 +14385,7 @@ void main()
         {
             vkCmdSetDepthBias(s_cmd, bias[0], bias[1], bias[2]);
             memcpy(bound.bias, bias, sizeof(bias));
+            twinOp([b = std::to_array(bias)] { vkCmdSetDepthBias(s_cmd, b[0], b[1], b[2]); });
         }
 
         // A vehicle's draw: where a fragment is in guest clip space, from
@@ -13413,6 +14415,9 @@ void main()
         {
             vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout.pipeline, 0, 1, &set0, 1, &dynamicOffset);
             bound.setOffset = uint32_t(constantsOffset);
+            twinOp([set0, dynamicOffset, pl = layout.pipeline] {
+                vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set0, 1, &dynamicOffset);
+            });
         }
 #else
         uint32_t dynamicOffset = uint32_t(constantsOffset);
@@ -13420,6 +14425,9 @@ void main()
         {
             vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout.pipeline, 0, 1, &s_set0, 1, &dynamicOffset);
             bound.setOffset = dynamicOffset;
+            twinOp([dynamicOffset, pl = layout.pipeline] {
+                vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &s_set0, 1, &dynamicOffset);
+            });
         }
 #endif
 
@@ -13460,6 +14468,18 @@ void main()
                 bound.textureCount = writeCount;
                 for (uint32_t i = 0; i < writeCount; i++)
                     bound.textures[i] = *writes[i].pImageInfo;
+                if (s_twinActive)
+                {
+                    std::vector<VkWriteDescriptorSet> tw(writes, writes + writeCount);
+                    std::vector<VkDescriptorImageInfo> ti(writeCount);
+                    for (uint32_t i = 0; i < writeCount; i++)
+                        ti[i] = *writes[i].pImageInfo;
+                    twinOp([tw, ti, pl = layout.pipeline]() mutable {
+                        for (size_t i = 0; i < tw.size(); i++)
+                            tw[i].pImageInfo = &ti[i];
+                        s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 1, uint32_t(tw.size()), tw.data());
+                    });
+                }
             }
         }
         if (fresh || memcmp(&bound.pc, &pc, sizeof(pc)) != 0)
@@ -13529,6 +14549,24 @@ void main()
         {
             vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
         }
+        if (s_twinActive)
+        {
+            // (A draw not given the whole target keeps the scissor it has
+            // now: the front end's band and rectangles change it above.)
+            s_twinCounts.draws++;
+            if (twinWhole && memcmp(&scissor, &drawScissor, sizeof(VkRect2D)) != 0)
+                LogOnce((0x3Eull << 56) | 2, "untiled area verify: frame %llu: an untiled draw's scissor changed after its cut", (unsigned long long)s_frame);
+            twinOp([twinScissor = twinWhole ? twinScissor : scissor, useIndices, ring = s_ring, indexOffset, i16 = indices16, vertexCount] {
+                vkCmdSetScissor(s_cmd, 0, 1, &twinScissor);
+                if (useIndices)
+                {
+                    vkCmdBindIndexBuffer(s_cmd, ring, indexOffset, i16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(s_cmd, vertexCount, 1, 0, 0, 0);
+                }
+                else
+                    vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
+            });
+        }
         // Edge bars (above): the same draw again per rectangle, with the
         // stretched posScale and the rectangle as its scissor (inside this
         // draw's own, so inside the pass); through setScissor and
@@ -13555,7 +14593,12 @@ void main()
                 cr[i] = { { { r.x0, r.y0 }, { uint32_t(r.x1 - r.x0), uint32_t(r.y1 - r.y0) } }, 0, 1 };
             }
             if (attachments)
+            {
                 vkCmdClearAttachments(s_cmd, attachments, ca, barPlan.rectCount, cr);
+                twinOp([attachments, n = barPlan.rectCount, cas = std::to_array(ca), crs = std::to_array(cr)] {
+                    vkCmdClearAttachments(s_cmd, attachments, cas.data(), n, crs.data());
+                });
+            }
         }
         else if (barPlan.rectCount)
         {
@@ -13565,11 +14608,19 @@ void main()
             for (uint32_t i = 0; i < barPlan.rectCount; i++)
             {
                 const gpu::bars::Rect& r = barPlan.rects[i];
-                setScissor(VkRect2D{ { r.x0, r.y0 }, { uint32_t(r.x1 - r.x0), uint32_t(r.y1 - r.y0) } });
+                const VkRect2D rect{ { r.x0, r.y0 }, { uint32_t(r.x1 - r.x0), uint32_t(r.y1 - r.y0) } };
+                setScissor(rect);
                 if (useIndices)
                     vkCmdDrawIndexed(s_cmd, vertexCount, 1, 0, 0, 0);
                 else
                     vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
+                twinOp([rect, useIndices, vertexCount] {
+                    vkCmdSetScissor(s_cmd, 0, 1, &rect);
+                    if (useIndices)
+                        vkCmdDrawIndexed(s_cmd, vertexCount, 1, 0, 0, 0);
+                    else
+                        vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
+                });
             }
         }
         if (s_submitAfterDraw)
@@ -13647,6 +14698,23 @@ void main()
             SubmitRecorded(3);
     }
 
+    namespace
+    {
+        // SubmitIfDue's recording age (NFSMW_SUBMIT_AGE_US), microseconds.
+        int64_t SubmitAgeUs()
+        {
+            static const int64_t ageUs = [] { const char* v = std::getenv("NFSMW_SUBMIT_AGE_US"); return v ? int64_t(std::atoll(v)) : 2000; }();
+            return ageUs;
+        }
+    }
+
+    std::optional<std::chrono::steady_clock::time_point> RecordingDue()
+    {
+        if (!s_vk || !s_recording)
+            return std::nullopt;
+        return s_recordStart + std::chrono::microseconds(SubmitAgeUs());
+    }
+
     void SubmitIfDue()
     {
         // With fences published mid-buffer (events), batching more work per
@@ -13655,7 +14723,7 @@ void main()
         // queue is shallow, or when the recording has aged.
         // Eager writes: nothing waits on the recording, so keep the GPU fed.
         static const uint32_t depth = [] { const char* v = std::getenv("NFSMW_SUBMIT_DEPTH"); return v ? uint32_t(std::atoi(v)) : g_eagerWrites ? 2u : 1u; }();
-        static const int64_t ageUs = [] { const char* v = std::getenv("NFSMW_SUBMIT_AGE_US"); return v ? int64_t(std::atoll(v)) : 2000; }();
+        const int64_t ageUs = SubmitAgeUs();
         if (!s_vk || !s_recording)
             return;
         if (!s_fenceEvents)
@@ -14135,6 +15203,8 @@ void main()
         ShadowAbOnSwap();
         if (s_vk)
             ApplyLiveSettings();
+        if (s_vk)
+            EvictOverrides();
         if (s_vk && s_cubeAAAlt && frame % 120 == 0)
             CubeAAAlt(frame);
         if (s_vk && s_bloomAlt && frame % s_bloomAltWindow == 0)
@@ -14197,8 +15267,12 @@ void main()
         }
         // NFSMW_LOG_UNTILED_AREA=1: with each [perf] line, whether the toggle
         // was on in its window (=alt: every other one) and what it did.
-        // The [shadow] line (deferred shadow resolves), when any were.
-        if (frame % 120 == 0 && (s_lendCounts.deferred || s_shadowDefer == 2))
+        // The [shadow] line (deferred shadow resolves), when any were; with
+        // NFSMW_SHADOW_VERIFY also when a depth copy was compared: above
+        // Shadow Resolution 1x the map is scaled, nothing is deferred, and
+        // the copies are the direct shadow samples' snapshots (the Mac at 2x,
+        // the Steam Machine at 3x), whose counts would otherwise never show.
+        if (frame % 120 == 0 && (s_lendCounts.deferred || s_shadowDefer == 2 || (s_shadowVerify && s_shadowCopyVerifyRuns)))
         {
             static LendCounts last;
             const LendCounts& n = s_lendCounts;
@@ -14211,13 +15285,55 @@ void main()
                 verify = std::format(" | verify: {} resolves recorded, {} texels compared (mod 2^32), {} differ, max |depth - texel| {:.3g} (all so far)",
                     s_shadowVerifyRuns, v[0], v[1], maxDiff);
             }
+            if (s_shadowVerify)
+            {
+                uint32_t v[3] = {};
+                if (s_shadowCopyVerifyCounts)
+                    v[0] = s_shadowCopyVerifyCounts[0], v[1] = s_shadowCopyVerifyCounts[1], v[2] = s_shadowCopyVerifyCounts[2];
+                verify += std::format(" | copy verify: {} copies recorded, {} texels compared (mod 2^32), {} depth differ, {} stencil differ"
+                    " | 1600-pitch depth draws: {}, {} stencil-tested (all so far)",
+                    s_shadowCopyVerifyRuns, v[0], v[1], v[2], s_shadowTargetDraws, s_shadowTargetStencilDraws);
+            }
             fprintf(stderr, "[shadow] %s per frame: %.2f deferred, %.2f fresh images (%.2f copies), runs %.2f texture %.2f guest %.2f vertex, "
                 "%.2f superseded, %.2f dropped (CPU) | %zu pending, %u images%s\n",
-                s_shadowDefer == 2 ? (frame / 120 % 2 == 0 ? "alt: this window on," : "alt: this window off,") : "on,",
+                s_shadowDefer == 2 ? (frame / 120 % 2 == 0 ? "alt: this window on," : "alt: this window off,")
+                                   : n.deferred ? "on," : "nothing deferred (copies checked),",
                 double(n.deferred - last.deferred) / 120, double(n.fresh - last.fresh) / 120, double(n.copies - last.copies) / 120, double(n.textureRuns - last.textureRuns) / 120,
                 double(n.guestRuns - last.guestRuns) / 120, double(n.vertexRuns - last.vertexRuns) / 120,
                 double(n.superseded - last.superseded) / 120, double(n.cpuDropped - last.cpuDropped) / 120, s_lends.size(), s_lendImages,
                 verify.c_str());
+            last = n;
+        }
+        // NFSMW_UNTILED_AREA_VERIFY: with each [perf] line, the passes and
+        // draws drawn again for the twins in its window, and the comparisons
+        // so far (the GPU's counts, a frame or two behind).
+        if (s_uaVerify && frame % 120 == 0)
+        {
+            static TwinCounts last;
+            const TwinCounts& n = s_twinCounts;
+            uint32_t g[8] = {};
+            if (s_twinCompareCounts)
+                for (int i = 0; i < 8; i++)
+                    g[i] = s_twinCompareCounts[i];
+            float maxDiff;
+            memcpy(&maxDiff, &g[7], 4);
+            fprintf(stderr, "[ua-verify] %s per frame: %.1f passes and %.1f draws drawn again, %.1f given the whole target | total: %llu resolves "
+                "compared, %u texels compared (mod 2^32), %u differ (largest difference %g)%s | counted draws with another scissor %llu, twins dropped %llu\n",
+                s_uaVerify == 1 ? "untiled area off in the twins," : s_uaVerify == 2 ? "the targets' scissors, the area and clears off, in the twins,"
+                    : s_uaVerify == 4 ? "the targets' scissors and area, every clear in the pass, in the twins," : "replayed exactly in the twins (control),",
+                double(n.passes - last.passes) / 120,
+                double(n.draws - last.draws) / 120, double(n.wholeScissors - last.wholeScissors) / 120, (unsigned long long)n.resolves, g[0], g[1], maxDiff,
+                g[2] ? std::format(" (the first: target b{} p{}{} at {},{})", g[3] >> 16, (g[3] >> 1) & 0x7FFF, g[3] & 1 ? " depth" : "", g[4], g[5]).c_str() : "",
+                (unsigned long long)n.countedDiffer, (unsigned long long)n.dropped);
+            // The texels kept since the last line: target, x, y, its words, the twin's.
+            static uint32_t printed = 0;
+            for (; s_twinCompareCounts && printed < std::min(g[6], 64u); printed++)
+            {
+                const volatile uint32_t* t = s_twinCompareCounts + 8 + printed * 12;
+                fprintf(stderr, "[ua-verify] differs: frame %llu (or before): target b%u p%u%s at %u,%u: %08X %08X %08X %08X, twin %08X %08X %08X %08X\n",
+                    (unsigned long long)frame, t[0] >> 16, (t[0] >> 1) & 0x7FFF, t[0] & 1 ? " depth" : "", t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8],
+                    t[9], t[10]);
+            }
             last = n;
         }
         if (s_logUntiledArea && frame % 120 == 0)
@@ -14228,11 +15344,12 @@ void main()
             const bool on = s_untiledArea == 1 || (s_untiledArea == 2 && (frame - 1) / 120 % 2 == 1);
             fprintf(stderr, "[untiled-area] %s per frame: %.1f untiled draws cut to their viewport, %.1f whole target (%.1f clipping off, "
                 "%.1f no viewport transform, %.1f read past), %.1f nothing inside; %.2f pass restarts | %.1f passes, %.2f Mpx, %.1f MB loaded+stored; "
-                "untiled %.1f passes, %.2f Mpx, %.1f MB | %llu resolves read past (total)\n",
+                "untiled %.1f passes, %.2f Mpx, %.1f MB | %llu resolves read past (total) | clears: %.2f load ops, %.2f in passes (%.2f passes)\n",
                 on ? "on" : "off", per(n.cut, last.cut), per(n.whole, last.whole), per(n.clipOff, last.clipOff), per(n.noViewport, last.noViewport),
                 per(n.wholeArea, last.wholeArea), per(n.empty, last.empty), per(n.restarts, last.restarts), per(n.passes, last.passes),
                 per(n.passPixels, last.passPixels) / 1e6, per(n.passBytes, last.passBytes) / 1e6, per(n.untiledPasses, last.untiledPasses),
-                per(n.untiledPixels, last.untiledPixels) / 1e6, per(n.untiledBytes, last.untiledBytes) / 1e6, (unsigned long long)n.resolvesPast);
+                per(n.untiledPixels, last.untiledPixels) / 1e6, per(n.untiledBytes, last.untiledBytes) / 1e6, (unsigned long long)n.resolvesPast,
+                per(n.loadOpClears, last.loadOpClears), per(n.inPassClears, last.inPassClears), per(n.inPassPasses, last.inPassPasses));
             last = n;
         }
         // NFSMW_LOG_CP_CACHES=1 (or NFSMW_CP_CACHE_VERIFY): the command
@@ -14333,8 +15450,12 @@ void main()
             between += gap;
             if (ts[1] > ts[0])
                 lastEnd = ts[1];
-            fprintf(stderr, "[profile] %8.1f us  %4u draws  (+%7.1f us before: %u resolves, %u uploads, %u submits, %llu KB synced)  %s\n",
-                us, pi.draws, gap, pi.resolves, pi.uploads, pi.submits, (unsigned long long)pi.shadowKB, pi.desc.c_str());
+            std::string lrz;
+            if (pi.lrzAlways >= 0 || pi.lrzBlend >= 0)
+                lrz = std::format(" lrz[{}{}{}]", pi.lrzAlways >= 0 ? std::format("zw+always@{}", pi.lrzAlways) : "",
+                    pi.lrzAlways >= 0 && pi.lrzBlend >= 0 ? " " : "", pi.lrzBlend >= 0 ? std::format("zw+blend@{}", pi.lrzBlend) : "");
+            fprintf(stderr, "[profile] %8.1f us  %4u draws  (+%7.1f us before: %u resolves, %u uploads, %u submits, %llu KB synced)  %s%s\n",
+                us, pi.draws, gap, pi.resolves, pi.uploads, pi.submits, (unsigned long long)pi.shadowKB, pi.desc.c_str(), lrz.c_str());
         }
         fprintf(stderr, "[profile] total %.1f us in passes, %.1f us between them\n", total, between);
     }

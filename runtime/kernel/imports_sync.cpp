@@ -9,6 +9,11 @@
 #include <cpu/guest_time.h>
 #include <cpu/backoff.h>
 #include <cpu/host_cpu.h>
+#include <cpu/efficiency.h>
+#include <cpu/sync_wait.h>
+#include <region/region.h>
+#include <report/cpu_use.h>
+#include "frame_sync.h"
 
 using namespace dispatcher;
 
@@ -312,6 +317,121 @@ GUEST_FUNCTION_HOOK(__imp__NtWaitForMultipleObjectsEx, NtWaitForMultipleObjectsE
 GUEST_FUNCTION_HOOK(__imp__NtSignalAndWaitForSingleObjectEx, NtSignalAndWaitForSingleObjectEx);
 GUEST_FUNCTION_HOOK(__imp__KeDelayExecutionThread, KeDelayExecutionThread);
 GUEST_FUNCTION_HOOK(__imp__NtYieldExecution, NtYieldExecution);
+
+// ---- The frame hand-over (PR #93, Simonxdd) ------------------------------------
+// With the game rendering on two threads (races, cutscenes: game/hfr.cpp's
+// kRenderThreaded) the game thread records each frame's passes and the XEX's
+// entry thread plays them back, handing over with Sleep(0) loops (sub_8262D790:
+// Sleep, here KeDelayExecutionThread's zero delay) on one word of .data
+// (0x82A2CF40, hfr.cpp's kFramePlaying, where it is on every disc): the
+// player (sub_82441B60, Sleep's call returning to 0x82441BBC) polls while it
+// is 0, until the game thread sets it as it starts a frame (sub_82441EF0, which
+// then calls sub_824454F8, returning to 0x82441FB8, for the rest of its work); the
+// game thread's next frame (sub_82441DB0, returning to 0x82441E4C) polls while
+// it is 1, until the player clears it (then calls sub_8262DC20, returning to
+// 0x82441CC4, and comes back to its wait). With cpu/efficiency.h's
+// kYieldSync each side blocks instead, until the other side's change:
+// sub_8262DC20's hook at that call (the word just cleared) and the player's
+// return to its wait, sub_824454F8's hook at that call (the word just set) and
+// sub_82441EF0's return notify. A block
+// lasts at most kHandOverBlock; then the game looks at the word again (one
+// that ends there with the word changed is a notify that never came: cpuuse
+// kYieldMissedPlayer, kYieldMissedGame). The return addresses go through
+// region::Addr (the PAL discs' are their own); the word is found from the
+// game's own register, as it does.
+namespace
+{
+    constexpr auto kHandOverBlock = std::chrono::milliseconds(2);
+    syncwait::EventCount s_handOver;
+    std::atomic<bool> s_handOverShutdown{ false };
+
+    uint32_t LoadWord(uint8_t* base, uint32_t ea)
+    {
+        return __atomic_load_n(reinterpret_cast<uint32_t*>(base + ea), __ATOMIC_ACQUIRE);
+    }
+
+    // The other side changed the word (a guest store just before): wake a
+    // blocked side. The count moves either way while kYieldSync is on (a side
+    // about to block sees it); with it off only a side still blocked from
+    // before (NFSMW_EFFICIENCY_AB) is woken.
+    void HandOverChanged()
+    {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (efficiency::On(efficiency::kYieldSync) || s_handOver.Waiting())
+            s_handOver.Notify();
+    }
+
+    void HandOverBlock(uint8_t* base, uint32_t ea, syncwait::HandOverSide side)
+    {
+        auto met = [&] { return s_handOverShutdown.load(std::memory_order_relaxed) || syncwait::HandOverMet(side, LoadWord(base, ea)); };
+        uint64_t seen = s_handOver.Count();  // before the look: a notify after it ends the block at once
+        if (met())
+            return;
+        cpuuse::Count(cpuuse::kYieldBlock);
+        const uint64_t before = seen;
+        if (s_handOver.WaitFor(seen, kHandOverBlock, met) && seen == before && met() && !s_handOverShutdown.load(std::memory_order_relaxed))
+            cpuuse::Count(side == syncwait::HandOverSide::Worker ? cpuuse::kYieldMissedPlayer : cpuuse::kYieldMissedGame);  // changed, and nobody said so
+    }
+}
+
+void FrameSyncShutdown()
+{
+    s_handOverShutdown.store(true);
+    s_handOver.Notify();
+}
+
+// Sleep(ms): the hand-over's two polls block (kYieldSync); every other Sleep,
+// and both with it off, are the game's own.
+SB_HOOK(sub_8262D790)
+{
+    if (efficiency::On(efficiency::kYieldSync) && !s_handOverShutdown.load(std::memory_order_relaxed))
+    {
+        static const uint32_t playerWait = region::Addr(0x82441BBC), gameWait = region::Addr(0x82441E4C);
+        if (ctx.lr == playerWait)  // the player, at its wait for the next frame
+        {
+            guesttime::WaitWhileSuspended();  // as KeDelayExecutionThread's polls
+            HandOverChanged();                // back at its wait: it cleared the word
+            HandOverBlock(base, ctx.r27.u32 - 12480, syncwait::HandOverSide::Worker);
+            return;
+        }
+        if (ctx.lr == gameWait)  // the game thread, waiting for the frame before to be played
+        {
+            guesttime::WaitWhileSuspended();
+            HandOverBlock(base, ctx.r31.u32 - 12480, syncwait::HandOverSide::Main);
+            return;
+        }
+    }
+    SB_ORIGINAL(sub_8262D790)(ctx, base);
+}
+
+// The game thread starts a frame: the word set, the player may go.
+SB_HOOK(sub_82441EF0)
+{
+    SB_ORIGINAL(sub_82441EF0)(ctx, base);
+    HandOverChanged();
+}
+
+// The game thread has just set the word and calls this for the rest of its
+// frame's work (the HFR passes among it): the player may go now, not when that
+// returns.
+SB_HOOK(sub_824454F8)
+{
+    static const uint32_t afterSet = region::Addr(0x82441FB8);
+    if (ctx.lr == afterSet)
+        HandOverChanged();
+    SB_ORIGINAL(sub_824454F8)(ctx, base);
+}
+
+// The player has just cleared the word (its frame played) and calls this
+// (a profiling marker: nothing it does touches the word) before it goes back
+// to its wait: the game thread may go now, not at the player's next Sleep.
+SB_HOOK(sub_8262DC20)
+{
+    static const uint32_t afterClear = region::Addr(0x82441CC4);
+    if (ctx.lr == afterClear)
+        HandOverChanged();
+    SB_ORIGINAL(sub_8262DC20)(ctx, base);
+}
 
 // Critical regions disable normal kernel APC delivery. We don't deliver
 // APCs yet (their first use asserts), so there is nothing to disable.
