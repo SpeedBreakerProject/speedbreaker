@@ -2,7 +2,55 @@
 #include <gpu/motion_vectors.h>
 #include <gpu/motion_blur_pause.h>
 #include <game/pause_menu_signal.h>
+#include <game/skeletal_motion.h>
+#include <gpu/skeletal_vectors.h>
 #include <cassert>
+
+static void CheckSkeletalHistory()
+{
+    using namespace skeletal_vectors;
+    History history;
+    Sample sample;
+    sample.id = { 1, 0x2000, 0x3000, 0x4000, 0x5000, 48, {} };
+    sample.palette[0] = 123;
+    uint32_t constants[256 * 4]{};
+    constants[9 * 4] = 123;
+    Constants previous;
+    ViewState view{};
+    auto draw = [&](uint64_t picture, bool cut = false) {
+        return history.DrawPrevious(picture, 0x5000, 48, constants, view, cut, previous);
+    };
+    history.Submit(10, sample);
+    assert(draw(10) == MatchResult::NoHistory);
+    constants[0] = 42;
+    history.Submit(11, sample);
+    assert(draw(11) == MatchResult::Matched && previous[0] == 0);
+    assert(draw(11, true) == MatchResult::Cut);
+    auto other = sample;
+    other.id.lifetime = 2;
+    history.Submit(11, other);
+    assert(draw(11) == MatchResult::Ambiguous);
+    history.Submit(12, sample);
+    assert(draw(12) == MatchResult::Ambiguous);
+    history.Submit(13, sample);
+    assert(draw(13) == MatchResult::Matched);
+    history.Submit(14, sample);
+    view[0] = 1;
+    assert(draw(14) == MatchResult::ViewChanged);
+    history.Submit(16, sample);
+    assert(draw(16) == MatchResult::NoHistory);
+
+    skeletal_motion::Lifetimes lifetimes;
+    const uint64_t first = lifetimes.Begin(0x2000);
+    assert(first && !lifetimes.Find(0x2000));
+    assert(lifetimes.Commit(0x2000, first));
+    assert(lifetimes.Retire(0x2000) == first);
+    const uint64_t second = lifetimes.Begin(0x2000);
+    assert(second != first && !lifetimes.Commit(0x2000, first));
+    assert(lifetimes.Commit(0x2000, second));
+    assert(skeletal_motion::QueueMatch(12, 13, 4000, 0x2000, 0x3000, 0x2000, 0x3000, 0x4000));
+    assert(!skeletal_motion::QueueMatch(12, 14, 4000, 0x2000, 0x3000, 0x2000, 0x3000, 0x4000));
+}
 
 static void CheckPauseMenuSignals()
 {
@@ -402,6 +450,7 @@ int main()
 
     CheckVehicleSnapshots();
     CheckPauseMenuSignals();
+    CheckSkeletalHistory();
     CheckPausePictureSnapshots();
     CheckPausedBlur();
     CheckIndependentViews();

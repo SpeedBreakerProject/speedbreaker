@@ -1,6 +1,7 @@
 // SpeedBreaker tests. GPL-3.0-or-later (see COPYING).
 #include <gpu/shader_translator.h>
 #include <gpu/motion_blur_spread.h>
+#include <gpu/skeletal_shader.h>
 #include <cassert>
 
 int main()
@@ -37,4 +38,19 @@ int main()
     const std::string original = glsl;
     assert(!gpu::ReplaceShaderStatement(glsl, "o_c3 = r[0] + other_r[3];", "o_c3 = r[index];", 16));
     assert(glsl == original);
+
+    for (const bool scalar : { false, true })
+    {
+        const std::string source = (scalar ? "vec4 r0, r3, r8;\n" : "vec4 r[R_COUNT];\n") +
+            std::string("void runVertex(uint logicalIndex) { ") +
+            (scalar ? "vec4 vres = floor(r0.wyzz);" : "vec4 vres = floor(r[0].wyzz);") +
+            " }\nvoid main() {     gl_Position = pos; }\n";
+        const std::string patched = skeletal_shader::Vertex(source, 9);
+        assert(!patched.empty() && patched.find("sbPreviousClip") != std::string::npos);
+        assert(patched.find(scalar ? "r0.yzw" : "r[0].yzw") != std::string::npos);
+        assert(skeletal_shader::Vertex("void main() {}", 9).empty());
+    }
+    const std::string pixel = "vec4 r[R_COUNT];\nvoid main() { o_c3 = o_color[3]; }\n";
+    assert(skeletal_shader::Pixel(pixel, 16).find("sbPreviousClip") != std::string::npos);
+    assert(skeletal_shader::Pixel("void main() {}", 16).empty());
 }
