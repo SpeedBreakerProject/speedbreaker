@@ -519,7 +519,12 @@ The line under the row says what your installed files give the language you choo
 iPhone and iPad. Black Edition (Off; on iPhone and iPad too) turns on the Black Edition content the
 original disc already holds, with no mod: ten more bonus cars, a circuit, two sprints and the Black
 Edition Challenge. It takes effect the next time the game starts. A save made with it on still
-loads with it off; that content is hidden again.
+loads with it off; that content is hidden again. Catch Up (100%) sets how much of its catch-up the
+AI keeps: the game gives each opponent a weight that lifts a car falling behind and holds one that
+leads, and 100% is that weight exactly as the Xbox 360 applies it, while 50%, the other choice,
+halves the catch-up the race applies, for closer racing without the rubber band showing. It takes
+effect at once, with no restart; it is `catch_up` in `settings.toml`'s `[game]` table, and
+`NFSMW_CATCHUP` sets it for one run.
 
 **Audio:** Master Volume (100%), Mute (Off), Mute in Background (Off), which silences the
 game while its window isn't in front, and 7.1 Speakers (Off). The game's sound is 5.1, so on a
@@ -889,6 +894,15 @@ shasum -a 256 game/files-pal-de/default.xex
 # must print 23ece29d18724ea28971d52f936964d127148bd2359ff24795da7442b9069bf4
 tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-de/nfsmw.toml tools/XenonRecomp/XenonUtils/ppc_context.h
 python3 scripts/region_ppc.py ppc-pal-de pal_de
+
+# Optional, for the UK (PAL, English) disc too, the same way (ppc-pal-uk/; without it the build
+# refuses that disc). docs/REGION_PAL_UK.md says how its tables were made and what was tested.
+mkdir -p game/files-pal-uk ppc-pal-uk
+tools/extract-xiso/build/extract-xiso -d game/files-pal-uk -x /path/to/your-uk-backup.iso
+shasum -a 256 game/files-pal-uk/default.xex
+# must print e2ea2ff11bf84cb30430d824d7bfe699a3acf3e7400d21b9a7c938e3d7a10474
+tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-uk/nfsmw.toml tools/XenonRecomp/XenonUtils/ppc_context.h
+python3 scripts/region_ppc.py ppc-pal-uk pal_uk
 ```
 
 #### 3. Build
