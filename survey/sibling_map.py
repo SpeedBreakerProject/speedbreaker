@@ -60,6 +60,10 @@ DATA_SECTIONS = {'.data': (0x828D0000, 0x82C8CE8C)}
 # an anchor also settles everything between it and the piece of its delta.
 HAND_ANCHORS = {
     ('pal-es', 'pal-uk'): [
+        # The roadblock cop car loop (sub_820EDCC8, before the first anchor):
+        # `lwz r30,0(r31)` at 0x820EDF9C, the hook's 0x820EDFA0 after it, and
+        # the next car's step at 0x820EDFF8, all where the sibling has them.
+        (0x820EDFA0, 0x820EDFF8, 0x0, 'lwz r30,0(r31) at 0x820EDF9C; the next car at 0x820EDFF8'),
         # Leaf 0x822585B0 (size 0xE8): ends on its `b 0x82284938` only at +0
         # (at +0x10 its end is a li).
         (0x822585B0, 0x82258694, 0x0, 'leaf 0x822585B0 ends on its b only at +0'),
@@ -73,6 +77,9 @@ HAND_ANCHORS = {
         # Leaf 0x82626978 (size 0x84): 0x826269C0..0x82626A44 whole, its jump
         # table's labels inside it.
         (0x82626978, 0x826269F8, 0x48, 'leaf 0x82626978 whole at 0x826269C0, its table inside'),
+        # The leaf the sibling has at 0x8262D988 (kernel/imports_sync.cpp):
+        # after a blr and padding, `li r4,0; b ...` at 0x8262D9D0.
+        (0x8262D988, 0x8262D98C, 0x48, 'blr, padding, then li r4,0; b at 0x8262D9D0'),
         # The USA's 0x82630180 (the sibling's 0x82630370) is the .pdata
         # function 0x826303C0, and .rdata 0x820B0AB8 holds its secondary
         # entry 0x82630514 (nothing holds the +0x48 address).
