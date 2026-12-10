@@ -668,6 +668,8 @@ namespace motionvectors
                 else
                     other.before.clear();
                 other.now.clear();
+                if (other.now.capacity() < 64)
+                    other.now.reserve(64);
                 other.frame = frame;
             }
             float nearestL = kPartMatch;
@@ -778,6 +780,8 @@ namespace motionvectors
             else
                 car.before.clear();
             car.now.clear();
+            if (car.now.capacity() < 64)
+                car.now.reserve(64);
             car.frame = frame;
         }
         // The same part in the picture before: the same mesh at the same place on the car (a

@@ -2167,7 +2167,7 @@ namespace gpu::renderer
 vec2 sbObjectAt(vec2 sbUv)
 {
     ivec2 sbSize = textureSize(sbVelocityTex, 0);
-    ivec2 sbTexel = clamp(ivec2(sbUv * vec2(float(sbSize.x), float(sbSize.y) * 0.703125)), ivec2(0), sbSize - 1);
+    ivec2 sbTexel = clamp(ivec2(sbUv * vec2(sbSize)), ivec2(0), sbSize - 1);
     return texelFetch(sbVelocityTex, sbTexel, 0).xy;
 }
 vec2 sbObjectVelocity(vec2 sbObject)
@@ -2189,7 +2189,10 @@ vec2 sbClampView(vec2 sbUv, float sbCenterY)
 }
 vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
 {
-    sbDepth = texture(t2d_4, sbUv).x;
+    // The depth copy has one level (a 1280x720 R32_FLOAT texture the game fills), so LOD 0 is
+    // what the sampler resolves to anyway: asking for it keeps the derivative (and its seams in
+    // the loops below, on Mesa) out.
+    sbDepth = textureLod(t2d_4, sbUv, 0.0).x;
     vec2 sbObject = sbObjectAt(sbUv);
     sbIsObject = sbObject.x < 100.0;
     if (sbIsObject)
@@ -2224,26 +2227,35 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
             float sbDepth0;
             bool sbIsObject;
             vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject);
-            vec2 sbSpread = sbV;
-            float sbReach = 3.0;
-            for (int sbI = 0; sbI < 8; sbI++)
+            // The spread copies a nearer object's vector onto a pixel that has none of its own: every
+            // use in the loop is guarded by !sbIsObject, so for a pixel an object's draw wrote the loop
+            // cannot change sbSpread and the mix below is the identity. Skipping it there removes eight
+            // texel fetches and eight depth fetches from exactly the pixels this blur is for, and the
+            // result is unchanged.
+            if (!sbIsObject)
             {
-                float sbAngle = float(sbI) * 0.78539816;
-                vec2 sbOffset = vec2(cos(sbAngle), sin(sbAngle)) * sbReach;
-                vec2 sbUvN = sbClampView(sbUv + sbOffset / sbPictureSize, sbUv.y);
-                vec2 sbObjectN = sbObjectAt(sbUvN);
-                // Keep implicit depth derivatives outside the object-dependent branch.
-                float sbDepthN = texture(t2d_4, sbUvN).x;
-                if (!sbIsObject && sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                vec2 sbSpread = sbV;
+                float sbReach = 3.0;
+                for (int sbI = 0; sbI < 8; sbI++)
                 {
-                    vec2 sbVn = sbObjectVelocity(sbObjectN);
-                    vec2 sbA = sbVn * sbPictureSize, sbB = sbSpread * sbPictureSize;
-                    if (dot(sbA, sbA) > dot(sbB, sbB) &&
-                        sbBlurSpreadReaches(sbOffset.x, sbOffset.y, sbA.x, sbA.y, sbShutter, sbMaxPixels))
-                        sbSpread = sbVn;
+                    float sbAngle = float(sbI) * 0.78539816;
+                    vec2 sbOffset = vec2(cos(sbAngle), sin(sbAngle)) * sbReach;
+                    vec2 sbUvN = sbClampView(sbUv + sbOffset / sbPictureSize, sbUv.y);
+                    vec2 sbObjectN = sbObjectAt(sbUvN);
+                    // The depth copy has one level: LOD 0 needs no derivative of its own, so this
+                    // stays exact even here, in the loop.
+                    float sbDepthN = textureLod(t2d_4, sbUvN, 0.0).x;
+                    if (sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                    {
+                        vec2 sbVn = sbObjectVelocity(sbObjectN);
+                        vec2 sbA = sbVn * sbPictureSize, sbB = sbSpread * sbPictureSize;
+                        if (dot(sbA, sbA) > dot(sbB, sbB) &&
+                            sbBlurSpreadReaches(sbOffset.x, sbOffset.y, sbA.x, sbA.y, sbShutter, sbMaxPixels))
+                            sbSpread = sbVn;
+                    }
                 }
+                sbV = mix(sbV, sbSpread, 0.35);
             }
-            sbV = mix(sbV, sbSpread, 0.35);
             float sbLength = length(sbV * sbPictureSize);
             if (sbLength > sbMaxPixels)
             {
@@ -2262,7 +2274,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
                 {
                     if (sbI >= sbN) break;
                     vec2 sbS = sbClampView(sbUv + sbV * ((float(sbI) + 0.5 + sbJitter) / float(sbN) - 0.5), sbUv.y);
-                    float sbDepthS = texture(t2d_4, sbS).x;
+                    float sbDepthS = textureLod(t2d_4, sbS, 0.0).x;
                     // A sample of something nearer (the car in front of the road) is left out, not
                     // replaced by this pixel's colour: that kept a sharp band along the car's edge.
                     if (sbDepth0 > 0.0 && sbDepthS > 0.0 && (1.0 - sbDepthS) > (1.0 - sbDepth0) * 1.08) continue;
@@ -7743,11 +7755,14 @@ void main()
         }
 
         // The vehicles' velocity (the motion vectors of objects, see
-        // kPipelineVariantVehicleVelocity): a host-only target the size of the
-        // scene's (1024 rows: its depth target's), attached as colour 3 of
-        // every draw into the scene, and cleared to "no object" (x = 1000)
-        // by the first of each picture. RG16F: the velocity in texture
-        // coordinates, where a vehicle was drawn.
+        // kPipelineVariantVehicleVelocity): a host-only target of the
+        // picture's rows (720, where its depth target has 1024), attached as
+        // colour 3 of every draw into the scene, and cleared to "no object"
+        // (x = 1000) by the first of each picture. RG16F: the velocity in
+        // texture coordinates, where a vehicle was drawn. Every scene draw
+        // stays inside the picture (the captures' writes all do, split view
+        // included), so its rows are the ones the blur reads: a pass that
+        // would reach past them is clamped to them (BeginPass).
         std::unique_ptr<RenderTarget> s_velocityTarget;
         uint64_t s_velocityClearedPicture = ~0ull;
         std::array<motionvectors::BlurPause, motionvectors::kViewCount> s_blurPause;
@@ -7792,7 +7807,7 @@ void main()
                     pause.NoteWrite();
             if (!s_velocityTarget)
             {
-                s_velocityTarget = CreateTarget(0, 0, false, 1280, wide, VK_FORMAT_R16G16_SFLOAT, 1024);
+                s_velocityTarget = CreateTarget(0, 0, false, 1280, wide, VK_FORMAT_R16G16_SFLOAT, 720);
                 s_velocityClearedPicture = ~0ull;
             }
             RenderTarget* rt = s_velocityTarget.get();
