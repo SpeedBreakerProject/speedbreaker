@@ -896,7 +896,7 @@ tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-de/nfsmw.toml tools/X
 python3 scripts/region_ppc.py ppc-pal-de pal_de
 
 # Optional, for the UK (PAL, English) disc too, the same way (ppc-pal-uk/; without it the build
-# refuses that disc). Not run in the game yet; docs/REGION_PAL_UK.md says how its tables were made.
+# refuses that disc). docs/REGION_PAL_UK.md says how its tables were made and what was tested.
 mkdir -p game/files-pal-uk ppc-pal-uk
 tools/extract-xiso/build/extract-xiso -d game/files-pal-uk -x /path/to/your-uk-backup.iso
 shasum -a 256 game/files-pal-uk/default.xex

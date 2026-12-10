@@ -10,9 +10,11 @@ build without `ppc-pal-uk/` (`SB_PAL_UK`) refuses the UK disc up front and says
 it needs a build with its code.
 
 **Status:** the tables are checked against the UK and USA images (bytes at all
-105 address pairs), and XenonRecomp generates the UK code from them with no
-errors and no missing jump tables. Tested on Windows: it boots in English and
-plays the English movies.
+162 address pairs, as of v0.2.8), and XenonRecomp generates the UK code from
+them with no errors and no missing jump tables. Tested on Windows 10 (v0.2.8
+with the Catch Up setting, an RTX 3060 Ti, the `windows-clang-tester` preset):
+it boots in English, plays the English movies, and a Quick Race ran at 60 fps
+with no errors. A pursuit and the career haven't been played on it yet.
 
 ## The committed files
 
@@ -50,8 +52,9 @@ against the UK image alone (anchors from the Spanish jump tables found at one
 delta, monotonic pieces, `HAND_ANCHORS` for the addresses between pieces, each
 with its evidence, and checks on function starts, leaf ends, compiler helpers
 and `.rdata`). Later `survey/region_map.py`, with a USA image, wrote the same
-tables the usual way: the same 105 address pairs, 44 names, functions and 531
-jump tables, only the comments differ. The committed files are region_map.py's;
+tables the usual way: the same address pairs, names, functions and 531 jump
+tables (as of v0.2.8: 162 pairs, 71 names, 40 midasm hooks), only the comments
+differ. The committed files are region_map.py's;
 `sibling_map.py check` still passes on them (it compares content, not
 comments), for a UK disc owner without a USA image.
 
