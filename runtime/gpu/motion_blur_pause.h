@@ -18,6 +18,12 @@ namespace motionvectors
         bool Holding() const { return m_holding; }
         const BlurMotion& Snapshot() const { return m_snapshot; }
 
+        bool CanSampleImage(uint64_t picture, uint64_t imagePicture) const
+        {
+            return imagePicture != ~0ull && (imagePicture == picture ||
+                (m_holding && m_picture == picture && m_snapshot.picture == imagePicture));
+        }
+
         void Reset()
         {
             m_snapshot = {};

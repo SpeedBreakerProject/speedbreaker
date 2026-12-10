@@ -150,6 +150,11 @@ static void CheckPausedBlur()
 {
     using namespace motionvectors;
     BlurPause hold;
+    assert(!hold.CanSampleImage(50, ~0ull));
+    assert(!hold.CanSampleImage(~0ull, ~0ull));
+    assert(!hold.CanSampleImage(50, 49));
+    assert(!hold.CanSampleImage(50, 51));
+    assert(hold.CanSampleImage(50, 50));
     BlurMotion source;
     source.picture = 50;
     source.cut = false;
@@ -239,8 +244,22 @@ static void CheckPausedBlur()
     assert(!hold.Holding());
     seed();
     hold.BeginPicture(51, &paused, 50, false);
+    assert(hold.CanSampleImage(51, 50));
+    assert(!hold.CanSampleImage(51, 49));
+    assert(!hold.CanSampleImage(52, 50));  // a hold must be validated for each new picture
+    paused.picture = 52;
+    hold.BeginPicture(52, &paused, 50, false);
+    assert(hold.CanSampleImage(52, 50));
+    paused.picture = 53;
+    paused.pauseMenu = { false, 3 };
+    hold.BeginPicture(53, &paused, 50, false);
+    assert(!hold.CanSampleImage(53, 50));
+    assert(hold.CanSampleImage(53, 53));  // current vectors recover immediately after resume
+    seed();
+    hold.BeginPicture(51, &paused, 50, false);
     hold.Reset();  // render-scale/mode reset
     assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
+    assert(!hold.CanSampleImage(51, 50));
     hold.BeginPicture(51, &paused, 50, false);
     assert(!hold.Holding());
     seed();
@@ -281,9 +300,11 @@ static void CheckVehicleSnapshots()
 
     // A repeated view setup must refresh both the vehicle inverse and the VP inverse,
     // as well as ownership; the previous picture must keep its original matrices.
+    // (The car's step and the projection change stay plausible: a reprojection that moves a
+    // part across the picture is not a car's motion and is refused.)
     Matrix vp = identity;
-    vp[0] = vp[5] = 2.0f;
-    vehicle.world[12] = 12.0f;
+    vp[0] = vp[5] = 1.02f;
+    vehicle.world[12] = 10.05f;
     vehicle.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x3000, 0x4000 });
     Publish(identity, vp, { vehicle }, false, {});
     const Matrix clip = Multiply(vehicle.world, vp);
@@ -322,6 +343,29 @@ static void CheckVehicleSnapshots()
     assert(!pictures.Find(200) && !pictures.Find(201));
     assert(!AnyCarOwnsDraw(201, pictures));
     assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::NotClip);
+
+    // A match that would displace the picture across the screen is not a part of the car: scenery that a
+    // car's block was taken to own must keep the camera's motion, not the car's.
+    Vehicle fast;
+    fast.id = 99;
+    fast.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x7000, 0x8000 });
+    fast.world[12] = -30.0f;
+    g_guestPictures.store(500);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x7008;
+    Publish(identity, identity, { fast }, false, {});
+    NoteGuestSwap();
+    fast.world[12] = 30.0f;  // 60 m in one picture
+    Publish(identity, identity, { fast }, false, {});
+    Matrix drawn;
+    assert(NoteDraw(501, 9, fast.world, drawn, LookupPictures(501)) == DrawMotion::Static);
+    fast.world[12] = 0.0f;
+    NoteGuestSwap();
+    Publish(identity, identity, { fast }, false, {});
+    fast.world[12] = 0.5f;
+    NoteGuestSwap();
+    Publish(identity, identity, { fast }, false, {});
+    assert(NoteDraw(503, 9, fast.world, drawn, LookupPictures(503)) == DrawMotion::Moving);
 }
 
 static void CheckIndependentViews()

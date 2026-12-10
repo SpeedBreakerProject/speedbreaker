@@ -166,6 +166,11 @@ namespace
     constexpr uint32_t kRenderSkip = 0x82A2CC08;         // > 0: the render entry skips (and counts down)
     constexpr uint32_t kCarMatrix = 816;                 // vehicle render object: the body's matrix as drawn
     constexpr uint32_t kCarInfo = 68;                    // -> its CarRenderInfo
+    // VehicleRenderConn::mWorldRef (+48) is a WorldConn::Reference: world id, then the body's matrix at +52
+    // (the game's own GetBodyMatrix(), a WorldConn::Server::Body's first member). +816 above is a subclass's
+    // cache of it: CarRenderConn's render update (sub_824E9C38) fills that, but HeliRenderConn keeps its own
+    // mGeomMatrix instead, so a helicopter's +816 stays zero while +52 is valid.
+    constexpr uint32_t kBodyMatrixPtr = 52;              // -> the body's matrix (bMatrix4)
     constexpr uint32_t kTrailRing = 4512, kTrailRingBytes = 248;  // RenderFlares' 3 matrices, 3 positions, index
     constexpr uint32_t kCameraFov = 196;                 // camera object: FOV (u16)
     constexpr uint32_t kCameraBytes = 680;               // what sub_82161000 keeps (its dt at +676)
@@ -1537,6 +1542,8 @@ static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base
             continue;
         solids.push_back(solid);
         hash = (hash ^ solid) * 1099511628211ull;
+        // The block's end is part of what is cached: a solid relinked to another moves it.
+        hash = (hash ^ PPC_LOAD_U32(solid + 4)) * 1099511628211ull;
     }
     if (solids.empty())
         return nullptr;
@@ -1547,14 +1554,23 @@ static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base
     solids.erase(std::unique(solids.begin(), solids.end()), solids.end());
     auto all = std::make_shared<std::vector<uint32_t>>();
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    for (const uint32_t solid : solids)
+    for (size_t i = 0; i < solids.size(); i++)
     {
         // A solid owns its block: up to the next solid in its list (they are laid out one after the other).
+        // A link that is not one (the list's last, a stale pointer) gives no end: the next of this car's
+        // solids in address order is used (they are laid out together), never a guessed length. A guess
+        // (512 KiB) reached into a neighbouring model's vertices, and the scenery drawn from them took the
+        // car's motion: a roadside barrier blurred as if it were driving.
+        const uint32_t solid = solids[i];
+        const uint32_t low = solid & 0x1FFFFFFF;
         const uint32_t next = PPC_LOAD_U32(solid + 4) - 4;
-        uint32_t size = 0x80000;
+        uint32_t end = 0;
         if (next > solid && next - solid <= 0x100000)
-            size = next - solid;
-        ranges.emplace_back(solid & 0x1FFFFFFF, (solid & 0x1FFFFFFF) + size);
+            end = next & 0x1FFFFFFF;
+        else if (i + 1 < solids.size())
+            end = std::min(solids[i + 1] & 0x1FFFFFFF, low + 0x100000);
+        if (end > low)
+            ranges.emplace_back(low, end);
     }
     std::sort(ranges.begin(), ranges.end());
     for (const auto& r : ranges)
@@ -1623,7 +1639,13 @@ SB_HOOK(sub_8243EAC0)
                 {
                     motionvectors::Vehicle car;
                     car.id = object;
-                    Load(base, object + kCarMatrix, car.world.data());
+                    // The body's matrix, from the connector's own reference (GetBodyMatrix()), which every
+                    // VehicleRenderConn fills: +816 is only a car's cached copy of it and is zero for the
+                    // helicopter, which kept it out of the list entirely (2026-12-09, helicopter captures).
+                    if (const uint32_t bodyMatrix = PPC_LOAD_U32(object + kBodyMatrixPtr))
+                        Load(base, bodyMatrix, car.world.data());
+                    else
+                        Load(base, object + kCarMatrix, car.world.data());
                     // An object not yet placed has no position: nothing to draw.
                     if (car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
                         continue;

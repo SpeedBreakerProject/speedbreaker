@@ -572,6 +572,27 @@ namespace motionvectors
         return 0;
     }
 
+    // Is a draw's reprojection a motion a piece of a vehicle can have (see VehicleLocalMotion): it must
+    // displace no corner of the picture by half its width or more, and stay finite.
+    inline bool PlausibleReprojection(const Matrix& reprojection)
+    {
+        constexpr float kMaxDisplacement = 1.0f;  // NDC
+        static constexpr float kCorners[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 1.0f } };
+        for (const auto& corner : kCorners)
+        {
+            const float x = corner[0], y = corner[1], depth = 0.99f;
+            const float w = x * reprojection[3] + y * reprojection[7] + depth * reprojection[11] + reprojection[15];
+            if (!(std::fabs(w) > 1e-6f))
+                continue;
+            const float px = (x * reprojection[0] + y * reprojection[4] + depth * reprojection[8] + reprojection[12]) / w;
+            const float py = (x * reprojection[1] + y * reprojection[5] + depth * reprojection[9] + reprojection[13]) / w;
+            if (!std::isfinite(px) || !std::isfinite(py) ||
+                std::fabs(px - x) > kMaxDisplacement || std::fabs(py - y) > kMaxDisplacement)
+                return false;
+        }
+        return true;
+    }
+
     inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
         // How far a part's place on its car may move between pictures and still be the same part (wheel hop,
@@ -690,11 +711,16 @@ namespace motionvectors
                 memcpy(declinedCarPosition, &carWorld[12], sizeof(declinedCarPosition));
             }
             // A car with a part table that does not list the draw's buffers may still own it (a traffic car's
-            // wheels are not in its table): only well inside its box, where scenery is not.
+            // wheels are not in its table): only well inside its box, where scenery is not. A draw whose own
+            // origin is the vehicle's origin is that vehicle's part whatever its box says: the helicopter's
+            // parts are drawn from per-picture vertex data, well away from its model block, and its box (from
+            // fields that mean nothing for it) is too small to hold its rotor.
             const float margin = c.owns == 0 ? 0.3f : 0.8f;
+            const bool atOrigin = c.distance < 0.5f;
             const float score = c.owns == 1 ? (any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance) :
-                staticInWorld || (c.owns == 0 && !(inBox < margin)) || (g_strictOwnership && !(inBox < 0.8f)) ? 1e8f : any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) :
-                (c.distance < 3.0f && inBox < margin ? 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance : 1e8f);
+                staticInWorld || (c.owns == 0 && !(inBox < margin) && !atOrigin) || (g_strictOwnership && !(inBox < 0.8f) && !atOrigin) ? 1e8f :
+                any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) :
+                (atOrigin || (c.distance < 3.0f && inBox < margin) ? 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance : 1e8f);
             if (score < chosenScore)
             {
                 chosenScore = score;
@@ -778,7 +804,12 @@ namespace motionvectors
         if (!haveBefore)
             return false;
         reprojection = Multiply(inverseClip, Multiply(Multiply(localBefore, carBefore), viewProjectionBefore));
-        return true;
+        // A part drawn on a car moves with it: its reprojection displaces the picture by the car's own
+        // relative motion, centimetres to a few dozen pixels. One that displaces a corner of the picture
+        // by half its width or more is not a part of that car (scenery whose vertices a car's block was
+        // taken to own, a part matched against another car): its blur would smear still geometry as if it
+        // were flying. Such a draw keeps the camera's motion.
+        return PlausibleReprojection(reprojection);
     }
 
     // True when a listed car of the picture has a part with one of the draw's buffers (g_drawBuffers).

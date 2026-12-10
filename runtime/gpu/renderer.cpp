@@ -2925,6 +2925,7 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         VkSampler s_sampler = VK_NULL_HANDLE;
         Image s_dummy[3];  // 2D, 3D, cube: until the texture cache (M4)
         Image s_dummyStorage;  // R32_UINT 1x1: a resolve's texture binding when it stores into none
+        Image s_dummyVelocity;  // RG16F 1x1: "no object", so missing/stale fields use camera motion
 
         struct DrawConstants
         {
@@ -10980,6 +10981,8 @@ void main()
                 VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT);
             s_dummyStorage = CreateImage(VK_IMAGE_TYPE_2D, VK_FORMAT_R32_UINT, { 1, 1, 1 }, 1, VK_IMAGE_USAGE_STORAGE_BIT,
                 VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT);
+            s_dummyVelocity = CreateImage(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16_SFLOAT, { 1, 1, 1 }, 1, usage,
+                VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT);
             Begin();
             StepBegin(gpu::markers::Kind::Clear, "the renderer's placeholder images cleared");
             ToGeneral(s_dummyStorage.image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
@@ -10991,6 +10994,11 @@ void main()
                 VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers };
                 vkCmdClearColorImage(s_cmd, s_dummy[i].image, VK_IMAGE_LAYOUT_GENERAL, &white, 1, &range);
             }
+            ToGeneral(s_dummyVelocity.image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+            VkClearColorValue noObject{};
+            noObject.float32[0] = 1000.0f;
+            VkImageSubresourceRange velocityRange{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCmdClearColorImage(s_cmd, s_dummyVelocity.image, VK_IMAGE_LAYOUT_GENERAL, &noObject, 1, &velocityRange);
             FullBarrier();
         }
     }
@@ -12365,7 +12373,10 @@ void main()
                 // them: the wheel shaders (580d1cb7, 4ad5b44a, abfb2daf) also draw trees and props, so they only
                 // get a car's vector inside the car's box. A draw whose buffers are in a listed car's part models
                 // is a car's whatever its shader; any other draw of another shader is not followed.
-                constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d };
+                constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d,
+                    // The police helicopter's own parts (HeliRenderConn, drawn from per-picture vertex data so
+                    // no car's model block holds them): seen only at its origin, which the ownership accepts.
+                    0x42832b91, 0xb32bfe28 };
                 const uint32_t vertexShaderId = uint32_t(s_vs->hash >> 32);
                 const size_t viewIndex = SplitFrame() && RegF(XE_GPU_REG_PA_CL_VPORT_YOFFSET) > 360.0f ? 1 : 0;
                 const auto& pictures = motionvectors::LookupPictures(gpu::FrameCount(), viewIndex);
@@ -12847,8 +12858,9 @@ void main()
                 ii = { s_sampler, s_dummy[d].view, VK_IMAGE_LAYOUT_GENERAL };
                 if (d == 0 && n == kVelocityTextureBinding)
                 {
-                    if (s_velocityTarget)
-                        ii.imageView = s_velocityTarget->image.view;
+                    ii.imageView = s_velocityTarget &&
+                        s_blurPause[0].CanSampleImage(gpu::FrameCount(), s_velocityClearedPicture)
+                        ? s_velocityTarget->image.view : s_dummyVelocity.view;
                     continue;
                 }
                 if (!(s_exp & 8))  // NFSMW_GPU_EXP bit 8: placeholders only (texture cost experiment)
@@ -15667,7 +15679,7 @@ void main()
         }
         for (const auto& [key, t] : s_textures)
             own(t->image);
-        for (const Image* image : { &s_front, &s_frontScaled, &s_frontBetween, &s_frontBetweenScaled, &s_dummy[0], &s_dummy[1], &s_dummy[2], &s_dummyStorage })
+        for (const Image* image : { &s_front, &s_frontScaled, &s_frontBetween, &s_frontBetweenScaled, &s_dummy[0], &s_dummy[1], &s_dummy[2], &s_dummyStorage, &s_dummyVelocity })
             own(*image);
         for (const auto& block : s_blocks)
         {
