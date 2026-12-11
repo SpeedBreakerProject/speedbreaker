@@ -231,9 +231,6 @@ int main(int argc, char** argv)
         CHECK(r.find("AutoShadowHalves") == std::string::npos, "no second rule left");
         CHECK(r.find("return std::format(\"Auto: {} (a {}x{} map; {}; the scene at {})\"") != std::string::npos,
             "the log names the map Auto built and says why it is 1x on a Deck or Frame");
-        CHECK(r.find("return std::format(\"Auto: {} (a {}x{} map; the scene at {})\", gpu::ScaleName(s_shadowScale), gpu::shadow_ab::MapWidth(s_shadowScale),\n"
-                     "                gpu::shadow_ab::MapHeight(s_shadowScale), gpu::ScaleName(s_renderScale));") != std::string::npos,
-            "the log names the map Auto built");
         CHECK(r.find("s_shadowScale = WantedShadowScale(s_shadowResolutionSetting);") != std::string::npos, "at start, after the render scale");
         CHECK(r.find("UpdateShadowResolution();  // Auto follows the new scale") != std::string::npos, "again after a render scale change");
         CHECK(r.find("s_shadowEdgesSmooth = gpu::ShadowEdgesSmooth(setting, video::ThisSteamDevice());") != std::string::npos,
@@ -244,7 +241,8 @@ int main(int argc, char** argv)
             "the Classic variant: the receiver translated without PCF");
         CHECK(r.find("if (!s_shadowEdgesSmooth && s_ps->info.shadowPcfGroups && !(key.pad & 3))\n            key.pad |= 1u << 4;") != std::string::npos,
             "taken by the receivers only, outside Sharper UI's draws");
-        CHECK(r.find("(key.pad >> 4) & 1);") != std::string::npos, "the pipeline passes it to its pixel shader variant");
+        CHECK(r.find("(key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x3F);") != std::string::npos,
+            "the pipeline passes Shadow Edges independently of the motion variant");
     }
     if (argc > 2)
     {

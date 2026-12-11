@@ -45,6 +45,9 @@
 #include "hfr_blend.h"
 #include "hfr_grid.h"
 #include "frame_time.h"
+#include "pause_menu_signal.h"
+#include <gpu/motion_vectors.h>
+#include <game/split_screen.h>
 
 #include <kernel/function.h>
 #include <kernel/write_watch.h>
@@ -163,6 +166,11 @@ namespace
     constexpr uint32_t kRenderSkip = 0x82A2CC08;         // > 0: the render entry skips (and counts down)
     constexpr uint32_t kCarMatrix = 816;                 // vehicle render object: the body's matrix as drawn
     constexpr uint32_t kCarInfo = 68;                    // -> its CarRenderInfo
+    // VehicleRenderConn::mWorldRef (+48) is a WorldConn::Reference: world id, then the body's matrix at +52
+    // (the game's own GetBodyMatrix(), a WorldConn::Server::Body's first member). +816 above is a subclass's
+    // cache of it: CarRenderConn's render update (sub_824E9C38) fills that, but HeliRenderConn keeps its own
+    // mGeomMatrix instead, so a helicopter's +816 stays zero while +52 is valid.
+    constexpr uint32_t kBodyMatrixPtr = 52;              // -> the body's matrix (bMatrix4)
     constexpr uint32_t kTrailRing = 4512, kTrailRingBytes = 248;  // RenderFlares' 3 matrices, 3 positions, index
     constexpr uint32_t kCameraFov = 196;                 // camera object: FOV (u16)
     constexpr uint32_t kCameraBytes = 680;               // what sub_82161000 keeps (its dt at +676)
@@ -1204,6 +1212,78 @@ namespace hfr
     }
 }
 
+namespace
+{
+    constexpr uint32_t kFrontendPauseRequests = 0x82A2C5CC;
+
+    void PauseMenuHook(void (*original)(PPCContext&, uint8_t*), PPCContext& ctx, uint8_t* base,
+        bool openingMenu, const char* source)
+    {
+        const game::PauseMenuState signalBefore = game::g_pauseMenuSignal.Snapshot();
+        if (!signalBefore.event)
+        {
+            original(ctx, base);
+            return;
+        }
+        const int32_t before = int32_t(PPC_LOAD_U32(kFrontendPauseRequests));
+        original(ctx, base);
+        const int32_t after = int32_t(PPC_LOAD_U32(kFrontendPauseRequests));
+        if (before < 0 || after < 0)
+        {
+            fprintf(stderr, "[motion-blur] invalid frontend pause requests %d -> %d from %s\n", before, after, source);
+            return;
+        }
+        game::g_pauseMenuSignal.Apply(openingMenu, before, after, signalBefore.event);
+    }
+}
+
+// Package push/switch inline the frontend pause request, including D-pad menus.
+// The frontend also inlines RequestUnPauseSimulation in several release paths.
+SB_HOOK(sub_82284698)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_82284698), ctx, base, true, "QueuePackagePush");
+}
+
+SB_HOOK(sub_82284910)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_82284910), ctx, base, true, "QueuePackageSwitch");
+}
+
+SB_HOOK(sub_82284800)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_82284800), ctx, base, false, "QueuePackagePop");
+}
+
+SB_HOOK(sub_82284040)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_82284040), ctx, base, false, "PopErrorPackage");
+}
+
+SB_HOOK(sub_822840D0)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_822840D0), ctx, base, false, "PopErrorPackage(port)");
+}
+
+SB_HOOK(sub_82285B90)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_82285B90), ctx, base, false, "RequestUnPauseSimulation");
+}
+
+SB_HOOK(sub_82285D50)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_82285D50), ctx, base, false, "FrontendReset");
+}
+
+SB_HOOK(sub_822B1B58)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_822B1B58), ctx, base, false, "FrontendUpdate");
+}
+
+SB_HOOK(sub_823B5300)
+{
+    PauseMenuHook(SB_ORIGINAL(sub_823B5300), ctx, base, false, "LoadingBar");
+}
+
 // The frame's render entry (sub_823AFC68: skips while [0x82A2CC08] > 0, else
 // times and calls the render frame sub_82441050). Called from the frame
 // (sub_823AFE20) after the world steps and the cameras' and cars' updates.
@@ -1438,6 +1518,75 @@ SB_HOOK(sub_824E9C38)
     car.step = Step(base);
 }
 
+// The vertex buffers of the parts a car is built from: its CarRenderInfo's part table (+0xB78: a model per slot,
+// model and level of detail, each an eModel whose word 3 points to its eSolid) and the address blocks those solids
+// occupy (a solid's block runs to the next solid in its list). A draw whose vertex buffers fall in a car's blocks
+// is a part of that car. The result is rebuilt only when the car's set of solids changes (the player's
+// customization, a level of detail the game loads): sorted, merged (low, high) pairs of guest physical addresses.
+static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base, uint32_t object)
+{
+    static std::unordered_map<uint32_t, std::pair<uint64_t, std::shared_ptr<const std::vector<uint32_t>>>> cars;
+    const uint32_t info = PPC_LOAD_U32(object + 68);
+    if (!info)
+        return nullptr;
+    auto plausible = [](uint32_t p) { return p >= 0x10000000 && p < 0xC0000000 && (p & 3) == 0; };
+    std::vector<uint32_t> solids;
+    uint64_t hash = 1469598103934665603ull;
+    for (uint32_t i = 0; i < 380; i++)
+    {
+        const uint32_t model = PPC_LOAD_U32(info + 0xB78 + i * 4) & ~3u;
+        if (!plausible(model) || !PPC_LOAD_U32(model + 8))
+            continue;
+        const uint32_t solid = PPC_LOAD_U32(model + 12);
+        if (!plausible(solid))
+            continue;
+        solids.push_back(solid);
+        hash = (hash ^ solid) * 1099511628211ull;
+        // The block's end is part of what is cached: a solid relinked to another moves it.
+        hash = (hash ^ PPC_LOAD_U32(solid + 4)) * 1099511628211ull;
+    }
+    if (solids.empty())
+        return nullptr;
+    auto& cached = cars[object];
+    if (cached.second && cached.first == hash)
+        return cached.second;
+    std::sort(solids.begin(), solids.end());
+    solids.erase(std::unique(solids.begin(), solids.end()), solids.end());
+    auto all = std::make_shared<std::vector<uint32_t>>();
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    for (size_t i = 0; i < solids.size(); i++)
+    {
+        // A solid owns its block: up to the next solid in its list (they are laid out one after the other).
+        // A link that is not one (the list's last, a stale pointer) gives no end: the next of this car's
+        // solids in address order is used (they are laid out together), never a guessed length. A guess
+        // (512 KiB) reached into a neighbouring model's vertices, and the scenery drawn from them took the
+        // car's motion: a roadside barrier blurred as if it were driving.
+        const uint32_t solid = solids[i];
+        const uint32_t low = solid & 0x1FFFFFFF;
+        const uint32_t next = PPC_LOAD_U32(solid + 4) - 4;
+        uint32_t end = 0;
+        if (next > solid && next - solid <= 0x100000)
+            end = next & 0x1FFFFFFF;
+        else if (i + 1 < solids.size())
+            end = std::min(solids[i + 1] & 0x1FFFFFFF, low + 0x100000);
+        if (end > low)
+            ranges.emplace_back(low, end);
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (const auto& r : ranges)
+    {
+        if (!all->empty() && r.first <= all->back())
+            all->back() = std::max(all->back(), r.second);
+        else
+        {
+            all->push_back(r.first);
+            all->push_back(r.second);
+        }
+    }
+    cached = { hash, all };
+    return all;
+}
+
 // A view setup: records the camera each view of the real picture used.
 extern "C" PPC_FUNC(__imp__sub_8243EAC0);
 SB_HOOK(sub_8243EAC0)
@@ -1456,7 +1605,72 @@ SB_HOOK(sub_8243EAC0)
             c.step = Step(base);
         }
     hfrdiag::OnViewSetup(base, view);
+    const uint32_t matrices = ctx.r3.u32;
     SB_ORIGINAL(sub_8243EAC0)(ctx, base);
+    // Player views (ids 1 and 2) lay out their matrices at the first argument:
+    // view +0, projection +64, view-projection +128 (16 floats each). Only the
+    // per-object motion blur or a motion-vector consumer uses them and the car list below.
+    const uint32_t viewId = view ? PPC_LOAD_U32(view + 4) : 0;
+    if (matrices && (viewId == 1 || (viewId == 2 && game::split_screen::GameSaysSplit())) &&
+        motionvectors::g_captureRequired.load(std::memory_order_acquire))
+    {
+        motionvectors::Matrix v, vp;
+        Load(base, matrices, v.data());
+        Load(base, matrices + 128, vp.data());
+        // The vehicle render list (the same one hfr_diag reads): render objects, count.
+        std::vector<motionvectors::Vehicle> vehicles;
+        // eView::GetCameraMover (sub_820EA630) uses the first link at +68.
+        // Its virtual GetAnchor (+16) identifies the followed car by world id:
+        // anchor +148, VehicleRenderConn +48 (as in RenderFlares, sub_824E6220).
+        uint32_t anchor = 0;
+        const uint32_t moverLink = PPC_LOAD_U32(view + 68);
+        if (moverLink && moverLink != view + 68)
+        {
+            const uint32_t mover = moverLink - 4;
+            const uint32_t vtable = PPC_LOAD_U32(mover);
+            anchor = GuestToHostFunction<uint32_t>(PPC_LOAD_U32(vtable + 16), mover);
+        }
+        const uint32_t anchorId = anchor ? PPC_LOAD_U32(anchor + 148) : 0;
+        bool nitrous = false;
+        const uint32_t items = PPC_LOAD_U32(0x82C84D3C), count = PPC_LOAD_U32(0x82C84D44);
+        if (items && count < 64)
+            for (uint32_t i = 0; i < count; i++)
+                if (const uint32_t object = PPC_LOAD_U32(items + i * 4))
+                {
+                    motionvectors::Vehicle car;
+                    car.id = object;
+                    // The body's matrix, from the connector's own reference (GetBodyMatrix()), which every
+                    // VehicleRenderConn fills: +816 is only a car's cached copy of it and is zero for the
+                    // helicopter, which kept it out of the list entirely (2026-12-09, helicopter captures).
+                    if (const uint32_t bodyMatrix = PPC_LOAD_U32(object + kBodyMatrixPtr))
+                        Load(base, bodyMatrix, car.world.data());
+                    else
+                        Load(base, object + kCarMatrix, car.world.data());
+                    // An object not yet placed has no position: nothing to draw.
+                    if (car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
+                        continue;
+                    float wheels[4][3], radius = 0.0f;
+                    for (int w = 0; w < 4; w++)
+                    {
+                        for (int k = 0; k < 3; k++)
+                        {
+                            const uint32_t raw = PPC_LOAD_U32(object + 144 + w * 16 + k * 4);
+                            memcpy(&wheels[w][k], &raw, 4);
+                        }
+                        const uint32_t raw = PPC_LOAD_U32(object + 208 + w * 4);
+                        float r;
+                        memcpy(&r, &raw, 4);
+                        radius = std::max(radius, r);
+                    }
+                    motionvectors::BoxFromWheels(wheels, radius, car);
+                    car.buffers = CarPartBuffers(base, object);
+                    if (anchor && PPC_LOAD_U32(object + 48) == anchorId)
+                        if (const uint32_t info = PPC_LOAD_U32(object + kCarInfo))
+                            nitrous = PPC_LOAD_U32(info + 4492) != 0;  // CarRenderInfo::NOSstate, also used by light trails
+                    vehicles.push_back(car);
+                }
+        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1);
+    }
 }
 
 // A camera's update (sub_82161000: keeps its last pose at +224 and derives

@@ -1,0 +1,81 @@
+// SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
+#pragma once
+#include "shader_translator.h"
+#include <string>
+
+namespace skeletal_shader
+{
+    constexpr uint64_t kCharacterShader = 0x4019f9b0b22efdbdull;
+    constexpr uint32_t kPreviousOffset = (512 + 48 + 2 + 8 + 8) * 16;
+
+    inline std::string Vertex(const std::string& source, uint32_t registers)
+    {
+        std::string glsl = source;
+        const size_t function = glsl.find("void runVertex(uint logicalIndex)");
+        if (function == std::string::npos)
+            return {};
+        glsl.insert(function, R"GLSL(
+layout(location = 15) out vec4 sbPreviousClip;
+vec4 sbPreviousConstant(uint i)
+{
+    uint w = (pc.constRing + 9248u) / 4u + i * 4u;
+    return uintBitsToFloat(uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]));
+}
+)GLSL");
+        constexpr std::string_view find = "vec4 vres = floor(r[0].wyzz);";
+        constexpr std::string_view replacement = R"GLSL(
+        vec3 sbIndices = floor(r[0].yzw) * sbPreviousConstant(73u).xxx;
+        sbPreviousClip = vec4(0.0);
+        if (!any(isnan(sbIndices)) && !any(isinf(sbIndices)) &&
+            all(greaterThanEqual(sbIndices, vec3(0.0))) && all(lessThanEqual(sbIndices, vec3(60.0))))
+        {
+            vec4 sbSkin = vec4(0.0);
+            for (int sbBone = 0; sbBone < 3; ++sbBone)
+            {
+                uint sbBase = 9u + uint(sbIndices[sbBone]);
+                vec4 sbP = vec4(dp4(sbPreviousConstant(sbBase), r[8]),
+                    dp4(sbPreviousConstant(sbBase + 1u), r[8]),
+                    dp4(sbPreviousConstant(sbBase + 2u), r[8]),
+                    dp4(sbPreviousConstant(sbBase + 3u), r[8]));
+                sbSkin += xmul(sbP, vec4(r[3][sbBone]));
+            }
+            sbPreviousClip = vec4(dp4(sbSkin, sbPreviousConstant(0u)), dp4(sbSkin, sbPreviousConstant(1u)),
+                dp4(sbSkin, sbPreviousConstant(2u)), dp4(sbSkin, sbPreviousConstant(3u)));
+            sbPreviousClip.xy += sbPreviousClip.w * sbPreviousConstant(4u).xy;
+        }
+        vec4 vres = floor(r[0].wyzz);)GLSL";
+        if (!gpu::ReplaceShaderStatement(glsl, find, replacement, registers))
+            return {};
+        constexpr std::string_view output = "    gl_Position = pos;";
+        const size_t pos = glsl.find(output);
+        if (pos == std::string::npos)
+            return {};
+        glsl.insert(pos, R"GLSL(    if ((pc.flags & 2u) == 0u) sbPreviousClip.w = 1.0 / sbPreviousClip.w;
+    if ((pc.flags & 4u) != 0u) sbPreviousClip.xy *= sbPreviousClip.w;
+)GLSL");
+        return glsl;
+    }
+
+    inline std::string Pixel(const std::string& source, uint32_t registers)
+    {
+        std::string glsl = source;
+        const size_t main = glsl.rfind("void main()");
+        if (main == std::string::npos)
+            return {};
+        glsl.insert(main, "layout(location = 15) in vec4 sbPreviousClip;\n");
+        if (!gpu::ReplaceShaderStatement(glsl, "o_c3 = o_color[3];", R"GLSL({
+        vec4 sbMap = uintBitsToFloat(u.drawInfo[4]);
+        vec2 sbNdc = gl_FragCoord.xy * sbMap.xy + sbMap.zw;
+        if (sbPreviousClip.w <= 1e-6 || any(isnan(sbPreviousClip)) || any(isinf(sbPreviousClip)))
+            o_c3 = vec4(1000.0, 0.0, 0.0, 0.0);
+        else {
+            float sbYScale = uintBitsToFloat(u.drawInfo[5].y);
+            vec2 sbVelocity = (sbPreviousClip.xy / sbPreviousClip.w - sbNdc) * vec2(0.5, sbYScale);
+            o_c3 = any(isnan(sbVelocity)) || any(isinf(sbVelocity)) ?
+                vec4(1000.0, 0.0, 0.0, 0.0) : vec4(sbVelocity, 0.0, 0.0);
+        }
+    })GLSL", registers))
+            return {};
+        return glsl;
+    }
+}

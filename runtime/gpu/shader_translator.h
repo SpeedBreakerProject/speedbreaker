@@ -17,6 +17,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gpu
@@ -117,6 +118,9 @@ namespace gpu
     // NFSMW_SCALAR_REGS=0..3 overrides it.
     void SetScalarRegistersDefault(uint32_t stageMask);
     uint32_t ScalarRegisters();
+    // Renderer patches use array-form snippets; match and replace in either translated register form.
+    // False leaves the shader untouched (missing statement or a dynamically indexed scalar snippet).
+    bool ReplaceShaderStatement(std::string& glsl, std::string_view find, std::string_view replacement, uint32_t registerCount);
 
     // `ucode` is in host byte order (swap the guest's big-endian words first).
     TranslatedShader TranslateShader(ShaderStage stage, const uint32_t* ucode, size_t dwordCount);
