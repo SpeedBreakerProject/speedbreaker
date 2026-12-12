@@ -214,11 +214,30 @@ namespace motionvectors
         g_guestPictures.fetch_add(1, std::memory_order_relaxed);
     }
 
+    // The simulation steps one picture covers. The game steps at 60 Hz and draws a picture for a
+    // step, but it also skips rendering steps on its own: it raises its render skip (0x82A2CC08)
+    // when a step's budget is missed, so the next picture covers every step skipped meanwhile (and
+    // HFR draws extra pictures inside one step). Motion is per unit time, so every threshold below
+    // is applied to one step's worth and scaled by what the picture covers: a picture spanning
+    // three steps legitimately moves three times as far as one spanning one, and is not a cut.
+    // A stall (a load) and a restarted counter (a race, a cutscene) have no interval to trust.
+    inline float StepCount(double worldStep, double worldStepBefore)
+    {
+        if (worldStep < 0.0 || worldStepBefore < 0.0)
+            return 1.0f;
+        const double steps = worldStep - worldStepBefore;
+        if (steps < 0.0 || steps > 8.0)
+            return 1.0f;
+        return std::max(float(steps), 0.5f);  // two pictures of one step: half a step each
+    }
+
     // Guest render thread, after a view setup of the player's view: its view
     // and view-projection matrices. A jump of the camera since the last
-    // picture (a cut) shows no motion.
+    // picture (a cut) shows no motion. `worldStep`: the game's world step the
+    // picture was set up for (game/hfr.cpp's stepper count; -1: unknown), which
+    // tells how many simulation steps it covers (StepCount).
     inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous,
-        game::PauseMenuState pauseMenu, size_t viewIndex = 0)
+        game::PauseMenuState pauseMenu, size_t viewIndex = 0, double worldStep = -1.0)
     {
         if (viewIndex >= kViewCount)
             return;
@@ -229,46 +248,61 @@ namespace motionvectors
             uint64_t picture;
             Matrix view, viewProjection;
             bool cut;
-            float step;
+            float step;   // the camera's step over the picture, as its reprojection gives it
+            float steps;  // the simulation steps that step covers
         };
         struct ViewHistory
         {
             Matrix current = Identity(), before = Identity(), currentView = Identity(), beforeView = Identity();
             bool haveCurrent = false, haveBefore = false;
             uint64_t lastPicture = ~0ull, historyPicture = ~0ull;
+            double lastWorldStep = -1.0;
+            float lastSteps = 1.0f;
             float typicalStep = 0.003f;
             std::vector<History> history;
         };
         static std::array<ViewHistory, kViewCount> histories;
         ViewHistory& state = histories[viewIndex];
         const uint64_t picture = g_guestPictures.load(std::memory_order_relaxed);
+        float steps = 1.0f;
         if (picture != state.lastPicture)
         {
+            steps = StepCount(worldStep, state.lastWorldStep);
+            state.lastSteps = steps;
+            state.lastWorldStep = worldStep;
             state.before = state.current;
             state.beforeView = state.currentView;
             state.haveBefore = state.haveCurrent && state.lastPicture + 1 == picture;
             state.lastPicture = picture;
         }
+        else
+            steps = state.lastSteps;
         state.current = viewProjection;
         state.currentView = view;
         state.haveCurrent = true;
-        bool cut = !state.haveBefore || hfr::blend::ViewCut(state.beforeView.data(), view.data(), 8.0f, 30.0f);
+        // The thresholds are for a picture of one step: one of more steps is further and further
+        // turned before it is a cut.
+        bool cut = !state.haveBefore || hfr::blend::ViewCut(state.beforeView.data(), view.data(), 8.0f * steps, 30.0f * steps);
         Matrix reprojection = cut ? Identity() : Reprojection(viewProjection, state.before);
         // A camera that jumps far further than it has been moving (the finish line's cut to
         // another camera, which moves under the 8 m / 30 degree test) is a cut too: its one
-        // picture of "motion" would smear the whole screen.
+        // picture of "motion" would smear the whole screen. Compared per step, so that the
+        // uneven intervals of a frame that skipped steps are not a jump.
+        float step = 0.0f;
         if (!cut)
         {
             const float pw = 0.99f * reprojection[11] + reprojection[15];
-            const float step = std::fabs(pw) > 1e-6f ? std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw,
+            step = std::fabs(pw) > 1e-6f ? std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw,
                 (0.99f * reprojection[9] + reprojection[13]) / pw) : 0.0f;
-            if (step > 0.05f && step > 10.0f * state.typicalStep)
+            const float perStep = step / steps;
+            if (perStep > 0.05f && perStep > 10.0f * state.typicalStep)
             {
                 cut = true;
                 reprojection = Identity();
+                step = 0.0f;
             }
             else
-                state.typicalStep = std::max(0.0005f, 0.9f * state.typicalStep + 0.1f * step);
+                state.typicalStep = std::max(0.0005f, 0.9f * state.typicalStep + 0.1f * perStep);
         }
         // The camera's step smoothed in size, not in direction: the previous view is the current one
         // stepped back by the last picture's own step, scaled to the average size of the last few
@@ -291,25 +325,29 @@ namespace motionvectors
             if (std::fabs(pw) > 1e-6f)
                 currentStep = std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw, (0.99f * reprojection[9] + reprojection[13]) / pw);
         }
-        history.back() = { picture, view, viewProjection, cut, currentStep };
+        history.back() = { picture, view, viewProjection, cut, currentStep, steps };
         Matrix smoothedPrevious = cut ? viewProjection : state.before;
         Matrix smoothedReprojection = reprojection;
         constexpr int kSmoothPictures = 6;
-        if (!cut && currentStep > 1e-6f)
+        // Averaged per simulation step, so that a picture covering more steps than its neighbours
+        // (a frame that skipped some) is not read as a change in the camera's speed.
+        const float perStep = steps > 0.0f ? currentStep / steps : currentStep;
+        if (!cut && perStep > 1e-6f)
         {
             const int size = int(history.size());
-            float sum = currentStep;
+            float sum = perStep;
             int n = 1;
             while (n < kSmoothPictures && size - 1 - n >= 0 && !history[size - 1 - n].cut &&
                 history[size - 1 - n].picture + uint64_t(n) == picture)
             {
-                sum += history[size - 1 - n].step;
+                const History& older = history[size - 1 - n];
+                sum += older.steps > 0.0f ? older.step / older.steps : older.step;
                 n++;
             }
             Matrix inverseView, inverseBeforeView;
             if (n >= 2 && Inverse(view, inverseView) && Inverse(history[size - 2].view, inverseBeforeView))
             {
-                const float scale = std::clamp(sum / float(n) / currentStep, 0.25f, 4.0f);
+                const float scale = std::clamp(sum / float(n) / perStep, 0.25f, 4.0f);
                 const Matrix step = Multiply(inverseView, history[size - 2].view);
                 const Matrix previousView = Multiply(view, ScaleRigid(step, scale));
                 const Matrix projectionBefore = Multiply(inverseBeforeView, history[size - 2].viewProjection);

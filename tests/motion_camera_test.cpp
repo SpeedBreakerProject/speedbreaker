@@ -426,6 +426,77 @@ static void CheckIndependentViews()
     }
 }
 
+static void CheckUnevenPacing()
+{
+    using namespace motionvectors;
+    // How many simulation steps a picture covers: unknown (-1) is one, and a counter that restarted
+    // (a race, a load) or a stall is one too; two pictures of one step are half each.
+    assert(StepCount(-1.0, 5.0) == 1.0f && StepCount(5.0, -1.0) == 1.0f);
+    assert(StepCount(5.0, 4.0) == 1.0f);
+    assert(StepCount(8.0, 5.0) == 3.0f);
+    assert(StepCount(5.0, 5.0) == 0.5f);
+    assert(StepCount(4.0, 5.0) == 1.0f);   // the counter restarted
+    assert(StepCount(100.0, 5.0) == 1.0f);  // a stall, not a picture
+
+    // A camera moving at a steady 1 m a step, its pictures drawn every step or with steps skipped
+    // (the game raises its render skip under load, so a picture then covers three steps and three
+    // metres) and at a tenth of that (so the spike rule is quiet): neither is a cut, and the
+    // smoothed step is the picture's own, because the intervals differ but the speed does not.
+    g_guestPictures.store(1000);
+    {
+        const Matrix view = Identity();
+        Publish(view, view, {}, false, {}, 0, 0.0);
+    }
+    double worldStep = 0.0;
+    float metres = 0.0f;
+    for (int i = 1; i <= 10; i++)
+    {
+        const float steps = (i % 2) ? 3.0f : 1.0f;  // 3,1,3,1...: 30 and 60 pictures a second
+        metres += 0.01f * steps;
+        worldStep += double(steps);
+        Matrix view = Identity();
+        view[12] = metres;
+        NoteGuestSwap();
+        Publish(view, view, {}, false, {}, 0, worldStep);
+        const uint64_t picture = g_guestPictures.load();
+        CameraMotion camera;
+        assert(LookupCameraMotion(picture, camera));
+        assert(!camera.cut);  // the same speed in more steps is not a jump
+        assert(std::fabs(std::fabs(camera.reprojection[12]) - 0.01f * steps) < 1e-5f);
+        assert(std::fabs(LookupSmoothed(picture)[12] - camera.reprojection[12]) < 2e-3f);
+    }
+
+    // The same distance declared as one step is a jump: the scaling is what tells them apart.
+    // (The view-projection stays put here, so only the physical jump can cut: 12 m in three steps
+    // is 4 m a step and passes, 12 m in one step is over the 8 m a picture limt.)
+    g_guestPictures.store(2000);
+    worldStep = 100.0;
+    {
+        Matrix view = Identity();
+        Publish(view, view, {}, false, {}, 0, worldStep);
+    }
+    NoteGuestSwap();
+    worldStep += 3.0;
+    {
+        Matrix view = Identity();
+        view[12] = 12.0f;  // 12 m over three steps
+        Publish(view, Identity(), {}, false, {}, 0, worldStep);
+        CameraMotion camera;
+        assert(LookupCameraMotion(g_guestPictures.load(), camera));
+        assert(!camera.cut);
+    }
+    NoteGuestSwap();
+    worldStep += 1.0;
+    {
+        Matrix view = Identity();
+        view[12] = 24.0f;  // 12 m over one step
+        Publish(view, Identity(), {}, false, {}, 0, worldStep);
+        CameraMotion camera;
+        assert(LookupCameraMotion(g_guestPictures.load(), camera));
+        assert(camera.cut);
+    }
+}
+
 int main()
 {
     using namespace motionvectors;
@@ -498,4 +569,5 @@ int main()
     CheckPausePictureSnapshots();
     CheckPausedBlur();
     CheckIndependentViews();
+    CheckUnevenPacing();
 }

@@ -1669,7 +1669,7 @@ SB_HOOK(sub_8243EAC0)
                             nitrous = PPC_LOAD_U32(info + 4492) != 0;  // CarRenderInfo::NOSstate, also used by light trails
                     vehicles.push_back(car);
                 }
-        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1);
+        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(s_step));
     }
 }
 
