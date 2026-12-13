@@ -654,7 +654,15 @@ namespace motionvectors
             float distance;
             int owns;  // 1 the car's part table has the draw's buffers, -1 no table (the heuristics decide)
         };
-        Candidate candidates[12];
+        // The cars a part can belong to, nearest first. A part sits at most a couple of metres from its
+        // car's origin (a wheel, a spoiler), so the near cars are the ones that can own the draw: keeping
+        // the nearest rather than the first twelve the engine's list happens to hold is what stops a car
+        // listed late -- a jam of one model around it, all of them owning the same buffers -- from losing
+        // its own part to a neighbour before it is even looked at (the engine's own limit is 30 cars a
+        // picture, MAX_CARS in Speed.hpp). Nearest first is also what settles a tie of the scores: the
+        // car the part is drawn at is the first of them, and only a better score replaces it.
+        constexpr int kMaxCandidates = 16;
+        Candidate candidates[kMaxCandidates];
         int candidateCount = 0;
         for (const int k : kPictures)
         {
@@ -667,14 +675,30 @@ namespace motionvectors
             for (size_t i = 0; i < p->entry.vehicles.size(); i++)
             {
                 const Vehicle& v = p->entry.vehicles[i];
+                // The draw's origin is L's translation from the car's. 8 m is the widest a part of the
+                // car can be from it (a car is 4.5 m long): anything further is not a candidate, so the
+                // ownership test below is only asked about the cars around the draw.
+                const float d = std::hypot(w[12] - v.world[12], w[13] - v.world[13], w[14] - v.world[14]);
+                if (!(d < 8.0f))
+                    continue;
                 // A car whose part table is known owns only the draws that use its parts' buffers.
                 const int owns = CarOwnsDraw(v);
-                // The draw's origin is L's translation from the car's.
-                const float d = std::hypot(w[12] - v.world[12], w[13] - v.world[13], w[14] - v.world[14]);
-                if (d < (owns == 1 ? 8.0f : 4.0f) && candidateCount < 12)
+                if (!(d < (owns == 1 ? 8.0f : 4.0f)))
+                    continue;
+                int at = candidateCount;
+                if (at == kMaxCandidates)
                 {
-                    candidates[candidateCount++] = { k, p, i, w, d, owns };
+                    if (!(d < candidates[at - 1].distance))
+                        continue;
+                    at = kMaxCandidates - 1;
                 }
+                else
+                {
+                    candidateCount++;
+                }
+                for (; at > 0 && d < candidates[at - 1].distance; at--)
+                    candidates[at] = candidates[at - 1];
+                candidates[at] = { k, p, i, w, d, owns };
             }
         }
         if (!candidateCount)

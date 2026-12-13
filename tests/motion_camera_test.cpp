@@ -497,6 +497,66 @@ static void CheckUnevenPacing()
     }
 }
 
+// Which car a part of a car belongs to, when the cars of its model are within reach of it. The
+// engine's list is in the order the cars were made, so a part's place in it says nothing about which
+// of them it is drawn at, and twelve of a jam's cars of one model (which owns the same buffers) are
+// enough to fill a list taken in that order: the part must still find its own car.
+static void CheckVehiclePartOwnership()
+{
+    using namespace motionvectors;
+    auto at = [](float x, float y, float z) {
+        Matrix m = Identity();
+        m[12] = x;
+        m[13] = y;
+        m[14] = z;
+        return m;
+    };
+    const auto model = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x800, 0x2000 });
+    auto addCar = [](PictureCache& cache, uint64_t frame, uint32_t id, const Matrix& world, std::shared_ptr<const std::vector<uint32_t>> buffers) {
+        PictureSnapshot& p = cache.pictures[frame % cache.pictures.size()];
+        if (p.entry.picture != frame)
+        {
+            p = PictureSnapshot{};
+            p.entry.picture = frame;
+            p.valid = true;
+        }
+        Vehicle v;
+        v.id = id;
+        v.world = world;
+        v.buffers = std::move(buffers);
+        p.entry.vehicles.push_back(v);
+        VehicleTransform transform{};
+        assert(Inverse(world, transform.inverseWorld));
+        transform.axisLengths[0] = transform.axisLengths[1] = transform.axisLengths[2] = 1.0f;
+        transform.valid = true;
+        p.vehicles.push_back(transform);
+    };
+    auto still = [](const Matrix& reprojection) {
+        return std::fabs(reprojection[12]) < 1e-3f && std::fabs(reprojection[13]) < 1e-3f && std::fabs(reprojection[14]) < 1e-3f;
+    };
+    g_drawBuffers[0] = 0x1000;
+    g_drawBufferCount = 1;
+
+    // Fourteen cars of one model around the part (two rows of seven, all inside the eight metres a
+    // part of a car can be from it), all of them moving, listed before the car the part is drawn at.
+    // Nothing but the part's distance to each of them says which is its own, and its own is still.
+    {
+        PictureCache cache;
+        cache.viewIndex = 0;
+        for (const uint64_t frame : { 99ull, 100ull })
+        {
+            const float moved = frame == 99 ? 0.0f : 0.5f;
+            for (int i = 0; i < 14; i++)
+                addCar(cache, frame, uint32_t(100 + i), at(1.0f + float(i % 7) + moved, i < 7 ? 2.0f : -2.0f, 0.0f), model);
+            addCar(cache, frame, 50, at(0.0f, 0.0f, 0.0f), model);
+        }
+        Matrix reprojection;
+        assert(VehicleLocalMotion(100, 0x5000, at(0.4f, 0.0f, 0.0f), reprojection, cache));
+        assert(still(reprojection));
+    }
+    g_drawBufferCount = 0;
+}
+
 int main()
 {
     using namespace motionvectors;
@@ -570,4 +630,5 @@ int main()
     CheckPausedBlur();
     CheckIndependentViews();
     CheckUnevenPacing();
+    CheckVehiclePartOwnership();
 }
