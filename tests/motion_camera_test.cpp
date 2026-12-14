@@ -366,6 +366,34 @@ static void CheckVehicleSnapshots()
     NoteGuestSwap();
     Publish(identity, identity, { fast }, false, {});
     assert(NoteDraw(503, 9, fast.world, drawn, LookupPictures(503)) == DrawMotion::Moving);
+
+    // A wheel's local matrix turns about its hub from picture to picture. At the far corner of the clip
+    // volume that turn alone would move the picture across the screen, so the gate must judge the car's
+    // step (which here is 10 cm), not the wheel's own turn: the wheel keeps the car's motion.
+    Vehicle car;
+    car.id = 77;
+    car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x9000, 0xA000 });
+    car.world[12] = 5.0f;
+    auto wheel = [](float degrees) {
+        Matrix l = Identity();
+        l[12] = 1.2f;  // the hub
+        l[13] = 0.3f;
+        const float a = degrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+        l[0] = c; l[1] = s;
+        l[4] = -s; l[5] = c;
+        return l;
+    };
+    g_guestPictures.store(600);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x9008;
+    Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
+    NoteGuestSwap();
+    Publish(identity, identity, { car }, false, {});
+    assert(NoteDraw(601, 9, Multiply(wheel(0.0f), car.world), drawn, LookupPictures(601)) == DrawMotion::Moving);
+    NoteGuestSwap();
+    car.world[12] = 5.1f;  // 10 cm step
+    Publish(identity, identity, { car }, false, {});
+    assert(NoteDraw(602, 9, Multiply(wheel(20.0f), car.world), drawn, LookupPictures(602)) == DrawMotion::Moving);
 }
 
 static void CheckIndependentViews()

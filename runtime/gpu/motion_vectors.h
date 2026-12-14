@@ -875,7 +875,14 @@ namespace motionvectors
         // by half its width or more is not a part of that car (scenery whose vertices a car's block was
         // taken to own, a part matched against another car): its blur would smear still geometry as if it
         // were flying. Such a draw keeps the camera's motion.
-        return PlausibleReprojection(reprojection);
+        // The gate is on the car's motion, not the part's own: a wheel's local matrix turns about its hub
+        // between pictures, and at the far corner of the clip volume (depth 0.99) that turn alone swings
+        // the corner past the limit whatever the car does, so every wheel was refused and lost its car's
+        // motion. With the part's current place in the chain (inverseClip x local is the matched
+        // picture's own car-and-camera transform) the part's turn drops out: what is left is the car's
+        // step relative to the camera, the motion a piece of the car can have. Only what is judged
+        // changes, not the reprojection the blur uses.
+        return PlausibleReprojection(Multiply(inverseClip, Multiply(Multiply(local, carBefore), viewProjectionBefore)));
     }
 
     // True when a listed car of the picture has a part with one of the draw's buffers (g_drawBuffers).
