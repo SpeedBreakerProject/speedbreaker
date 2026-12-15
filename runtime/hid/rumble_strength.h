@@ -23,4 +23,15 @@ namespace hid::rumble
     // this long; scaled like the game's.
     inline constexpr uint16_t kTestLow = 0xFFFF, kTestHigh = 0xC000;
     inline constexpr uint32_t kTestMs = 700;
+
+    // Two pulses can meet between input updates. A new deadline then needs
+    // a fresh motor request even though both updates saw an active test.
+    inline bool UpdateTest(uint64_t now, uint64_t deadline, uint64_t& activeUntil)
+    {
+        const uint64_t next = now < deadline ? deadline : 0;
+        if (next == activeUntil)
+            return false;
+        activeUntil = next;
+        return true;
+    }
 }

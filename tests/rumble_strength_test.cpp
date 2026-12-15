@@ -41,6 +41,18 @@ int main()
             CHECK(Scale(uint16_t(v - 1), p) <= Scale(uint16_t(v), p));
     // The test pulse: both motors, under a second.
     CHECK(hid::rumble::kTestLow > 0 && hid::rumble::kTestHigh > 0 && hid::rumble::kTestMs < 1000);
+    // A second test starts just as the first expires, between two frames.
+    using hid::rumble::UpdateTest;
+    constexpr uint64_t end = 1000 + hid::rumble::kTestMs;
+    constexpr uint64_t next = end + hid::rumble::kTestMs;
+    uint64_t active = 0;
+    CHECK(UpdateTest(1000, end, active) && active == end);
+    CHECK(!UpdateTest(end - 1, end, active));
+    CHECK(UpdateTest(end + 16, next, active) && active == next);
+    CHECK(UpdateTest(next, next, active) && active == 0);
+    CHECK(!UpdateTest(next + 1, next, active));
+    CHECK(UpdateTest(next + 2, next + 100, active));
+    CHECK(UpdateTest(next + 3, 0, active) && active == 0);
     if (g_failures)
     {
         std::fprintf(stderr, "rumble_strength_test: %d failure(s)\n", g_failures);

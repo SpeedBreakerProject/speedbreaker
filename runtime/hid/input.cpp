@@ -1542,13 +1542,10 @@ namespace hid
             vibrationChanged = true;
         }
         // Test Vibration: its pulse, then the game's request back.
-        static bool testing = false;
+        static uint64_t activeUntil = 0;
         const uint64_t ticks = SDL_GetTicks();
-        if (bool on = ticks < s_testUntil; on != testing)
-        {
-            testing = on;
+        if (::hid::rumble::UpdateTest(ticks, s_testUntil, activeUntil))
             rumble = true;
-        }
         if (rumble && s_vpads[0].joystick)
         {
             // What the game asked for and what the controller gets, on
@@ -1569,11 +1566,11 @@ namespace hid
             low = high = 0;
         uint16_t padLow = ::hid::rumble::Scale(low, strength), padHigh = ::hid::rumble::Scale(high, strength);
         uint32_t duration = padLow || padHigh ? 5000 : 0;
-        if (testing && vibration)
+        if (activeUntil && vibration)
         {
             padLow = ::hid::rumble::Scale(::hid::rumble::kTestLow, strength);
             padHigh = ::hid::rumble::Scale(::hid::rumble::kTestHigh, strength);
-            duration = uint32_t(s_testUntil - ticks);
+            duration = uint32_t(activeUntil - ticks);
         }
         if (rumble && s_gamepad && !SDL_RumbleGamepad(s_gamepad, padLow, padHigh, duration))
         {
