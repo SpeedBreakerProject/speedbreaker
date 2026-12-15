@@ -57,6 +57,7 @@ namespace ui
         bool s_focusFirstRow = true; // put the controller's cursor on the page's first row
         Id s_described = Id::Count;  // the row the help line describes
         bool s_describedBugReport = false;  // ...or Save Bug Report's
+        bool s_describedTestVibration = false;  // Settings > Input > Test Vibration
         bool s_describedUpdate = false;     // ...or Check for Updates'
         bool s_opened = true;        // just opened: take focus
         // The Controls page (KeyRow). A row's two keys are cells; the chosen
@@ -80,7 +81,6 @@ namespace ui
         uint32_t s_padTaken = 0;          // the input a wait took, owned from ImGui until it's let go
         bool s_padWaitedThisFrame = false;
         bool s_describedPadReset = false;
-        bool s_describedTestVibration = false;  // Settings > Input > Test Vibration
 
         void EndWait()
         {
@@ -1063,17 +1063,6 @@ namespace ui
 
         void HelpLine()
         {
-            if (s_describedTestVibration)
-            {
-                if (!hid::PlayerOneGamepad())
-                    ImGui::TextDisabled("No controller is connected.");
-                else if (!settings::GetBool(Id::Vibration))
-                    ImGui::TextDisabled("Vibration is off: turn it on to try it.");
-                else
-                    ImGui::TextDisabled("A rumbles the controller as a hard knock in a race would, at %d%% (Vibration Strength).",
-                        int(settings::GetValue(Id::VibrationStrength)));
-                return;
-            }
             if (s_describedUpdate)
             {
                 UpdateRowHelp();
@@ -1113,6 +1102,17 @@ namespace ui
                 }
                 else
                     ImGui::TextDisabled("%s", message.empty() ? " " : message.c_str());
+                return;
+            }
+            if (s_describedTestVibration)
+            {
+                if (!hid::PlayerOneGamepad())
+                    ImGui::TextDisabled("No controller is connected.");
+                else if (!settings::GetBool(Id::Vibration))
+                    ImGui::TextDisabled("Vibration is off: turn it on to try it.");
+                else
+                    ImGui::TextDisabled("A rumbles the controller as a hard knock in a race would, at %d%% (Vibration Strength).",
+                        int(settings::GetValue(Id::VibrationStrength)));
                 return;
             }
             if (s_describedCal)
@@ -1263,6 +1263,14 @@ namespace ui
                 RestartRow(o);
                 return;
             }
+            // Dimmed while Vibration is off: why. The Wheel page has no
+            // Vibration row of its own, so its line says where it is.
+            if (Inactive(o.id))
+            {
+                ImGui::TextDisabled(o.category == Category::Wheel ? "Vibration (Input) is off: turn it on to set this."
+                                                                   : "Vibration is off: turn it on to set this.");
+                return;
+            }
             // Black Edition: what it adds, then when it applies (at launch, as
             // Language: the game's flag is set before any of its code runs).
             if (o.id == Id::BlackEdition)
@@ -1281,14 +1289,6 @@ namespace ui
                 }
                 else
                     ImGui::TextDisabled("Changes take effect the next time the game starts.");
-                return;
-            }
-            // Dimmed while Vibration is off: why. The Wheel page has no
-            // Vibration row of its own, so its line says where it is.
-            if (Inactive(o.id))
-            {
-                ImGui::TextDisabled(o.category == Category::Wheel ? "Vibration (Input) is off: turn it on to set this."
-                                                                   : "Vibration is off: turn it on to set this.");
                 return;
             }
             // 7.1 Speakers: what it does, then (below) what this output is.
@@ -1445,6 +1445,7 @@ namespace ui
             ImGui::SetKeyOwner(ImGuiKey_GamepadFaceLeft, ImHashStr("controls-x"));
         s_described = Id::Count;
         s_describedBugReport = false;
+        s_describedTestVibration = false;
         s_describedUpdate = false;
         s_describedCal = false;
         if (s_waiting != Id::Count && settings::Info(s_waiting).category != s_category)
@@ -1471,7 +1472,6 @@ namespace ui
             for (ImGuiKey key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; key = ImGuiKey(key + 1))
                 ImGui::SetKeyOwner(key, ImHashStr("controller-row"));
         s_describedPadReset = false;
-        s_describedTestVibration = false;
         // For the B check at the end: B's nav cancel (in ImGui's NewFrame,
         // before this) takes the waiting row's focus, and KeyRow then ends
         // the wait before that check could see it.

@@ -31,8 +31,6 @@ else()
 endif()
 
 sb_test(block_ranges_test)
-# Settings > Input > Vibration Strength (hid/rumble_strength.h): the motors' share.
-sb_test(rumble_strength_test)
 # Where guest memory and the upload ring go (gpu/memory_plan.h, header only).
 sb_test(memory_plan_test)
 # A discrete GPU's PCIe link for the logs (gpu/pcie_link.h, header only; issue #40).
@@ -263,6 +261,8 @@ sb_test(repeats_test)
 sb_test(refresh_notice_test SOURCES ${RT}/video/refresh_fit.cpp ${SB_SETTINGS_SOURCES}
     ARGS ${CMAKE_CURRENT_BINARY_DIR}/refresh_notice_scratch)
 target_link_libraries(refresh_notice_test PRIVATE ${SB_SETTINGS_LIBS})
+# Settings > Input > Vibration Strength (hid/rumble_strength.h): the motors' share.
+sb_test(rumble_strength_test)
 # The one-time note that an Xbox controller by USB on a Mac takes no rumble
 # (hid/rumble_note.h): a wired Xbox pad on a Mac gets it once, a DualSense
 # wired, an Xbox pad over Bluetooth and other platforms never; the dismissal
