@@ -106,7 +106,7 @@ namespace hid
     // Main thread: Settings > Input > Test Vibration. Player 1's controller
     // rumbles as a hard knock would (hid/rumble_strength.h) at the Vibration
     // Strength set, for under a second, then takes the game's request back.
-    // False: no controller to try it on, or Vibration is off.
+    // False if a test is running, Vibration is off or there is no controller.
     bool TestVibration();
     // Main thread: its pulse is under way (the row reads "Rumbling...").
     bool TestingVibration();

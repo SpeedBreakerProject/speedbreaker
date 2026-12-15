@@ -745,6 +745,7 @@ namespace
     // the rumble the game asks for, the rumble note judged for it.
     void BecomePlayerOne(SDL_Gamepad* g, const char* why)
     {
+        s_testUntil = 0;  // A test belongs to the pad that started it.
         s_gamepad = g;
         // What it can do: a pad without motors takes rumble and ignores it.
         SDL_PropertiesID props = SDL_GetGamepadProperties(g);
@@ -1244,6 +1245,7 @@ namespace hid
         {
             SDL_CloseGamepad(s_gamepad);
             s_gamepad = nullptr;
+            s_testUntil = 0;
             s_lastPad.Remove(e.gdevice.which);
             fprintf(stderr, "[input] gamepad removed\n");
             OpenFirstGamepad();  // (another one pressed last, if there is one: player 1's now)
@@ -1322,7 +1324,9 @@ namespace hid
 
     bool TestVibration()
     {
-        if (!s_gamepad || !settings::GetBool(settings::Id::Vibration))
+        // An active pulse already has a deadline on the controller. A
+        // second press must not extend only the menu's countdown.
+        if (!s_gamepad || !settings::GetBool(settings::Id::Vibration) || TestingVibration())
             return false;
         s_testUntil = SDL_GetTicks() + ::hid::rumble::kTestMs;
         fprintf(stderr, "[input] Test Vibration: %s at %d%%\n", SDL_GetGamepadName(s_gamepad),
@@ -1525,6 +1529,8 @@ namespace hid
         if (bool on = settings::GetBool(settings::Id::Vibration); on != vibration)
         {
             vibration = on;
+            if (!on)
+                s_testUntil = 0;
             rumble = true;  // stop (or restart) a rumble under way
             vibrationChanged = true;
         }
