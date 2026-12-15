@@ -525,6 +525,45 @@ static void CheckUnevenPacing()
     }
 }
 
+// A camera change is a new camera, whose motion the old baseline knows nothing about. A cutscene
+// shot tracks at 1.5 m a picture after a near-static shot: that is far more than ten times the old
+// baseline, and while a picture the spike rule refuses does not update the baseline, every picture
+// of the shot was refused and the shot stayed a cut for its whole length. Its first picture sets
+// the new baseline (the picture of the camera change is the cut) and the rest is the shot's motion.
+static void CheckNewCameraBaseline()
+{
+    using namespace motionvectors;
+    g_guestPictures.store(5000);
+    double worldStep = 1000.0;
+    auto publish = [&](float x) {
+        Matrix view = Identity();
+        view[12] = x;
+        Publish(view, view, {}, false, {}, 0, worldStep);
+        const uint64_t picture = g_guestPictures.load();
+        NoteGuestSwap();
+        worldStep += 1.0;
+        return picture;
+    };
+    CameraMotion camera;
+    publish(0.0f);  // the ring's first picture: nothing before it
+    uint64_t still = 0;
+    for (int i = 0; i < 30; i++)
+        still = publish(0.0f);  // a still camera: the baseline settles to its floor
+    assert(LookupCameraMotion(still, camera) && !camera.cut);
+
+    const uint64_t changed = publish(60.0f);  // the camera is 60 m away: a cut
+    assert(LookupCameraMotion(changed, camera) && camera.cut);
+
+    float x = 60.0f;
+    for (int i = 0; i < 10; i++)
+    {
+        x += 1.5f;  // the new camera tracks at 1.5 m a picture
+        const uint64_t picture = publish(x);
+        assert(LookupCameraMotion(picture, camera));
+        assert(!camera.cut);  // the shot's own motion, not a spike
+    }
+}
+
 // Which car a part of a car belongs to, when the cars of its model are within reach of it. The
 // engine's list is in the order the cars were made, so a part's place in it says nothing about which
 // of them it is drawn at, and twelve of a jam's cars of one model (which owns the same buffers) are
@@ -658,5 +697,6 @@ int main()
     CheckPausedBlur();
     CheckIndependentViews();
     CheckUnevenPacing();
+    CheckNewCameraBaseline();
     CheckVehiclePartOwnership();
 }

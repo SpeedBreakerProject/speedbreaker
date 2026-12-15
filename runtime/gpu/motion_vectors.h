@@ -258,7 +258,9 @@ namespace motionvectors
             uint64_t lastPicture = ~0ull, historyPicture = ~0ull;
             double lastWorldStep = -1.0;
             float lastSteps = 1.0f;
-            float typicalStep = 0.003f;
+            // The camera's recent step per simulation step (see the spike rule in Publish). Negative:
+            // not known yet - the first picture of a new camera sets it.
+            float typicalStep = -1.0f;
             std::vector<History> history;
         };
         static std::array<ViewHistory, kViewCount> histories;
@@ -295,15 +297,24 @@ namespace motionvectors
             step = std::fabs(pw) > 1e-6f ? std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw,
                 (0.99f * reprojection[9] + reprojection[13]) / pw) : 0.0f;
             const float perStep = step / steps;
-            if (perStep > 0.05f && perStep > 10.0f * state.typicalStep)
+            // The baseline is the camera's own: while it is unknown (the first picture after a cut, whose
+            // camera is a different one - a cutscene's next shot) this picture sets it and is not judged.
+            if (state.typicalStep >= 0.0f && perStep > 0.05f && perStep > 10.0f * state.typicalStep)
             {
                 cut = true;
                 reprojection = Identity();
                 step = 0.0f;
             }
             else
-                state.typicalStep = std::max(0.0005f, 0.9f * state.typicalStep + 0.1f * perStep);
+                state.typicalStep = state.typicalStep < 0.0f ? std::max(0.0005f, perStep) :
+                    std::max(0.0005f, 0.9f * state.typicalStep + 0.1f * perStep);
         }
+        // A cut is a camera change (or a jump the spike rule refused): the baseline belonged to the old
+        // camera, and a camera that keeps moving faster than it ever did would be a spike on every
+        // picture, never updating the baseline it is judged by - a cutscene shot that tracks at 1.5 m a
+        // picture was cut for its whole length. The next picture of the new camera sets the baseline.
+        if (cut)
+            state.typicalStep = -1.0f;
         // The camera's step smoothed in size, not in direction: the previous view is the current one
         // stepped back by the last picture's own step, scaled to the average size of the last few
         // pictures' steps (not across a cut). The pictures' steps are uneven in size, so their sizes
