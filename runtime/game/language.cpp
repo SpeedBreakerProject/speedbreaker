@@ -145,6 +145,11 @@ namespace game::language
             s_launch.store(id, std::memory_order_relaxed);
     }
 
+    int32_t LaunchLanguage()
+    {
+        return Chosen();
+    }
+
     std::string MenuNote(int32_t id)
     {
         const Language* l = Find(id);

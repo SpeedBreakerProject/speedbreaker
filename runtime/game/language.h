@@ -345,6 +345,9 @@ namespace game::language
     // before the disc was known). Before the game boots.
     void SetLaunchLanguage(int32_t id);
 
+    // The launch override or the setting, available before the guest boots.
+    int32_t LaunchLanguage();
+
     // The log's line, once at boot.
     inline std::string LogLine(const Language& l, const Files& f)
     {

@@ -177,6 +177,9 @@ namespace settings
         // Game (the [game] table)
         GameLanguage,  // game/language.cpp: the game's language, game::language's ids (English = 0)
         BlackEdition,  // game/black_edition.h: the disc's Black Edition content (GitHub #100); at launch
+        // Achievements (the [achievements] table): game/achievements.h
+        AchievementNotifications,
+        AchievementSound,
         Count
     };
     constexpr size_t kCount = size_t(Id::Count);
@@ -187,7 +190,7 @@ namespace settings
     enum class Category : uint8_t
     {
         Display, Graphics, Audio, Input, Wheel, Controls,
-        Game, Fixes, Mods, Advanced, Count
+        Game, Achievements, Fixes, Mods, Advanced, Count
     };
     enum class Apply : uint8_t { Live, Restart };
 

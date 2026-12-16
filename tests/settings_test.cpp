@@ -128,6 +128,22 @@ int main(int argc, char** argv)
     }
 
     settings::Unsubscribe(listener);
+
+    // Old profiles may contain a saved import switch. A manual action has no
+    // stored value, even if a previous release wrote the switch as true.
+    SetEnv("NFSMW_ACHIEVEMENT_SYNC", "1");
+    WriteFile(file, "[achievements]\nsync_from_career = true\nnotifications = false\nsound = true\n");
+    CHECK(settings::Load(file), "old achievements options load");
+    CHECK(!settings::GetBool(Id::AchievementNotifications) && settings::GetBool(Id::AchievementSound),
+        "other achievements options keep their values");
+    CHECK(settings::Save(file), "save without the old switch");
+    {
+        std::ifstream in(file);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("sync_from_career") == std::string::npos, "no automatic sync setting");
+    }
+    SetEnv("NFSMW_ACHIEVEMENT_SYNC", nullptr);
+
     std::filesystem::remove_all(dir, ec);
     printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "all passed", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

@@ -521,6 +521,24 @@ original disc already holds, with no mod: ten more bonus cars, a circuit, two sp
 Edition Challenge. It takes effect the next time the game starts. A save made with it on still
 loads with it off; that content is hidden again.
 
+**Achievements:** the Xbox 360's 15 achievements, one for each Blacklist rival, unlock when the
+game awards them, as on the console: the game's own call, at the moment you take a rival's spot.
+Their names, descriptions, gamerscore and icons come from your own `default.xex`. Names and
+descriptions follow the game's language at launch. The USA disc has English, French, German,
+Italian and Spanish achievement text. Missing translations fall back to English, field by field.
+A notification pops up at the bottom of the screen with a soft water-drop sound as it opens and
+a smaller one as it closes. Show Achievements lists each achievement's icon, gamerscore,
+description and unlock date. Achievements are shared across careers in `achievements.txt` in the
+user data folder. Notifications and Notification Sound are on by default and the sound follows
+Master Volume.
+
+Sync from Career adds missing achievements for rivals you have already beaten. Load the career
+you want to use, choose Sync from Career and confirm within four seconds. This runs once. It
+keeps your other achievements and uses the time of the import for new ones. Razor's achievement
+still requires the final race. Reset Achievements clears the shared list for all careers after
+confirmation and leaves your saves alone. Loading a profile will never import achievements on
+its own.
+
 **Audio:** Master Volume (100%), Mute (Off), Mute in Background (Off), which silences the
 game while its window isn't in front, and 7.1 Speakers (Off). The game's sound is 5.1, so on a
 7.1 speaker system one pair of surround speakers stays silent; with 7.1 Speakers on, the two
