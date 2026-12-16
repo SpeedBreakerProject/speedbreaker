@@ -18,6 +18,7 @@
 #include "quit_game.h"
 
 #include <apu/audio.h>       // the 7.1 Speakers row's note: the output's channels
+#include <game/achievements.h>  // the achievement list, manual import and reset
 #include <game/language.h>  // the Language row's note: what the installed files give
 #include <gpu/renderer.h>    // Internal Resolution's labels: what each entry renders now
 #include <region/region.h>   // the ESRB row: USA only
@@ -80,6 +81,12 @@ namespace ui
         uint32_t s_padTaken = 0;          // the input a wait took, owned from ImGui until it's let go
         bool s_padWaitedThisFrame = false;
         bool s_describedPadReset = false;
+        enum class AchRow { None, Show, Sync, Reset };
+        AchRow s_achHelp = AchRow::None;
+        AchRow s_achArmed = AchRow::None;
+        uint64_t s_achUntil = 0;
+        achievements::CareerPreview s_preview;
+        int s_resetCount = 0;
 
         void EndWait()
         {
@@ -187,6 +194,8 @@ namespace ui
                 return !settings::Info(Id::GameLanguage).hidden || !settings::Info(Id::BlackEdition).hidden;
             if (c == Category::Mods)
                 return mods::Available();
+            if (c == Category::Achievements)  // none without the game's SPA
+                return !achievements::Data().achievements.empty();
 #if defined(__APPLE__) && TARGET_OS_IOS
             if (c == Category::Controls)  // the keyboard's rows, or the controller's
                 return SDL_HasKeyboard() || hid::PlayerOneGamepad();
@@ -484,10 +493,11 @@ namespace ui
 
         // A row's label, drawn here rather than by its Selectable (after it:
         // the highlight is the Selectable's item rect).
-        float RowLabel(ImVec2 pos, const char* label)
+        float RowLabel(ImVec2 pos, const char* label, bool dimmed = false)
         {
             float mid = (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f;
-            ImGui::GetWindowDrawList()->AddText(ImVec2(pos.x, CentredTextTop(mid)), ImGui::GetColorU32(ImGuiCol_Text), label);
+            ImGui::GetWindowDrawList()->AddText(ImVec2(pos.x, CentredTextTop(mid)),
+                ImGui::GetColorU32(dimmed ? ImGuiCol_TextDisabled : ImGuiCol_Text), label);
             return mid;
         }
 
@@ -513,7 +523,7 @@ namespace ui
                 ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, ImVec2(0, rowHeight));
             bool focused = ImGui::IsItemFocused();
             bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
-            if (focused || (hovered && s_described == Id::Count))
+            if (o.category == Category::Achievements ? hovered || activated : focused || (hovered && s_described == Id::Count))
                 s_described = o.id;
             const float mid = RowLabel(labelPos, o.label);
 
@@ -849,7 +859,7 @@ namespace ui
 
         // An action, not an option: a label and what it shows now (no
         // arrows). True when A (or a click) pressed it.
-        bool ActionRow(const char* id, const char* label, const char* value, float valueWidth, bool& described)
+        bool ActionRow(const char* id, const char* label, const char* value, float valueWidth, bool& described, bool dimmed = false)
         {
             const float rowHeight = RowHeight();
             ImGui::PushID(id);
@@ -860,9 +870,14 @@ namespace ui
             bool activated = ImGui::Selectable("##row", false,
                 ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, ImVec2(0, rowHeight));
             bool focused = ImGui::IsItemFocused();
-            if (focused || (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem) && s_described == Id::Count))
+            const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+            // IsItemHovered follows navigation too. A mouse over another
+            // action must not confirm or describe a previously focused row.
+            if (s_category == Category::Achievements)
+                described = activated || hovered;
+            else if (focused || (hovered && s_described == Id::Count))
                 described = true;
-            const float mid = RowLabel(labelPos, label);
+            const float mid = RowLabel(labelPos, label, dimmed);
             ImGui::TableNextColumn();
             float arrow = ImGui::GetFrameHeight();
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (rowHeight - arrow) * 0.5f);
@@ -870,7 +885,7 @@ namespace ui
             ImGui::Dummy(ImVec2(valueWidth + arrow * 2, arrow));
             ImVec2 size = ImGui::CalcTextSize(value);
             ImGui::GetWindowDrawList()->AddText(ImVec2(min.x + arrow + (valueWidth - size.x) * 0.5f, CentredTextTop(mid)),
-                ImGui::GetColorU32(focused ? ImGuiCol_PlotLines : ImGuiCol_Text), value);
+                ImGui::GetColorU32(dimmed ? ImGuiCol_TextDisabled : focused ? ImGuiCol_PlotLines : ImGuiCol_Text), value);
             ImGui::PopID();
             return activated;
         }
@@ -953,6 +968,109 @@ namespace ui
                 OpenUpdateDialog();
         }
 
+        // A second press on the same row confirms the same operation.
+        // Moving away, closing the menu or changing the preview cancels it.
+        void AchievementRows(float valueWidth)
+        {
+            const uint64_t now = SDL_GetTicks();
+            const int unlocked = achievements::UnlockedCount();
+            const auto preview = achievements::CurrentCareer();
+            if (now >= s_achUntil || (s_achArmed == AchRow::Sync && preview != s_preview)
+                || (s_achArmed == AchRow::Reset && unlocked != s_resetCount))
+                s_achArmed = AchRow::None;
+            s_preview = preview;
+
+            auto row = [&](AchRow action, const char* id, const char* label, const char* value, bool enabled) {
+                bool described = false;
+                const bool armed = s_achArmed == action;
+                const bool pressed = ActionRow(id, label, armed ? "Press again" : value, valueWidth, described, !enabled);
+                if (described)
+                    s_achHelp = action;
+                if (!pressed || !enabled)
+                    return false;
+                if (action == AchRow::Show || armed)
+                {
+                    s_achArmed = AchRow::None;
+                    return true;
+                }
+                s_achArmed = action;
+                s_achUntil = now + 4000;
+                s_resetCount = unlocked;
+                return false;
+            };
+
+            const auto shown = std::format("{} / {}", unlocked, achievements::Data().achievements.size());
+            if (row(AchRow::Show, "achievements-show", "Show Achievements", shown.c_str(), true))
+                OpenAchievementsPanel();
+            if (row(AchRow::Sync, "achievements-sync", "Sync from Career", "Sync", preview.missing.any()))
+            {
+                const int added = achievements::SyncFromCareer(preview);
+                fprintf(stderr, "[settings] menu: Sync from Career (%d added)\n", added);
+                s_preview = achievements::CurrentCareer();
+            }
+            if (row(AchRow::Reset, "achievements-reset", "Reset Achievements", "Reset", unlocked > 0))
+            {
+                fprintf(stderr, "[settings] menu: achievements reset\n");
+                achievements::ResetAll();
+            }
+        }
+
+        bool AchievementHelp()
+        {
+            if (s_achHelp == AchRow::None)
+                return false;
+            if (s_achHelp == AchRow::Sync)
+            {
+                ImGui::TextWrapped("Add missing achievements for rivals beaten in this career. This runs once. "
+                                   "Razor's achievement requires the final race.");
+                const int missing = int(s_preview.missing.count());
+                if (s_preview.bin < 1 || s_preview.bin > 16)
+                    ImGui::TextDisabled("Load a career to use this.");
+                else if (s_preview.bin >= 15)
+                    ImGui::TextDisabled("No Blacklist rivals beaten yet.");
+                else if (!missing)
+                    ImGui::TextDisabled("All available achievements from this career are already unlocked.");
+                else if (s_achArmed == AchRow::Sync)
+                {
+                    PushAccentText();
+                    ImGui::Text("Press again to unlock %d achievement%s.", missing, missing == 1 ? "" : "s");
+                    PopAccentText();
+                }
+                else
+                    ImGui::TextDisabled("Blacklist spot %d. %d achievement%s to unlock.", s_preview.bin,
+                        missing, missing == 1 ? "" : "s");
+                return true;
+            }
+
+            const int unlocked = achievements::UnlockedCount();
+            if (s_achHelp == AchRow::Reset)
+            {
+                ImGui::TextWrapped("Clear achievements for all careers. Your saved games stay intact. "
+                                   "Loading a career will not restore achievements automatically.");
+                if (!unlocked)
+                {
+                    ImGui::TextDisabled("No achievements to reset.");
+                    return true;
+                }
+                if (s_achArmed == AchRow::Reset)
+                {
+                    PushAccentText();
+                    ImGui::Text("Press again to reset %d achievement%s.", unlocked, unlocked == 1 ? "" : "s");
+                    PopAccentText();
+                    return true;
+                }
+            }
+            else
+                ImGui::TextWrapped("View the Blacklist achievements, what each is for and when you unlocked it.");
+            int total = 0;
+            const auto& all = achievements::Data().achievements;
+            for (const achievements::Achievement& a : all)
+                total += a.gamerscore;
+            ImGui::TextDisabled("%d of %d unlocked, %d of %d gamerscore.", unlocked, int(all.size()),
+                achievements::UnlockedScore(), total);
+            return true;
+        }
+
         bool QuitPromptOpen()
         {
 #if SB_QUIT_GAME
@@ -1033,6 +1151,8 @@ namespace ui
 
         void HelpLine()
         {
+            if (AchievementHelp())
+                return;
             if (s_describedUpdate)
             {
                 UpdateRowHelp();
@@ -1242,6 +1362,15 @@ namespace ui
                     ImGui::TextDisabled("Changes take effect the next time the game starts.");
                 return;
             }
+            if (o.id == Id::AchievementNotifications || o.id == Id::AchievementSound)
+            {
+                RowDescription(o);
+                if (const char* env = settings::EnvOverride(o.id))
+                    ImGui::TextDisabled("%s sets this for this run: %s.", env, ValueText(o, settings::GetValue(o.id)).c_str());
+                else if (o.id == Id::AchievementSound && !settings::GetBool(Id::AchievementNotifications))
+                    ImGui::TextDisabled("Turn on Notifications to hear the sound.");
+                return;
+            }
             // 7.1 Speakers: what it does, then (below) what this output is.
             // (Other rows show only the line below: their descriptions have
             // been left out of the help line since the Controls page, PR #12.)
@@ -1364,7 +1493,7 @@ namespace ui
 #endif
 
         // Pages: LB/RB (Q/E) or the tabs; not under a dialog, which keeps them.
-        const bool dialog = ImGui::IsPopupOpen("reset") || UpdateDialogOpen()
+        const bool dialog = ImGui::IsPopupOpen("reset") || UpdateDialogOpen() || AchievementsPanelOpen()
             || DownloadDialogOpen() || QuitPromptOpen();
         if (int delta = dialog ? 0 : PageDelta())
         {
@@ -1417,11 +1546,12 @@ namespace ui
             for (ImGuiKey key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; key = ImGuiKey(key + 1))
                 ImGui::SetKeyOwner(key, ImHashStr("controller-row"));
         s_describedPadReset = false;
+        s_achHelp = AchRow::None;
         // For the B check at the end: B's nav cancel (in ImGui's NewFrame,
         // before this) takes the waiting row's focus, and KeyRow then ends
         // the wait before that check could see it.
         const bool wasWaiting = s_waiting != Id::Count;
-        // Stretch the tabs to fill the bar (padding not below 8px)
+        // Stretch the tabs to fill the bar.
         float tabPadding = ImGui::GetStyle().FramePadding.x;
         {
             float names = 0.0f;
@@ -1436,7 +1566,9 @@ namespace ui
             {
                 // tab = name + padding*2 + 1px, see TabItemCalcSize
                 float room = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemInnerSpacing.x * (tabs - 1) - names - tabs;
-                tabPadding = std::max(std::floor(room / (2 * tabs)), 8.0f * s);
+                // Leave room for the full Achievements label when Mods or Wheel is visible.
+                const float minPadding = PageShown(Category::Achievements) ? 2.0f : 8.0f;
+                tabPadding = std::max(std::floor(room / (2 * tabs)), minPadding * s);
             }
         }
         // BeginTabBar keeps its own copy of the padding for the labels, so it needs it too
@@ -1505,6 +1637,9 @@ namespace ui
                     if (category == Category::Wheel)
                         for (const char* text : { "Start", "17/17" })
                             valueWidth = std::max(valueWidth, ImGui::CalcTextSize(text).x);
+                    if (category == Category::Achievements)
+                        for (const char* text : { "Sync", "Press again", "Reset", "15 / 15" })
+                            valueWidth = std::max(valueWidth, ImGui::CalcTextSize(text).x);
                     valueWidth += 2 * kSpaceM * s;
                     float arrow = ImGui::GetFrameHeight();
                     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, cellPadding);
@@ -1539,6 +1674,8 @@ namespace ui
                                 }
                         if (category == Category::Wheel)
                             CalibrateRow(valueWidth);
+                        if (category == Category::Achievements)
+                            AchievementRows(valueWidth);
                         if (category == Category::Advanced)
                         {
                             BugReportRow(valueWidth);
@@ -1574,6 +1711,8 @@ namespace ui
             ImGui::EndTabBar();
         }
 
+        if (s_achHelp != s_achArmed || s_category != Category::Achievements || dialog)
+            s_achArmed = AchRow::None;
         ImGui::Separator();
         HelpLine();
 
@@ -1672,6 +1811,8 @@ namespace ui
             popup = true;
         if (DrawDownloadDialog())
             popup = true;
+        if (DrawAchievementsPanel())
+            popup = true;
 #if SB_QUIT_GAME
         if (DrawQuitPrompt())
             popup = true;
@@ -1711,6 +1852,8 @@ namespace ui
             ImGui::ClosePopupToLevel(0, false);
         ForgetUpdateDialog();
         ForgetDownloadDialog();
+        s_achArmed = AchRow::None;
+        ForgetAchievementsPanel();
     }
 
     bool SettingsMenuWaitsForPad()

@@ -1,14 +1,18 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// XAM message apps (XMsg*). Only XMP (0xFA, the system music player, which
-// games ask about custom soundtracks) is implemented, following Xenia's
-// kernel/xam/apps/xmp_app.cc message by message. XGI (0xFB: achievements,
-// sessions, stats) and XLiveBase (0xFC) messages fail with X_E_FAIL and a log
-// line, as Xenia's unknown messages do; add them as the game needs them.
+// XAM message apps (XMsg*). XMP (0xFA, the system music player, which games
+// ask about custom soundtracks) is implemented, following Xenia's
+// kernel/xam/apps/xmp_app.cc message by message. Of XGI (0xFB: achievements,
+// sessions, stats), XUserWriteAchievements (0x000B0008, as in Xenia's
+// xgi_app.cc) goes to game/achievements.h. The other XGI messages and
+// XLiveBase's (0xFC) fail with X_E_FAIL and a log line, as Xenia's unknown
+// messages do; add them as the game needs them.
 #include <stdafx.h>
 #include "function.h"
 #include "overlapped.h"
 #include "xam.h"
+
+#include <game/achievements.h>
 
 #include <cpu/guest_thread.h>
 
@@ -121,10 +125,35 @@ namespace
         return X_E_FAIL;
     }
 
+    // XUserWriteAchievements(count, achievements, overlapped): the buffer
+    // holds the count and a pointer to `count` entries of (user index,
+    // achievement id). The game (sub_8262CE50) sends one entry per call, for
+    // each player it takes as signed in, and doesn't look at the result.
+    uint32_t WriteAchievements(uint32_t buffer, uint32_t length)
+    {
+        if (!buffer || (length && length < 8))
+            return X_E_INVALIDARG;
+        auto* args = Guest<be<uint32_t>>(buffer);
+        const uint32_t count = args[0], entries = args[1];
+        if (count == 0 || entries == 0)
+            return X_E_SUCCESS;
+        if (count > 64)
+        {
+            fprintf(stderr, "[xgi] WriteAchievements: %u entries, ignored\n", count);
+            return X_E_INVALIDARG;
+        }
+        auto* entry = Guest<be<uint32_t>>(entries);
+        for (uint32_t i = 0; i < count; i++)
+            achievements::WriteFromGame(entry[2 * i], entry[2 * i + 1]);
+        return X_E_SUCCESS;
+    }
+
     uint32_t Dispatch(uint32_t app, uint32_t message, uint32_t buffer, uint32_t length)
     {
         if (app == 0xFA)
             return XmpDispatch(message, buffer, length);
+        if (app == 0xFB && message == 0x000B0008)
+            return WriteAchievements(buffer, length);
         if (app == 0xFB || app == 0xFC)
         {
             fprintf(stderr, "[xmsg] app %02X message %08X not implemented (returning X_E_FAIL)\n", app, message);

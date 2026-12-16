@@ -713,6 +713,15 @@ namespace settings
               .table = "game", .key = "black_edition", .label = "Black Edition",
               .description = "The Black Edition's extra content, which the original disc already holds: ten more bonus cars, a circuit and two sprints in Quick Race, and the Black Edition Challenge in the Challenge Series. A save made with it on still loads with it off; that content is hidden again.",
               .env = "NFSMW_BLACK_EDITION", .defaultValue = 0 },
+            // Achievements (game/achievements.h)
+            { .id = Id::AchievementNotifications, .category = Category::Achievements, .type = Type::Bool, .apply = Apply::Live,
+              .table = "achievements", .key = "notifications", .label = "Notifications",
+              .description = "Show a notification when you earn an achievement. Turning this off keeps your progress.",
+              .env = "NFSMW_ACHIEVEMENT_NOTIFICATIONS", .defaultValue = 1 },
+            { .id = Id::AchievementSound, .category = Category::Achievements, .type = Type::Bool, .apply = Apply::Live,
+              .table = "achievements", .key = "sound", .label = "Notification Sound",
+              .description = "Play a soft chime when an achievement notification opens and closes. It follows Master Volume.",
+              .env = "NFSMW_ACHIEVEMENT_SOUND", .defaultValue = 1 },
         };
         static_assert(std::size(kOptions) == kCount, "one row per settings::Id");
 
@@ -1521,6 +1530,7 @@ namespace settings
         case Category::Controls: return "Controls";
         case Category::Wheel: return "Wheel";
         case Category::Game: return "Game";
+        case Category::Achievements: return "Achievements";
         case Category::Fixes: return "Fixes";
         case Category::Mods: return "Mods";
         case Category::Advanced: return "Advanced";
@@ -1840,6 +1850,9 @@ namespace settings
                 for (auto&& [key, node] : *table)
                 {
                     std::string name = std::format("{}.{}", tableKey.str(), key.str());
+                    // Earlier builds saved a switch. Importing now requires a menu action.
+                    if (name == "achievements.sync_from_career")
+                        continue;
                     if (tableKey.str() == kAppTable && key.str() == kRefreshNoticesKey)
                     {
                         if (auto v = node.as_string())
