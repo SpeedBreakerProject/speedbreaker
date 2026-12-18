@@ -6,7 +6,13 @@
 namespace skeletal_shader
 {
     constexpr uint64_t kCharacterShader = 0x4019f9b0b22efdbdull;
-    constexpr uint32_t kPreviousOffset = (512 + 48 + 2 + 8 + 8) * 16;
+    // The renderer appends per-draw data after the guest constants (XenosConstants, 4 drawInfo
+    // vec4s) in the ring buffer: the vehicle velocity block first, then the skeletal previous
+    // constants, both read through g_ring at pc.constRing + offset.
+    constexpr uint32_t kConstantsEnd = (512 + 48 + 2 + 8 + 4) * 16;
+    constexpr uint32_t kVehicleInfoOffset = kConstantsEnd;
+    constexpr uint32_t kVehicleInfoBytes = 6 * 16;
+    constexpr uint32_t kPreviousOffset = kVehicleInfoOffset + kVehicleInfoBytes;
 
     inline std::string Vertex(const std::string& source, uint32_t registers)
     {
@@ -14,14 +20,11 @@ namespace skeletal_shader
         const size_t function = glsl.find("void runVertex(uint logicalIndex)");
         if (function == std::string::npos)
             return {};
-        glsl.insert(function, R"GLSL(
-layout(location = 15) out vec4 sbPreviousClip;
-vec4 sbPreviousConstant(uint i)
-{
-    uint w = (pc.constRing + 9248u) / 4u + i * 4u;
-    return uintBitsToFloat(uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]));
-}
-)GLSL");
+        glsl.insert(function, "layout(location = 15) out vec4 sbPreviousClip;\n"
+            "vec4 sbPreviousConstant(uint i)\n{\n"
+            "    uint w = (pc.constRing + " + std::to_string(kPreviousOffset) + "u) / 4u + i * 4u;\n"
+            "    return uintBitsToFloat(uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]));\n"
+            "}\n");
         constexpr std::string_view find = "vec4 vres = floor(r[0].wyzz);";
         constexpr std::string_view replacement = R"GLSL(
         vec3 sbIndices = floor(r[0].yzw) * sbPreviousConstant(73u).xxx;
@@ -62,14 +65,18 @@ vec4 sbPreviousConstant(uint i)
         const size_t main = glsl.rfind("void main()");
         if (main == std::string::npos)
             return {};
-        glsl.insert(main, "layout(location = 15) in vec4 sbPreviousClip;\n");
+        glsl.insert(main, "layout(location = 15) in vec4 sbPreviousClip;\n"
+            "vec4 sbVehicleInfo(uint i)\n{\n"
+            "    uint w = (pc.constRing + " + std::to_string(kVehicleInfoOffset) + "u) / 4u + i * 4u;\n"
+            "    return uintBitsToFloat(uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]));\n"
+            "}\n");
         if (!gpu::ReplaceShaderStatement(glsl, "o_c3 = o_color[3];", R"GLSL({
-        vec4 sbMap = uintBitsToFloat(u.drawInfo[4]);
+        vec4 sbMap = sbVehicleInfo(4u);
         vec2 sbNdc = gl_FragCoord.xy * sbMap.xy + sbMap.zw;
         if (sbPreviousClip.w <= 1e-6 || any(isnan(sbPreviousClip)) || any(isinf(sbPreviousClip)))
             o_c3 = vec4(1000.0, 0.0, 0.0, 0.0);
         else {
-            float sbYScale = uintBitsToFloat(u.drawInfo[5].y);
+            float sbYScale = sbVehicleInfo(5u).y;
             vec2 sbVelocity = (sbPreviousClip.xy / sbPreviousClip.w - sbNdc) * vec2(0.5, sbYScale);
             o_c3 = any(isnan(sbVelocity)) || any(isinf(sbVelocity)) ?
                 vec4(1000.0, 0.0, 0.0, 0.0) : vec4(sbVelocity, 0.0, 0.0);

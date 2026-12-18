@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -194,6 +195,9 @@ namespace motionvectors
         bool nitrous = false;  // the camera anchor's engaged nitrous, not the input button
         game::PauseMenuState pauseMenu;
         Matrix view = Identity();
+        double worldStep = -1.0;  // the game's simulation step counter at this picture (-1: unknown)
+        double publishTime = 0.0;  // steady_clock seconds when published (fallback for frozen cutscene steps)
+        float carSpeed = -1.0f;  // the followed car's speed in m/s (-1: not known, no speed gate)
     };
 
     inline std::mutex g_mutex;
@@ -231,13 +235,31 @@ namespace motionvectors
         return std::max(float(steps), 0.5f);  // two pictures of one step: half a step each
     }
 
+    // The simulation steps between two published pictures, for how far a car may move across them:
+    // the raw counter difference, unlike StepCount trusted past eight steps (a slow cutscene picture
+    // covered fifteen simulation steps, moving its camera and cars that many times as far), capped so
+    // a stall cannot make any placement pass. A cutscene never advances the game's step counter
+    // (s_step stays frozen, so the difference is 0 every picture), so when the counter does not
+    // advance the wall-clock time between the two publishes scaled to 60 Hz is used instead (a 30 fps
+    // picture covers 2 steps). The time fallback never goes below one step: publish timing jitter
+    // measured 0.7 steps (11.7 ms) for a 60 fps picture and halved the limit under a car moving
+    // 4.49 m at 0.4 deg. 1 when neither is known.
+    inline float PictureSteps(double nowStep, double beforeStep, double nowTime = 0.0, double beforeTime = 0.0)
+    {
+        if (nowStep > beforeStep && beforeStep >= 0.0)
+            return std::clamp(float(nowStep - beforeStep), 0.5f, 32.0f);
+        if (nowTime > beforeTime && beforeTime > 0.0)
+            return std::clamp(float((nowTime - beforeTime) * 60.0), 1.0f, 32.0f);
+        return 1.0f;
+    }
+
     // Guest render thread, after a view setup of the player's view: its view
     // and view-projection matrices. A jump of the camera since the last
     // picture (a cut) shows no motion. `worldStep`: the game's world step the
     // picture was set up for (game/hfr.cpp's stepper count; -1: unknown), which
     // tells how many simulation steps it covers (StepCount).
     inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous,
-        game::PauseMenuState pauseMenu, size_t viewIndex = 0, double worldStep = -1.0)
+        game::PauseMenuState pauseMenu, size_t viewIndex = 0, double worldStep = -1.0, float carSpeed = -1.0f)
     {
         if (viewIndex >= kViewCount)
             return;
@@ -250,6 +272,7 @@ namespace motionvectors
             bool cut;
             float step;   // the camera's step over the picture, as its reprojection gives it
             float steps;  // the simulation steps that step covers
+            Matrix smoothed;  // the reprojection the blur uses, after the temporal blend
         };
         struct ViewHistory
         {
@@ -315,12 +338,11 @@ namespace motionvectors
         // picture was cut for its whole length. The next picture of the new camera sets the baseline.
         if (cut)
             state.typicalStep = -1.0f;
-        // The camera's step smoothed in size, not in direction: the previous view is the current one
-        // stepped back by the last picture's own step, scaled to the average size of the last few
-        // pictures' steps (not across a cut). The pictures' steps are uneven in size, so their sizes
-        // are averaged; their directions are kept, because an average of the motions themselves
-        // cancels a shaking camera's (the back-and-forth of a few pictures nets to nothing) and
-        // the blur drops out while the picture shakes.
+        // The camera's step smoothed in size first: the previous view is the current one stepped
+        // back by the last picture's own step, scaled to the average size of the last few pictures'
+        // steps (not across a cut). The pictures' steps are uneven in size, so their sizes are
+        // averaged here; the temporal blend after this then damps the picture-to-picture swing of
+        // the motion itself.
         auto& history = state.history;
         if (picture != state.historyPicture)
         {
@@ -336,7 +358,7 @@ namespace motionvectors
             if (std::fabs(pw) > 1e-6f)
                 currentStep = std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw, (0.99f * reprojection[9] + reprojection[13]) / pw);
         }
-        history.back() = { picture, view, viewProjection, cut, currentStep, steps };
+        history.back() = { picture, view, viewProjection, cut, currentStep, steps, Identity() };
         Matrix smoothedPrevious = cut ? viewProjection : state.before;
         Matrix smoothedReprojection = reprojection;
         constexpr int kSmoothPictures = 6;
@@ -368,6 +390,21 @@ namespace motionvectors
         }
         else if (cut)
             smoothedReprojection = Identity();
+        // The per-picture step (even size-normalised) still follows the game's camera shake, which
+        // at low speed swings in direction and size from one picture to the next: the vectors and
+        // the blur flicker in step with it. A short exponential average of the reprojection damps
+        // the swing; a cut restarts it, so the first picture after one keeps its own full motion.
+        // The weight of the current picture is 0.5.
+        constexpr float s_smoothEma = 0.5f;
+        const int count = int(history.size());
+        if (!cut && count >= 2 && !history[count - 2].cut &&
+            history[count - 2].picture + 1 == picture)
+        {
+            const Matrix& older = history[count - 2].smoothed;
+            for (size_t k = 0; k < smoothedReprojection.size(); k++)
+                smoothedReprojection[k] = s_smoothEma * smoothedReprojection[k] + (1.0f - s_smoothEma) * older[k];
+        }
+        history.back().smoothed = smoothedReprojection;
         std::lock_guard lock(g_mutex);
         static uint64_t s_serial = 0;
         auto& entries = Entries(viewIndex);
@@ -376,8 +413,9 @@ namespace motionvectors
         // Later setups must not let a newer frontend event relabel this picture.
         if (entry.picture == picture)
             pauseMenu = entry.pauseMenu;
+        const double publishTime = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         entry = { picture, reprojection, viewProjection, cut, std::move(vehicles), ++s_serial,
-            smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view };
+            smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view, worldStep, publishTime, carSpeed };
     }
 
     // Command processor: the reprojection of the picture whose draws are being run (picture = swaps run so far),
@@ -444,6 +482,7 @@ namespace motionvectors
         bool nitrous = false;
         bool cut = true;
         game::PauseMenuState pauseMenu;
+        float carSpeed = -1.0f;  // m/s; the blur's scenery gate starts at the game's own blur speed
     };
 
     inline bool LookupBlurMotion(uint64_t picture, BlurMotion& out, size_t viewIndex = 0)
@@ -456,15 +495,19 @@ namespace motionvectors
         const Entry& entry = entries[picture % entries.size()];
         if (entry.picture != picture)
             return false;
-        out = { picture, entry.view, entry.smoothedReprojection, entry.nitrous, entry.cut, entry.pauseMenu };
+        out = { picture, entry.view, entry.smoothedReprojection, entry.nitrous, entry.cut, entry.pauseMenu, entry.carSpeed };
         return true;
     }
 
+    // Per view: reprojection matrix (slots 0..3), then slot 4: x nitrous, y split flag (set by the
+    // renderer on the first view), z the followed car's speed in m/s (-1: unknown), w unused.
     inline void VelocityConstants(const BlurMotion& motion, float* out)
     {
         memcpy(out, motion.reprojection.data(), sizeof(Matrix));
         out[16] = motion.nitrous ? 1.0f : 0.0f;
-        out[17] = out[18] = out[19] = 0.0f;
+        out[17] = 0.0f;
+        out[18] = motion.carSpeed;
+        out[19] = 0.0f;
     }
 
     inline void VelocityConstants(uint64_t picture, float* out)
@@ -475,7 +518,9 @@ namespace motionvectors
         const Matrix m = found ? e.smoothedReprojection : Identity();
         memcpy(out, m.data(), sizeof(Matrix));
         out[16] = found && e.nitrous ? 1.0f : 0.0f;
-        out[17] = out[18] = out[19] = 0.0f;
+        out[17] = 0.0f;
+        out[18] = found ? e.carSpeed : -1.0f;
+        out[19] = 0.0f;
     }
 
     struct VehicleTransform
@@ -621,25 +666,52 @@ namespace motionvectors
         return 0;
     }
 
-    // Is a draw's reprojection a motion a piece of a vehicle can have (see VehicleLocalMotion): it must
-    // displace no corner of the picture by half its width or more, and stay finite.
-    inline bool PlausibleReprojection(const Matrix& reprojection)
+    // A car's step between two pictures, as the list's own matrices give it: the car's rigid motion, so
+    // its translation and its turn are read in metres and degrees rather than guessed from where they
+    // land in the picture. A car at road speed covers about a metre a simulation step (200 km/h at
+    // 60 Hz) and turns by a few degrees; a step beyond these bounds (times the simulation steps the two
+    // pictures are apart) is not the car moving (the script placed it, it was teleported, the object was
+    // reused) and the part's place in the picture before then says nothing about where the part is now.
+    //
+    // This replaced a test on the reprojection's displacement at a picture corner, limited to 1 NDC. A
+    // corner is a point 1 m in front of the camera, so a car driving while the camera stands still
+    // swings it by metres: the two driving cars of the opening career cutscene's sixth shot covered
+    // 0.9 m a picture against a slow camera and scored 1.0-9.3 NDC, were refused on most pictures and
+    // so flickered between their own vector and the camera's, recovering only in the next shot (the
+    // 318 m step of a car the script placed showed what the test is actually for).
+    //
+    // The step is read from the two listed matrices themselves: the difference of their world positions
+    // for the translation, the angle between their 3x3 blocks (a normalised Frobenius inner product, so
+    // any scale cancels) for the turn. The translation of inverse(now) * before is not the car's step:
+    // it is where the world origin went, so a car turning about its own origin at ~1000 m from it also
+    // swings a lever arm the size of its position (0.8 degrees of yaw read 15 m) and every turning car
+    // was refused.
+    inline bool PlausibleCarStep(const Matrix& now, const Matrix& before, float steps, float& metres, float& degrees)
     {
-        constexpr float kMaxDisplacement = 1.0f;  // NDC
-        static constexpr float kCorners[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 1.0f } };
-        for (const auto& corner : kCorners)
-        {
-            const float x = corner[0], y = corner[1], depth = 0.99f;
-            const float w = x * reprojection[3] + y * reprojection[7] + depth * reprojection[11] + reprojection[15];
-            if (!(std::fabs(w) > 1e-6f))
-                continue;
-            const float px = (x * reprojection[0] + y * reprojection[4] + depth * reprojection[8] + reprojection[12]) / w;
-            const float py = (x * reprojection[1] + y * reprojection[5] + depth * reprojection[9] + reprojection[13]) / w;
-            if (!std::isfinite(px) || !std::isfinite(py) ||
-                std::fabs(px - x) > kMaxDisplacement || std::fabs(py - y) > kMaxDisplacement)
-                return false;
-        }
-        return true;
+        // Per simulation step (~360 m/s and 3600 deg/s at 60 Hz), scaled by the steps between the two
+        // pictures, so a slow picture of fifteen steps is allowed fifteen steps of motion. 6 m and 60 deg
+        // per picture was refusing a car at road speed (0.7 m a step) crossing a fifteen-step picture at
+        // 10 m a picture, and would refuse any car in a 30 fps or hitchy picture past its first steps.
+        constexpr float kMaxMetres = 6.0f;
+        constexpr float kMaxDegrees = 60.0f;
+        const float maxMetres = kMaxMetres * steps;
+        const float maxDegrees = kMaxDegrees * steps;
+        metres = std::hypot(now[12] - before[12], now[13] - before[13], now[14] - before[14]);
+        double dot = 0.0, normNow = 0.0, normBefore = 0.0;
+        bool finite = std::isfinite(metres);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+            {
+                const float a = now[r * 4 + c], b = before[r * 4 + c];
+                finite = finite && std::isfinite(a) && std::isfinite(b);
+                dot += double(a) * double(b);
+                normNow += double(a) * double(a);
+                normBefore += double(b) * double(b);
+            }
+        const double norm = std::sqrt(normNow * normBefore);
+        const double trace = norm > 1e-12 ? dot / norm : 1.0;  // trace of the relative rotation / 3
+        degrees = float(std::acos(std::clamp((3.0 * trace - 1.0) * 0.5, -1.0, 1.0)) * 57.29577951308232);
+        return finite && std::isfinite(degrees) && metres <= maxMetres && degrees <= maxDegrees;
     }
 
     inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
@@ -827,6 +899,7 @@ namespace motionvectors
         const Candidate& best = candidates[chosen];
         const uint32_t bestId = best.picture->entry.vehicles[best.vehicle].id;
         Matrix carBefore{}, viewProjectionBefore{};
+        double beforeWorldStep = -1.0, beforeTime = 0.0;
         bool haveBefore = false;
         {
             const uint64_t before = frame + bestK - 1;
@@ -840,6 +913,8 @@ namespace motionvectors
                         // camera's) has a relative motion of nearly nothing, and a smoothed camera step
                         // (scaled by up to 4) put its error there as a vector (up to 0.1 NDC in one picture).
                         viewProjectionBefore = p->entry.viewProjection;
+                        beforeWorldStep = p->entry.worldStep;
+                        beforeTime = p->entry.publishTime;
                         haveBefore = true;
                         break;
                     }
@@ -881,19 +956,14 @@ namespace motionvectors
         if (!haveBefore)
             return false;
         reprojection = Multiply(inverseClip, Multiply(Multiply(localBefore, carBefore), viewProjectionBefore));
-        // A part drawn on a car moves with it: its reprojection displaces the picture by the car's own
-        // relative motion, centimetres to a few dozen pixels. One that displaces a corner of the picture
-        // by half its width or more is not a part of that car (scenery whose vertices a car's block was
-        // taken to own, a part matched against another car): its blur would smear still geometry as if it
-        // were flying. Such a draw keeps the camera's motion.
-        // The gate is on the car's motion, not the part's own: a wheel's local matrix turns about its hub
-        // between pictures, and at the far corner of the clip volume (depth 0.99) that turn alone swings
-        // the corner past the limit whatever the car does, so every wheel was refused and lost its car's
-        // motion. With the part's current place in the chain (inverseClip x local is the matched
-        // picture's own car-and-camera transform) the part's turn drops out: what is left is the car's
-        // step relative to the camera, the motion a piece of the car can have. Only what is judged
-        // changes, not the reprojection the blur uses.
-        return PlausibleReprojection(Multiply(inverseClip, Multiply(Multiply(local, carBefore), viewProjectionBefore)));
+        // A part drawn on a car moves with it: the step between the car's two listed matrices is the motion
+        // the part can have. When that step is not a car's own (see PlausibleCarStep) the part's place in the
+        // picture before says nothing about this one, and the draw keeps the camera's motion instead. Only
+        // the car's step is judged, not the part's own turn about its hub (a wheel turns 17-35 degrees a
+        // picture) nor the camera's motion, and not the reprojection the blur then uses.
+        float stepMetres = 0.0f, stepDegrees = 0.0f;
+        const float steps = PictureSteps(best.picture->entry.worldStep, beforeWorldStep, best.picture->entry.publishTime, beforeTime);
+        return PlausibleCarStep(best.picture->entry.vehicles[best.vehicle].world, carBefore, steps, stepMetres, stepDegrees);
     }
 
     // True when a listed car of the picture has a part with one of the draw's buffers (g_drawBuffers).

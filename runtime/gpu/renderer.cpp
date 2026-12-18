@@ -397,13 +397,21 @@ namespace gpu::renderer
         VkDeviceSize s_ringOffset = 0;
 
         // XenosConstants (shader_translator.cpp): c[512], fetch[48], bools[2],
-        // loops[8], drawInfo[8], each a vec4/uvec4. drawInfo is zero except for
-        // a vehicle's draw (the motion vectors): [0..3] the reprojection
-        // matrix, [4] the guest clip position of a fragment from
-        // gl_FragCoord (x scale, y scale, x offset, y offset), as floats.
-        constexpr uint32_t kConstantsSize = (512 + 48 + 2 + 8 + 8) * 16;
-        constexpr uint32_t kDrawInfoSlot = 570;
-        static_assert(kConstantsSize == skeletal_shader::kPreviousOffset);
+        // loops[8], drawInfo[4], each a vec4/uvec4: the block every shader shares with the
+        // game, unchanged.
+        constexpr uint32_t kConstantsSize = (512 + 48 + 2 + 8 + 4) * 16;
+        // Per-draw data for the velocity variants is appended after the guest constants in the
+        // ring's storage buffer instead (read through g_ring at pc.constRing + offset, like the
+        // skeletal previous constants), so the shaders' XenosConstants block does not grow: the
+        // vehicle's velocity data (6 vec4s: [0..3] the reprojection matrix, [4] the guest clip
+        // position of a fragment from gl_FragCoord as (x scale, y scale, x offset, y offset),
+        // [5].x the "not written" marker, [5].y the y scale) and, after it, skeletalPrevious.
+        constexpr uint32_t kVehicleInfoOffset = kConstantsSize;
+        constexpr uint32_t kVehicleInfoBytes = 6 * 16;
+        constexpr uint32_t kSkeletalOffset = kVehicleInfoOffset + kVehicleInfoBytes;
+        static_assert(kVehicleInfoOffset == skeletal_shader::kVehicleInfoOffset);
+        static_assert(kVehicleInfoBytes == skeletal_shader::kVehicleInfoBytes);
+        static_assert(kSkeletalOffset == skeletal_shader::kPreviousOffset);
 
         // Image memory. Images are bound at offsets into blocks of device
         // memory (64 MB; gpu/block_ranges.h keeps each block's free ranges),
@@ -2187,7 +2195,15 @@ vec2 sbClampView(vec2 sbUv, float sbCenterY)
     sbUv.y = clamp(sbUv.y, sbTop + sbHalfPixel, sbTop + 0.5 - sbHalfPixel);
     return sbUv;
 }
-vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
+vec2 sbReprojectVelocity(vec2 sbNdc, float sbUsed, bool sbSplit, uint sbBase)
+{
+    vec4 sbPrev = sbNdc.x * u.c[sbBase] + sbNdc.y * u.c[sbBase + 1u] +
+        sbUsed * u.c[sbBase + 2u] + u.c[sbBase + 3u];
+    vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbSplit ? -0.25 : -0.5) : vec2(0.0);
+    if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
+    return sbVelocity;
+}
+vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbGateCameraSpeed)
 {
     // The depth copy has one level (a 1280x720 R32_FLOAT texture the game fills), so LOD 0 is
     // what the sampler resolves to anyway: asking for it keeps the derivative (and its seams in
@@ -2205,10 +2221,21 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
     float sbLocalY = sbSplit ? sbUv.y * 2.0 - (sbSecond ? 1.0 : 0.0) : sbUv.y;
     vec2 sbNdc = vec2(sbUv.x * 2.0 - 1.0, 1.0 - sbLocalY * 2.0);
     uint sbBase = pc.psConstBase + (sbSecond ? 69u : 64u);
-    vec4 sbPrev = sbNdc.x * u.c[sbBase] + sbNdc.y * u.c[sbBase + 1u] +
-        sbUsed * u.c[sbBase + 2u] + u.c[sbBase + 3u];
-    vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbSplit ? -0.25 : -0.5) : vec2(0.0);
-    if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
+    vec2 sbVelocity = sbReprojectVelocity(sbNdc, sbUsed, sbSplit, sbBase);
+    if (sbGateCameraSpeed)
+    {
+        // Rotation is the flow at the far plane (depth 1, where the camera's translation has no
+        // parallax), the same at every depth: it is never speed-gated, so turning the camera always
+        // blurs. Only the translation below it takes the followed car's speed gate.
+        vec2 sbRotation = sbReprojectVelocity(sbNdc, 1.0, sbSplit, sbBase);
+        float sbSpeed = sbSecond ? u.c[pc.psConstBase + 73u].z : u.c[pc.psConstBase + 68u].z;
+        float sbSpeedGain = sbSpeed < 0.0 ? 1.0 : smoothstep(%SPEED0%, %SPEED1%, sbSpeed);
+        sbVelocity = sbRotation + sbSpeedGain * (sbVelocity - sbRotation);
+    }
+    // The camera's motion below the knee is the game's camera shake or reprojection noise, not
+    // motion: it is clamped to nothing and ramps in over the next pixels, so the blur does not
+    // switch on and off frame to frame around its 0.75 px threshold.
+    sbVelocity *= smoothstep(%CAM_KNEE0%, %CAM_KNEE1%, length(sbVelocity * fetchSize2D(4u)));
     return sbVelocity;
 }
 )GLSL";
@@ -2226,7 +2253,9 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
             vec2 sbPictureSize = fetchSize2D(4u);
             float sbDepth0;
             bool sbIsObject;
-            vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject);
+            // The camera's blur of static scenery only is speed-gated inside sbVelocityAt (its
+            // rotation is never gated); vehicles, helicopters and smackables keep their object vectors.
+            vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject, true);
             // The spread copies a nearer object's vector onto a pixel that has none of its own: every
             // use in the loop is guarded by !sbIsObject, so for a pixel an object's draw wrote the loop
             // cannot change sbSpread and the mix below is the identity. Skipping it there removes eight
@@ -2290,6 +2319,41 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
         }
 #endif)GLSL";
 
+        // The camera's sub-pixel dead zone (%CAM_KNEE0%..%CAM_KNEE1% pixels): camera vectors below
+        // it are zero and ramp in up to the end, so reprojection noise and camera shake do not make
+        // the blur flicker. Object vectors keep their own knee (%KNEE0%..%KNEE1%) and are not touched
+        // by this one. The ramp starts at 1.5 px (camera blur starts at about 2.4 px of camera flow).
+        std::string PutCameraKnee(std::string s)
+        {
+            constexpr float knee = 1.5f;
+            const float knee1 = knee * (8.0f / 3.0f);
+            auto put = [&](const char* key, float value) {
+                const size_t pos = s.find(key);
+                if (pos != std::string::npos)
+                    s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
+            };
+            put("%CAM_KNEE0%", knee);
+            put("%CAM_KNEE1%", knee1);
+            return s;
+        }
+
+        // The camera translation's speed gate (m/s): below 17 m/s static scenery has no camera
+        // translation blur, ramping to full at 35 m/s; the camera's rotation is never gated. The
+        // camera flow itself keeps growing with speed above that, and nitrous raises the shutter.
+        std::string PutSpeedGate(std::string s)
+        {
+            constexpr float speed0 = 17.0f;
+            constexpr float speed1 = 35.0f;
+            auto put = [&](const char* key, float value) {
+                const size_t pos = s.find(key);
+                if (pos != std::string::npos)
+                    s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
+            };
+            put("%SPEED0%", speed0);
+            put("%SPEED1%", speed1);
+            return s;
+        }
+
         std::string PerObjectBlurHelpers(bool shot = false)
         {
             constexpr float knee = 6.0f;
@@ -2301,6 +2365,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject)
             };
             put("%KNEE0%", knee);
             put("%KNEE1%", knee * 2.3f + 0.01f);
+            s = PutSpeedGate(PutCameraKnee(std::move(s)));
             if (shot)
             {
                 for (const auto& [from, to] : { std::pair{ "t2d_4", "t2d_5" },
@@ -2324,7 +2389,7 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
     vec2 sbPictureSize = fetchSize2D(5u);
     float sbDepth0;
     bool sbIsObject;
-    vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject);
+    vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject, false);
     bool sbSecond = u.c[pc.psConstBase + 68u].y > 0.5 && sbUv.y >= 0.5;
     float sbNitrous = sbSecond ? u.c[pc.psConstBase + 73u].x : u.c[pc.psConstBase + 68u].x;
     float sbShutter = sbNitrous > 0.5 ? %NITROUS_SHUTTER% : %SHUTTER%;
@@ -2357,8 +2422,8 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
 
         std::string PerObjectBlurReplacement(bool longShutter)
         {
-            const float shutter = longShutter ? 0.8f : 0.4f;
-            const float nitrousShutter = longShutter ? 1.2f : 0.6f;
+            const float shutter = longShutter ? 0.6f : 0.4f;
+            const float nitrousShutter = longShutter ? 1.0f : 0.6f;
             constexpr float maxPixels = 40.0f;
             std::string s(kPerObjectBlurReplace);
             auto put = [&](const char* key, float value) {
@@ -2374,24 +2439,41 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
 
         // A vehicle's draw writes its own velocity to colour output 3, the
         // host-only velocity target (kPipelineVariantVehicleVelocity): the
-        // fragment's guest NDC from gl_FragCoord (constants drawInfo[4]), its
-        // depth, and the draw's reprojection (drawInfo[0..3]), as the blur
-        // pass does for the camera.
+        // fragment's guest NDC from gl_FragCoord, its depth, and the draw's
+        // reprojection, as the blur pass does for the camera. The values are the
+        // per-draw block after the guest constants (kVehicleInfoOffset), read
+        // through the ring buffer (pc.constRing) rather than a larger
+        // XenosConstants block.
         constexpr std::string_view kVehicleVelocityFind = "o_c3 = o_color[3];";
+        constexpr std::string_view kVehicleVelocityHelper = R"GLSL(
+vec4 sbVehicleInfo(uint i)
+{
+    uint w = (pc.constRing + %OFFSET%) / 4u + i * 4u;
+    return uintBitsToFloat(uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]));
+}
+)GLSL";
         constexpr std::string_view kVehicleVelocityReplace = R"GLSL({
-        if (u.drawInfo[5].x != 0u)
+        if (sbVehicleInfo(5u).x != 0u)
             o_c3 = vec4(1000.0, 0.0, 0.0, 0.0);
         else {
-        vec4 sbMap = uintBitsToFloat(u.drawInfo[4]);
+        vec4 sbMap = sbVehicleInfo(4u);
         vec2 sbNdc = gl_FragCoord.xy * sbMap.xy + sbMap.zw;
-        vec4 sbPrev = sbNdc.x * uintBitsToFloat(u.drawInfo[0]) + sbNdc.y * uintBitsToFloat(u.drawInfo[1]) +
-            gl_FragCoord.z * uintBitsToFloat(u.drawInfo[2]) + uintBitsToFloat(u.drawInfo[3]);
-        float sbYScale = uintBitsToFloat(u.drawInfo[5].y);
+        vec4 sbPrev = sbNdc.x * sbVehicleInfo(0u) + sbNdc.y * sbVehicleInfo(1u) +
+            gl_FragCoord.z * sbVehicleInfo(2u) + sbVehicleInfo(3u);
+        float sbYScale = sbVehicleInfo(5u).y;
         vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbYScale) : vec2(0.0);
         if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
         o_c3 = vec4(sbVelocity, 0.0, 0.0);
         }
     })GLSL";
+        std::string VehicleVelocityGlsl(std::string_view source)
+        {
+            std::string s(source);
+            const size_t offset = s.find("%OFFSET%");
+            if (offset != std::string::npos)
+                s.replace(offset, std::strlen("%OFFSET%"), std::format("{}u", kVehicleInfoOffset));
+            return s;
+        }
 
         const ShaderOverride* FindShaderOverride(uint64_t hash)
         {
@@ -2432,8 +2514,8 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 {
                     std::string helper(kShotBlurHelper);
                     const bool longShutter = (variant & kPipelineVariantLongShutter) != 0;
-                    helper.replace(helper.find("%SHUTTER%"), std::strlen("%SHUTTER%"), longShutter ? "0.8" : "0.4");
-                    helper.replace(helper.find("%NITROUS_SHUTTER%"), std::strlen("%NITROUS_SHUTTER%"), longShutter ? "1.2" : "0.6");
+                    helper.replace(helper.find("%SHUTTER%"), std::strlen("%SHUTTER%"), longShutter ? "0.6" : "0.4");
+                    helper.replace(helper.find("%NITROUS_SHUTTER%"), std::strlen("%NITROUS_SHUTTER%"), longShutter ? "1.0" : "0.6");
                     glsl.insert(glsl.rfind("void main()"), helper);
                     bool patched = patch("vec4 tdata = texture(t2d_0, vec2(r[0].x, r[0].y), fetchLodBias(0u));",
                         "vec4 tdata = sbShotBlur(t2d_0, vec2(r[0].x, r[0].y), 0u);");
@@ -2450,7 +2532,12 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                     patch(kPerObjectBlurFind, PerObjectBlurReplacement((variant & kPipelineVariantLongShutter) != 0));
             }
             if (variant & kPipelineVariantVehicleVelocity)
-                patch(kVehicleVelocityFind, kVehicleVelocityReplace);
+            {
+                const size_t main = glsl.rfind("void main()");
+                if (main != std::string::npos)
+                    glsl.insert(main, VehicleVelocityGlsl(kVehicleVelocityHelper));
+                patch(kVehicleVelocityFind, VehicleVelocityGlsl(kVehicleVelocityReplace));
+            }
             if (variant & kPipelineVariantSkeletalVelocity)
             {
                 glsl = skeletal_shader::Pixel(glsl, ps.info.registerCount);
@@ -4782,8 +4869,11 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         }
 
         // The pipeline for `key`; VK_NULL_HANDLE with `pending` set while a
-        // worker still compiles it (the caller skips the draw).
-        VkPipeline GetPipeline(const PipelineKey& key, VkPipelineLayout layout, bool& pending)
+        // worker still compiles it (the caller skips the draw). `waitInFull` waits for
+        // the compile in full instead of the shared async budget: draws that make up
+        // the picture (the motion vector variants, the combine and the full-screen
+        // passes) are never skipped while their pipeline compiles.
+        VkPipeline GetPipeline(const PipelineKey& key, VkPipelineLayout layout, bool& pending, bool waitInFull = false)
         {
             pending = false;
             static PipelineKey lastKey{};
@@ -4848,7 +4938,7 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
                 // Waits share one budget a frame (cache hits make it); once it
                 // is spent, draws just check. A per-draw wait made a pipeline
                 // used by 13 draws cost 47 ms a frame while it compiled.
-                if (!settings::GetBool(settings::Id::AsyncShaders) || s_frame < s_waitPipelinesUntil)
+                if (!settings::GetBool(settings::Id::AsyncShaders) || s_frame < s_waitPipelinesUntil || waitInFull)
                     job->cv.wait(lock, [&] { return job->done; });
                 else
                 {
@@ -7765,6 +7855,8 @@ void main()
         // would reach past them is clamped to them (BeginPass).
         std::unique_ptr<RenderTarget> s_velocityTarget;
         uint64_t s_velocityClearedPicture = ~0ull;
+        std::unique_ptr<RenderTarget> s_heldVelocityTarget;  // a paused picture's scene writes (HeldSceneVelocityTarget)
+        uint64_t s_heldVelocityClearedPicture = ~0ull;
         std::array<motionvectors::BlurPause, motionvectors::kViewCount> s_blurPause;
 
         void ResetBlurPause()
@@ -7818,6 +7910,35 @@ void main()
                 EndPass();
                 Begin();
                 StepBegin(gpu::markers::Kind::Clear, "object velocity target cleared for picture %llu", (unsigned long long)picture);
+                VkClearColorValue none{};
+                none.float32[0] = 1000.0f;
+                VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                vkCmdClearColorImage(s_cmd, rt->image.image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &range);
+                FullBarrier();
+            }
+            return rt;
+        }
+
+        // A paused picture holds the velocity image (s_blurPause: the blur samples it unchanged), so its
+        // scene draws write into this image of the same format instead. They keep the velocity attachment
+        // and shader variant they had while the game ran, and with them the pipelines already compiled: the
+        // plain versions they took without it were no motion variant and were skipped (the geometry gone)
+        // while the first pause compiled them.
+        RenderTarget* HeldSceneVelocityTarget(bool wide)
+        {
+            if (!s_heldVelocityTarget)
+            {
+                s_heldVelocityTarget = CreateTarget(0, 0, false, 1280, wide, VK_FORMAT_R16G16_SFLOAT, 720);
+                s_heldVelocityClearedPicture = ~0ull;
+            }
+            RenderTarget* rt = s_heldVelocityTarget.get();
+            const uint64_t picture = gpu::FrameCount();
+            if (s_heldVelocityClearedPicture != picture)
+            {
+                s_heldVelocityClearedPicture = picture;
+                EndPass();
+                Begin();
+                StepBegin(gpu::markers::Kind::Clear, "held object velocity target cleared for picture %llu", (unsigned long long)picture);
                 VkClearColorValue none{};
                 none.float32[0] = 1000.0f;
                 VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -11143,11 +11264,16 @@ void main()
         {
             if (s_motionBlurSetting == settings::kMotionBlurPerObject)
                 ResetBlurPause();
-            if (!s_velocityTarget)
-                return;
-            std::erase_if(s_pendingClears, [&](const PendingClear& pc) { return pc.rt == s_velocityTarget.get(); });
-            DestroyTarget(*s_velocityTarget);
-            s_velocityTarget.reset();
+            for (std::unique_ptr<RenderTarget>* target : { &s_velocityTarget, &s_heldVelocityTarget })
+            {
+                if (!*target)
+                    continue;
+                std::erase_if(s_pendingClears, [&](const PendingClear& pc) { return pc.rt == target->get(); });
+                DestroyTarget(**target);
+                target->reset();
+            }
+            s_velocityClearedPicture = ~0ull;
+            s_heldVelocityClearedPicture = ~0ull;
         }
 
         void ApplyRenderScale(const gpu::RenderScale& scale, const std::string& how)
@@ -11413,7 +11539,15 @@ void main()
                     ApplyMipmaps(mips);
             }
             const int32_t blurSetting = settings::GetInt(settings::Id::MotionBlur);
-            s_motionBlurSetting = blurSetting;
+            if (blurSetting != s_motionBlurSetting)
+            {
+                s_motionBlurSetting = blurSetting;
+                // Another mode draws with other pipelines (its shader variants), all new until drawn:
+                // wait for them in full for a moment, as a loading screen does, instead of skipping
+                // the draws that need them (most of the world gone after Per-object -> Off until the
+                // plain scene shaders compiled).
+                s_waitPipelinesUntil = s_frame + 120;
+            }
             UpdateMotionVectorDemand();
             if (!VelocityWanted() && s_velocityTarget)
             {
@@ -12358,15 +12492,19 @@ void main()
         // The scene's depth surface is at EDRAM tile 1024 in most pictures; at 30 fps the game also draws it at 1312 and 1328
         // (the same 1280-wide colour surface at tile 0), and, with 2x multisampling (low speeds at 30 fps), in two 640-wide tiles
         // from tile 1312, which the renderer draws side by side.
-        const bool sceneSurfaces = VelocityWanted() && depth &&
+        const bool sceneSurface = depth &&
             (((depth->base == 1024 || depth->base == 1312 || depth->base == 1328) && depth->pitch == 1280) ||
                 (depth->base == 1312 && depth->pitch == 640 && surface.msaa_samples != xenos::MsaaSamples::k1X)) &&
             (!color[0] || (!color[0]->depth && color[0]->base == 0 && color[0]->pitch == depth->pitch));
+        const bool sceneSurfaces = VelocityWanted() && sceneSurface;
         const bool velocityFrozen = s_motionBlurSetting == settings::kMotionBlurPerObject &&
             sceneSurfaces && HoldSceneVelocity();
-        if (VelocityWanted() && !velocityFrozen && sceneSurfaces && (!color[3] || color[3] == s_velocityTarget.get()) && (writeMask >> 12) == 0)
+        if (VelocityWanted() && sceneSurfaces && (writeMask >> 12) == 0 &&
+            (!color[3] || color[3] == s_velocityTarget.get() || color[3] == s_heldVelocityTarget.get()))
         {
-            color[3] = SceneVelocityTarget(depth->wide);
+            // A held (paused) picture's writes go to another image so the held one stays as the blur reads it,
+            // while the draws keep the velocity variant and pipelines of the running game.
+            color[3] = velocityFrozen ? HeldSceneVelocityTarget(depth->wide) : SceneVelocityTarget(depth->wide);
             const bool opaqueDraw = depthControl.z_write_enable && (s_regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) == 0x00010001;
             if ((writeMask & 0xF) && color[0] && !(adoptedColor & 1) && (s_vs->info.constUsed[0] & 0xF) == 0xF)
             {
@@ -12653,7 +12791,7 @@ void main()
             if (bc != 0x00010001 && color[i]->blendable && !(adoptedColor & (1u << i)))
                 key.blend[i] = bc;
         }
-        if (color[3] && color[3] == s_velocityTarget.get())
+        if (color[3] && (color[3] == s_velocityTarget.get() || color[3] == s_heldVelocityTarget.get()))
             key.blend[3] = ~0u;  // (no blending into the host-only target)
         key.colorMask = writeMask;  // (none for adopted targets)
         if (depth)
@@ -12809,10 +12947,21 @@ void main()
             motionVariant |= kPipelineVariantVehicleVelocity;
         key.pad |= motionVariant << kPipelineMotionShift;
         const bool velocityDraw = (motionVariant & kPipelineVariantPerObjectBlur) != 0;
-        if (velocityDraw)
+        if (velocityDraw && s_motionBlurSetting == settings::kMotionBlurPerObject)
             HoldSceneVelocity();
         bool pipelinePending;
-        VkPipeline pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending);
+        // Draws that make up the picture wait for their pipeline rather than being skipped while it
+        // compiles: the motion-vector variants (a vehicle or character must not vanish while its new
+        // variant is built; the combine with Motion Blur Off or Per-object draws every frame); the
+        // combine that composes the picture in every mode (plain in Original, where skipping it left
+        // the frame black); and the full-screen passes around it (no depth target or depth test, the
+        // bloom chain among them: a skipped pass left the frame black). The game's own object draws
+        // keep the asynchronous budget: an object may wait a frame or two for its shader. Right after
+        // the Motion Blur setting changes, GetPipeline waits in full for everything (see ApplyLiveSettings).
+        const bool picturePass = FindShaderOverride(s_ps->hash) || s_ps->hash == gpu::bloom::kShotCombinePs || !depth ||
+            !depthControl.z_enable;
+        const bool waitPipeline = (key.pad & kPipelineMotionMask) != 0 || picturePass;
+        VkPipeline pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
         const uint32_t fallbackVariants = samplesBit | (key.pad & kPipelineMotionMask);
         if (pipelinePending && (key.pad & ~fallbackVariants))
         {
@@ -12820,7 +12969,7 @@ void main()
             // (keeping the pass's samples, motion variant and velocity texture).
             key.pad = fallbackVariants;
             layoutChoice = &GetTextureLayout(*s_vs, *s_ps, extraPs2D);
-            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending);
+            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
         }
         if (skeletalDraw && (pipelinePending || pipeline == VK_NULL_HANDLE))
         {
@@ -12830,13 +12979,13 @@ void main()
             velocityMarker = true;
             key.pad &= ~(kPipelineVariantSkeletalVelocity << kPipelineMotionShift);
             key.pad |= kPipelineVariantVehicleVelocity << kPipelineMotionShift;
-            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending);
+            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
         }
         if (shotBlurDraw && !pipelinePending && pipeline == VK_NULL_HANDLE)
         {
             LogOnce(s_ps->hash ^ 0x53484f54, "cutscene blur pipeline failed; using the original composite");
             key.pad &= ~((kPipelineVariantPerObjectBlur | kPipelineVariantLongShutter) << kPipelineMotionShift);
-            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending);
+            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
         }
         if (pipelinePending)
             return;  // still compiling (counted in OnSwap's log)
@@ -13038,7 +13187,8 @@ void main()
         // were 9 KB an upload, ~2,500 uploads a frame into the BAR ring.
         const Shader* constLayoutVs = s_vs->info.constPacked ? s_vs : nullptr;
         const Shader* constLayoutPs = s_ps->info.constPacked ? s_ps : nullptr;
-        const VkDeviceSize constantBytes = kConstantsSize + (skeletalDraw ? sizeof(skeletalPrevious) : 0);
+        const VkDeviceSize constantBytes = kConstantsSize + (vehicleIndex >= 0 ? kVehicleInfoBytes : 0) +
+            (skeletalDraw ? sizeof(skeletalPrevious) : 0);
         while (true)
         {
             bool uploadConstants = g_constantsDirty.load(std::memory_order_relaxed) ||
@@ -13097,21 +13247,24 @@ void main()
                 memcpy(c + 512 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], 48 * 16);
                 memcpy(c + 560 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], 2 * 16);
                 memcpy(c + 562 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 8 * 16);
-                memset(c + kDrawInfoSlot * 16, 0, 8 * 16);
-                if (vehicleIndex >= 0)
-                    memcpy(c + kDrawInfoSlot * 16, vehicleReprojection.data(), sizeof(motionvectors::Matrix));
-                if (velocityMarker)
-                {
-                    const uint32_t one = 1;
-                    memcpy(c + (kDrawInfoSlot + 5) * 16, &one, sizeof(one));
-                }
                 if (vehicleIndex >= 0)
                 {
+                    // The velocity variant's block (see kVehicleInfoOffset): the reprojection matrix,
+                    // the clip position map (written below, when the viewport is known), the marker
+                    // and the y scale.
+                    uint8_t* info = c + kVehicleInfoOffset;
+                    memset(info, 0, kVehicleInfoBytes);
+                    memcpy(info, vehicleReprojection.data(), sizeof(motionvectors::Matrix));
+                    if (velocityMarker)
+                    {
+                        const uint32_t one = 1;
+                        memcpy(info + 5 * 16, &one, sizeof(one));
+                    }
                     const float yScale = SplitFrame() ? -0.25f : -0.5f;
-                    memcpy(c + (kDrawInfoSlot + 5) * 16 + sizeof(uint32_t), &yScale, sizeof(yScale));
+                    memcpy(info + 5 * 16 + sizeof(uint32_t), &yScale, sizeof(yScale));
                 }
                 if (skeletalDraw)
-                    memcpy(c + kConstantsSize, skeletalPrevious.data(), sizeof(skeletalPrevious));
+                    memcpy(c + kSkeletalOffset, skeletalPrevious.data(), sizeof(skeletalPrevious));
                 s_lastConstantsOffset = at;
                 s_lastConstantsSubmission = s_submissionCounter;
                 s_stats.constantUploads++;
@@ -14421,16 +14574,16 @@ void main()
         // the vertex shader used), for the velocity the pixel shader writes.
         if (vehicleIndex >= 0)
         {
-            float* map = reinterpret_cast<float*>(s_ringHost + constantsOffset + (kDrawInfoSlot + 4) * 16);
+            float* map = reinterpret_cast<float*>(s_ringHost + constantsOffset + kVehicleInfoOffset + 4 * 16);
             map[0] = 2.0f / (viewport.width * pc.posScale[0]);
             map[1] = 2.0f / (viewport.height * pc.posScale[1]);
             map[2] = (-1.0f - pc.posScale[2]) / pc.posScale[0];
             map[3] = (-1.0f - pc.posScale[3]) / pc.posScale[1];
         }
 
-        // Relative constant reads find the constants in g_ring, which every
-        // set binds from the ring's start: the whole ring offset (constRel).
-        if (s_vs->info.constRelative || s_ps->info.constRelative)
+        // Relative constant reads and the velocity variants' per-draw data find their bytes in
+        // g_ring, which every set binds from the ring's start: the whole ring offset (constRing).
+        if (s_vs->info.constRelative || s_ps->info.constRelative || vehicleIndex >= 0)
             pc.constRing = uint32_t(constantsOffset);
 #ifdef _WIN32
         // The constants' slot's set and their offset in it (see s_slotSet0).

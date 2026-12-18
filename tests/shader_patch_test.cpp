@@ -50,7 +50,15 @@ int main()
         assert(patched.find(scalar ? "r0.yzw" : "r[0].yzw") != std::string::npos);
         assert(skeletal_shader::Vertex("void main() {}", 9).empty());
     }
+    // The shared XenosConstants block stays the 4 drawInfo vec4s the game's shaders have; the
+    // velocity variants read their per-draw data from the ring instead.
+    assert(std::string_view(gpu::ShaderCommonGlsl()).find("uvec4 drawInfo[4];") != std::string_view::npos);
+    assert(std::string_view(gpu::ShaderCommonGlsl()).find("uvec4 drawInfo[8];") == std::string_view::npos);
     const std::string pixel = "vec4 r[R_COUNT];\nvoid main() { o_c3 = o_color[3]; }\n";
-    assert(skeletal_shader::Pixel(pixel, 16).find("sbPreviousClip") != std::string::npos);
+    const std::string skeletalPixel = skeletal_shader::Pixel(pixel, 16);
+    assert(skeletalPixel.find("sbPreviousClip") != std::string::npos);
+    assert(skeletalPixel.find("sbVehicleInfo") != std::string::npos);
+    assert(skeletalPixel.find("g_ring") != std::string::npos);
+    assert(skeletalPixel.find("drawInfo") == std::string::npos);
     assert(skeletal_shader::Pixel("void main() {}", 16).empty());
 }

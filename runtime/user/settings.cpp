@@ -457,7 +457,7 @@ namespace settings
               .env = "NFSMW_MOTION_BLUR", .defaultValue = kMotionBlurOriginal, .entries = kMotionBlurEntries },
             { .id = Id::MotionBlurShutter, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "motion_blur_shutter", .label = "Shutter Speed",
-              .description = "Per-object blur only. Short uses 0.4 frames of motion (0.6 during nitrous), suited to 60 fps. Long uses 0.8 frames (1.2 during nitrous) for stronger trails at 30 fps. Exposure follows the frame interval; this does not change the frame rate. Original and Off are unchanged.",
+              .description = "Per-object blur only. Short uses 0.4 frames of motion (0.6 during nitrous), suited to 60 fps. Long uses 0.6 frames (1.0 during nitrous) for stronger trails at 30 fps. Exposure follows the frame interval; this does not change the frame rate. Original and Off are unchanged.",
               .env = "NFSMW_MOTION_BLUR_SHUTTER", .defaultValue = kMotionBlurShutterShort, .entries = kMotionBlurShutterEntries },
             { .id = Id::WindowWidth, .category = Category::Display, .type = Type::Int, .apply = Apply::Restart, .hidden = true,
               .table = "video", .key = "window_width", .label = "Window Width",

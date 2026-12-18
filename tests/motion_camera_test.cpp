@@ -5,6 +5,9 @@
 #include <game/skeletal_motion.h>
 #include <gpu/skeletal_vectors.h>
 #include <cassert>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 static void CheckSkeletalHistory()
 {
@@ -161,6 +164,7 @@ static void CheckPausedBlur()
     source.pauseMenu = { false, 1 };
     source.reprojection[12] = 0.0125f;
     source.nitrous = true;
+    source.carSpeed = 42.0f;
     assert(!hold.BeginPicture(50, &source, 49, false));
     hold.Capture(source, 49);
     assert(hold.Snapshot().picture == ~0ull);  // camera and image must belong to the same picture
@@ -174,7 +178,7 @@ static void CheckPausedBlur()
     assert(hold.Holding() && hold.Snapshot().picture == 50);
     float constants[kSlots * 4];
     VelocityConstants(hold.Snapshot(), constants);
-    assert(constants[12] == 0.0125f && constants[16] == 1.0f);
+    assert(constants[12] == 0.0125f && constants[16] == 1.0f && constants[18] == 42.0f);
     for (uint64_t picture = 52; picture < 200; ++picture)
     {
         paused.picture = picture;
@@ -394,6 +398,67 @@ static void CheckVehicleSnapshots()
     car.world[12] = 5.1f;  // 10 cm step
     Publish(identity, identity, { car }, false, {});
     assert(NoteDraw(602, 9, Multiply(wheel(20.0f), car.world), drawn, LookupPictures(602)) == DrawMotion::Moving);
+
+    // A cutscene's camera stands still while its cars drive through the shot: about a metre a picture
+    // (200 km/h at 60 Hz) with a couple of degrees of yaw. The gate is in metres and degrees, so such a
+    // car keeps its own motion. A picture corner is a point a metre in front of the camera, where that
+    // same step reads 1.5-4 NDC: the corner test of 1 NDC refused the two driving cars of the opening
+    // career cutscene's sixth shot on most pictures, and they flickered between their own vector and
+    // the camera's until the next shot cut the camera.
+    {
+        Matrix vp{};
+        vp[0] = vp[5] = 1.7f;  // the picture's scale: a view of about sixty degrees
+        vp[11] = 1.0f;         // clip w = depth
+        vp[14] = 1.0f;         // clip z = near plane: ndc z = 1 / depth
+        auto carAt = [](float x, float z, float yawDegrees) {
+            const float a = yawDegrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+            Matrix m = Identity();
+            m[0] = c; m[2] = s;
+            m[8] = -s; m[10] = c;
+            m[12] = x; m[14] = z;
+            return m;
+        };
+        // Also a kilometre out from the map origin, where the car's yaw turns its position around the
+        // origin too: the translation of inverse(now) * before read 15 m for that 0.8 degree turn and
+        // refused every turning car.
+        Vehicle driving;
+        driving.id = 55;
+        driving.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xB000, 0xC000 });
+        driving.world = carAt(1076.0f, 30.0f, 170.0f);
+        g_guestPictures.store(700);
+        g_drawBufferCount = 1;
+        g_drawBuffers[0] = 0xB008;
+        Publish(identity, vp, { driving }, false, {});  // the ring's first picture is a cut: nothing is recorded
+        NoteGuestSwap();
+        for (int i = 0; i < 4; i++)
+        {
+            driving.world = carAt(1076.0f + 0.93f * float(i + 1), 30.0f - 0.15f * float(i + 1), 170.0f + 2.0f * float(i + 1));
+            Publish(identity, vp, { driving }, false, {});
+            const uint64_t picture = g_guestPictures.load();
+            assert(NoteDraw(picture, 9, Multiply(driving.world, vp), drawn, LookupPictures(picture)) == DrawMotion::Moving);
+            NoteGuestSwap();
+        }
+        // A scripted placement (a 318 m step) is still refused.
+        driving.world = carAt(1076.0f + 0.93f * 5.0f + 318.0f, 30.0f - 0.15f * 5.0f, 180.0f);
+        Publish(identity, vp, { driving }, false, {});
+        assert(NoteDraw(g_guestPictures.load(), 9, Multiply(driving.world, vp), drawn, LookupPictures(g_guestPictures.load())) == DrawMotion::Static);
+        // A slow picture covering fifteen simulation steps, in which a car at road speed crosses 10 m
+        // (a cutscene picture did, and the fixed 6 m a picture refused it for six pictures). The limit
+        // scales with the steps; the same 10 m over one step is still a placement.
+        NoteGuestSwap();
+        double worldStep = 100.0;
+        Publish(identity, vp, { driving }, false, {}, 0, worldStep);
+        NoteGuestSwap();
+        worldStep += 15.0;
+        driving.world = carAt(1076.0f + 0.93f * 5.0f + 318.0f + 10.0f, 30.0f - 0.15f * 5.0f, 186.0f);
+        Publish(identity, vp, { driving }, false, {}, 0, worldStep);
+        assert(NoteDraw(g_guestPictures.load(), 9, Multiply(driving.world, vp), drawn, LookupPictures(g_guestPictures.load())) == DrawMotion::Moving);
+        NoteGuestSwap();
+        worldStep += 1.0;
+        driving.world = carAt(1076.0f + 0.93f * 5.0f + 318.0f + 20.0f, 30.0f - 0.15f * 5.0f, 192.0f);
+        Publish(identity, vp, { driving }, false, {}, 0, worldStep);
+        assert(NoteDraw(g_guestPictures.load(), 9, Multiply(driving.world, vp), drawn, LookupPictures(g_guestPictures.load())) == DrawMotion::Static);
+    }
 }
 
 static void CheckIndependentViews()
@@ -465,11 +530,27 @@ static void CheckUnevenPacing()
     assert(StepCount(5.0, 5.0) == 0.5f);
     assert(StepCount(4.0, 5.0) == 1.0f);   // the counter restarted
     assert(StepCount(100.0, 5.0) == 1.0f);  // a stall, not a picture
+    // A car's motion limit scales by the raw steps between its two pictures, slow pictures past eight
+    // included, bounded so a stall cannot pass any placement.
+    assert(PictureSteps(10.0, 5.0) == 5.0f);
+    assert(PictureSteps(115.0, 100.0) == 15.0f);
+    assert(PictureSteps(5.0, 5.0) == 1.0f);  // frozen counter (a cutscene) with no time: one step
+    assert(PictureSteps(4.0, 5.0) == 1.0f);
+    assert(PictureSteps(-1.0, 5.0) == 1.0f);
+    assert(PictureSteps(1000.0, 5.0) == 32.0f);
+    // A cutscene freezes the step counter, so the time between pictures gives the steps (a 30 fps
+    // picture covers 2 steps; the gate then allows 12 m / 120 deg there instead of 3 m / 30 deg).
+    assert(std::fabs(PictureSteps(0.0, 0.0, 10.0 / 30.0, 10.0 / 30.0 - 1.0 / 30.0) - 2.0f) < 0.01f);
+    assert(std::fabs(PictureSteps(0.0, 0.0, 10.0 + 1.0 / 60.0, 10.0) - 1.0f) < 0.01f);
+    assert(PictureSteps(0.0, 0.0, 10.0 + 0.007, 10.0) == 1.0f);  // jitter never shrinks below one step
+    assert(PictureSteps(0.0, 0.0, 33.0, 1.0) == 32.0f);
 
     // A camera moving at a steady 1 m a step, its pictures drawn every step or with steps skipped
     // (the game raises its render skip under load, so a picture then covers three steps and three
-    // metres) and at a tenth of that (so the spike rule is quiet): neither is a cut, and the
-    // smoothed step is the picture's own, because the intervals differ but the speed does not.
+    // metres) and at a tenth of that (so the spike rule is quiet): neither is a cut, and the raw
+    // step is the picture's own, because the intervals differ but the speed does not. The reprojection
+    // the blur uses is the temporal blend of the last pictures' steps (Publish): it moves partway to
+    // each picture's step and settles on the average speed instead of following the three-times swing.
     g_guestPictures.store(1000);
     {
         const Matrix view = Identity();
@@ -477,6 +558,8 @@ static void CheckUnevenPacing()
     }
     double worldStep = 0.0;
     float metres = 0.0f;
+    float previousSmoothed = 0.0f;
+    float rawSum = 0.0f, smoothedSum = 0.0f;
     for (int i = 1; i <= 10; i++)
     {
         const float steps = (i % 2) ? 3.0f : 1.0f;  // 3,1,3,1...: 30 and 60 pictures a second
@@ -490,9 +573,19 @@ static void CheckUnevenPacing()
         CameraMotion camera;
         assert(LookupCameraMotion(picture, camera));
         assert(!camera.cut);  // the same speed in more steps is not a jump
-        assert(std::fabs(std::fabs(camera.reprojection[12]) - 0.01f * steps) < 1e-5f);
-        assert(std::fabs(LookupSmoothed(picture)[12] - camera.reprojection[12]) < 2e-3f);
+        const float actual = camera.reprojection[12];
+        assert(std::fabs(std::fabs(actual) - 0.01f * steps) < 1e-5f);
+        const float smoothed = LookupSmoothed(picture)[12];
+        // The blend moves from the previous smoothed value towards this picture's actual step, by
+        // a fraction of the distance.
+        assert((smoothed - previousSmoothed) * (actual - previousSmoothed) >= 0.0f);
+        assert(std::fabs(smoothed - previousSmoothed) <= std::fabs(actual - previousSmoothed) + 1e-6f);
+        previousSmoothed = smoothed;
+        rawSum += actual;
+        smoothedSum += smoothed;
     }
+    // Over the ten pictures the blend keeps the average speed, not the alternating 3x steps.
+    assert(std::fabs(smoothedSum - rawSum) / 10.0f < 5e-3f);
 
     // The same distance declared as one step is a jump: the scaling is what tells them apart.
     // (The view-projection stays put here, so only the physical jump can cut: 12 m in three steps
@@ -624,7 +717,93 @@ static void CheckVehiclePartOwnership()
     g_drawBufferCount = 0;
 }
 
-int main()
+// renderer.cpp's Draw, comments left out (as depth_only_test).
+static std::string RendererDrawBody(const std::string& source)
+{
+    std::string code;
+    std::istringstream in(source);
+    for (std::string line; std::getline(in, line);)
+    {
+        size_t c = line.find("//");
+        code += (c == std::string::npos ? line : line.substr(0, c)) + "\n";
+    }
+    size_t start = code.find("void Draw(uint32_t initiatorValue");
+    if (start == std::string::npos)
+        return {};
+    size_t end = code.find("void Submit()", start);
+    return code.substr(start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+static std::string SquashCode(const std::string& s)
+{
+    std::string r;
+    for (char c : s)
+        if (c != ' ' && c != '\n' && c != '\t' && c != '\r')
+            r += c;
+    return r;
+}
+
+// A paused picture holds the velocity image the blur reads (BlurPause): its scene draws still attach
+// a velocity target, of the same format, and keep the velocity shader variant, so they use the
+// pipelines the running game already compiled instead of new plain ones skipped while they compile.
+static void CheckRendererPausedVelocity(const char* path)
+{
+    std::ifstream f(path);
+    assert(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string source = ss.str();
+    const std::string draw = SquashCode(RendererDrawBody(source));
+    assert(!draw.empty());
+    std::string code;
+    {
+        std::istringstream in(source);
+        for (std::string line; std::getline(in, line);)
+        {
+            size_t c = line.find("//");
+            code += (c == std::string::npos ? line : line.substr(0, c)) + "\n";
+        }
+    }
+    assert(draw.find("color[3]=velocityFrozen?HeldSceneVelocityTarget(depth->wide):SceneVelocityTarget(depth->wide);") !=
+        std::string::npos);
+    assert(draw.find("color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()") != std::string::npos);
+    assert(draw.find("if(color[3]&&(color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()))key.blend[3]=~0u;") !=
+        std::string::npos);
+    // The combine (plain in Original too) and the full-screen passes wait for their pipeline instead
+    // of being skipped: a skipped combine or bloom pass blacked the frame. A Motion Blur mode change
+    // waits in full for a moment, since the other mode's scene pipelines are all new.
+    assert(draw.find("constboolpicturePass=FindShaderOverride(s_ps->hash)||s_ps->hash==gpu::bloom::kShotCombinePs||!depth||!depthControl.z_enable;") !=
+        std::string::npos);
+    assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0||picturePass;") != std::string::npos);
+    const std::string all = SquashCode(code);
+    assert(all.find("if(blurSetting!=s_motionBlurSetting){s_motionBlurSetting=blurSetting;s_waitPipelinesUntil=s_frame+120;}") !=
+        std::string::npos);
+    const size_t held = all.find("RenderTarget*HeldSceneVelocityTarget(boolwide)");
+    assert(held != std::string::npos);
+    const std::string heldBody = all.substr(held, all.find("returnrt;", held) - held);
+    assert(heldBody.find("CreateTarget(0,0,false,1280,wide,VK_FORMAT_R16G16_SFLOAT,720)") != std::string::npos);
+    assert(heldBody.find("NoteWrite") == std::string::npos);  // the held image stays as the blur reads it
+    // The camera speed gate: only the static-scenery blur (not the view or cutscene shots), applied
+    // to the camera's translation only; its rotation (the far-plane flow) is never gated.
+    assert(all.find("sbVelocity=sbRotation+sbSpeedGain*(sbVelocity-sbRotation);") != std::string::npos);
+    assert(all.find("vec2sbRotation=sbReprojectVelocity(sbNdc,1.0,sbSplit,sbBase);") != std::string::npos);
+    assert(all.find("sbVelocityAt(sbUv,sbDepth0,sbIsObject,true)") != std::string::npos);
+    assert(all.find("s=PutSpeedGate(PutCameraKnee(std::move(s)));") != std::string::npos);
+    assert(all.find("constexprfloatspeed0=17.0f;") != std::string::npos);
+    assert(all.find("constexprfloatspeed1=35.0f;") != std::string::npos);
+    const size_t shotBlur = all.find("vec4sbShotBlur(");
+    assert(shotBlur != std::string::npos);
+    const std::string shotBlurBody = all.substr(shotBlur, all.find("returnsbWeight", shotBlur) - shotBlur);
+    assert(shotBlurBody.find("sbSpeedGain") == std::string::npos);
+    assert(shotBlurBody.find("sbVelocityAt(sbUv,sbDepth0,sbIsObject,false)") != std::string::npos);
+    // Shutters: Short 0.4 (0.6 nitrous), Long 0.6 (1.0 nitrous), in both the per-object blur and shot blur.
+    assert(all.find("constfloatshutter=longShutter?0.6f:0.4f;") != std::string::npos);
+    assert(all.find("constfloatnitrousShutter=longShutter?1.0f:0.6f;") != std::string::npos);
+    assert(all.find("longShutter?\"0.6\":\"0.4\"") != std::string::npos);
+    assert(all.find("longShutter?\"1.0\":\"0.6\"") != std::string::npos);
+}
+
+int main(int argc, char** argv)
 {
     using namespace motionvectors;
     constexpr uint64_t picture = 7;
@@ -651,7 +830,7 @@ int main()
     entry.nitrous = true;
     VelocityConstants(picture, constants);
     assert(constants[12] == 0.0625f && constants[16] == 1.0f);
-    assert(constants[17] == 0.0f && constants[18] == 0.0f && constants[19] == 0.0f);
+    assert(constants[17] == 0.0f && constants[18] == -1.0f && constants[19] == 0.0f);  // speed unknown: no gate
     entry.nitrous = false;
     VelocityConstants(picture, constants);
     assert(constants[16] == 0.0f);
@@ -690,6 +869,14 @@ int main()
     VelocityConstants(101, constants);
     assert(constants[16] == 1.0f);  // repeated view setups update that picture's state
 
+    // The followed car's speed travels in the free field after nitrous/split, for the blur's gate.
+    Publish(identity, identity, {}, false, {}, 0, -1.0, 31.5f);
+    assert(LookupBlurMotion(101, blur) && blur.carSpeed == 31.5f);
+    VelocityConstants(blur, constants);
+    assert(constants[18] == 31.5f && constants[17] == 0.0f && constants[19] == 0.0f);
+    VelocityConstants(101, constants);
+    assert(constants[18] == 31.5f);
+
     CheckVehicleSnapshots();
     CheckPauseMenuSignals();
     CheckSkeletalHistory();
@@ -699,4 +886,6 @@ int main()
     CheckUnevenPacing();
     CheckNewCameraBaseline();
     CheckVehiclePartOwnership();
+    if (argc > 1)
+        CheckRendererPausedVelocity(argv[1]);
 }

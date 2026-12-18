@@ -1587,6 +1587,52 @@ static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base
     return all;
 }
 
+// The followed car's speed (m/s): how far its body placement (row 3 of its world matrix) moves
+// between two consecutive pictures, over the simulation steps they cover (60 Hz; wall-clock when
+// the game's step counter does not advance). -1 when unknown (first sighting, another car, a
+// missed picture): the blur's camera speed gate then stays open rather than guessing.
+namespace {
+    struct AnchorSpeedState
+    {
+        uint64_t picture = ~0ull;
+        uint32_t anchorId = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        double step = -1.0;
+        double time = 0.0;
+        float speed = -1.0f;
+    };
+    AnchorSpeedState s_anchorSpeed[2];
+
+    float AnchorCarSpeed(size_t viewIndex, uint64_t picture, uint32_t anchorId, const motionvectors::Matrix& world, double step)
+    {
+        if (viewIndex >= 2 || anchorId == 0)
+            return -1.0f;
+        AnchorSpeedState& s = s_anchorSpeed[viewIndex];
+        if (s.picture == picture && s.anchorId == anchorId)
+            return s.speed;
+        const double time = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float x = world[12], y = world[13], z = world[14];
+        float speed = -1.0f;
+        if (s.picture != ~0ull && s.anchorId == anchorId && s.picture + 1 == picture)
+        {
+            double dt = 0.0;
+            if (step > s.step && s.step >= 0.0 && step - s.step <= 8.0)
+                dt = (step - s.step) / 60.0;
+            else if (time > s.time)
+                dt = time - s.time;
+            if (dt > 1e-4 && dt < 0.5)
+            {
+                const double dx = double(x) - s.x, dy = double(y) - s.y, dz = double(z) - s.z;
+                speed = float(std::sqrt(dx * dx + dy * dy + dz * dz) / dt);
+                if (!std::isfinite(speed) || speed > 200.0f)
+                    speed = std::isfinite(speed) ? 200.0f : -1.0f;
+            }
+        }
+        s = { picture, anchorId, x, y, z, step, time, speed };
+        return speed;
+    }
+}
+
 // A view setup: records the camera each view of the real picture used.
 extern "C" PPC_FUNC(__imp__sub_8243EAC0);
 SB_HOOK(sub_8243EAC0)
@@ -1632,6 +1678,8 @@ SB_HOOK(sub_8243EAC0)
         }
         const uint32_t anchorId = anchor ? PPC_LOAD_U32(anchor + 148) : 0;
         bool nitrous = false;
+        motionvectors::Matrix anchorWorld{};
+        bool haveAnchor = false;
         const uint32_t items = PPC_LOAD_U32(0x82C84D3C), count = PPC_LOAD_U32(0x82C84D44);
         if (items && count < 64)
             for (uint32_t i = 0; i < count; i++)
@@ -1665,11 +1713,17 @@ SB_HOOK(sub_8243EAC0)
                     motionvectors::BoxFromWheels(wheels, radius, car);
                     car.buffers = CarPartBuffers(base, object);
                     if (anchor && PPC_LOAD_U32(object + 48) == anchorId)
+                    {
+                        anchorWorld = car.world;
+                        haveAnchor = true;
                         if (const uint32_t info = PPC_LOAD_U32(object + kCarInfo))
                             nitrous = PPC_LOAD_U32(info + 4492) != 0;  // CarRenderInfo::NOSstate, also used by light trails
+                    }
                     vehicles.push_back(car);
                 }
-        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(s_step));
+        const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
+            anchorId, anchorWorld, double(s_step)) : -1.0f;
+        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(s_step), carSpeed);
     }
 }
 

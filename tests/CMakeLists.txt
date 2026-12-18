@@ -31,7 +31,7 @@ else()
 endif()
 
 sb_test(block_ranges_test)
-sb_test(motion_camera_test)
+sb_test(motion_camera_test ARGS ${RT}/gpu/renderer.cpp)  # renderer.cpp's Draw is read to check the paused velocity attachment
 sb_test(shader_patch_test SOURCES ${RT}/gpu/shader_translator.cpp ${RT}/gpu/xenos/ucode.cpp)
 # Where guest memory and the upload ring go (gpu/memory_plan.h, header only).
 sb_test(memory_plan_test)
