@@ -2446,14 +2446,21 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
         // XenosConstants block.
         constexpr std::string_view kVehicleVelocityFind = "o_c3 = o_color[3];";
         constexpr std::string_view kVehicleVelocityHelper = R"GLSL(
-vec4 sbVehicleInfo(uint i)
+uvec4 sbVehicleInfoBits(uint i)
 {
     uint w = (pc.constRing + %OFFSET%) / 4u + i * 4u;
-    return uintBitsToFloat(uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]));
+    return uvec4(g_ring[w], g_ring[w + 1u], g_ring[w + 2u], g_ring[w + 3u]);
+}
+vec4 sbVehicleInfo(uint i)
+{
+    return uintBitsToFloat(sbVehicleInfoBits(i));
 }
 )GLSL";
+        // The "not written" marker is the raw bit pattern 1, a subnormal float once bit-cast:
+        // float compares against zero flush it to zero on devices that flush subnormals (RADV),
+        // so it is tested as the integer it is.
         constexpr std::string_view kVehicleVelocityReplace = R"GLSL({
-        if (sbVehicleInfo(5u).x != 0u)
+        if (sbVehicleInfoBits(5u).x != 0u)
             o_c3 = vec4(1000.0, 0.0, 0.0, 0.0);
         else {
         vec4 sbMap = sbVehicleInfo(4u);

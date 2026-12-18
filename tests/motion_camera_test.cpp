@@ -801,6 +801,9 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(all.find("constfloatnitrousShutter=longShutter?1.0f:0.6f;") != std::string::npos);
     assert(all.find("longShutter?\"0.6\":\"0.4\"") != std::string::npos);
     assert(all.find("longShutter?\"1.0\":\"0.6\"") != std::string::npos);
+    // The marker is the integer bit pattern 1, a subnormal float once bit-cast: compare the bits
+    // (a float compare flushes it to zero on devices that flush subnormals: RADV lost every marker).
+    assert(all.find("if(sbVehicleInfoBits(5u).x!=0u)") != std::string::npos);
 }
 
 int main(int argc, char** argv)
