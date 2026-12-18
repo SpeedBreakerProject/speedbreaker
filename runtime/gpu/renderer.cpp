@@ -2203,7 +2203,7 @@ vec2 sbReprojectVelocity(vec2 sbNdc, float sbUsed, bool sbSplit, uint sbBase)
     if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
     return sbVelocity;
 }
-vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbGateCameraSpeed)
+vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbApplySpeedStrength)
 {
     // The depth copy has one level (a 1280x720 R32_FLOAT texture the game fills), so LOD 0 is
     // what the sampler resolves to anyway: asking for it keeps the derivative (and its seams in
@@ -2222,15 +2222,17 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbGate
     vec2 sbNdc = vec2(sbUv.x * 2.0 - 1.0, 1.0 - sbLocalY * 2.0);
     uint sbBase = pc.psConstBase + (sbSecond ? 69u : 64u);
     vec2 sbVelocity = sbReprojectVelocity(sbNdc, sbUsed, sbSplit, sbBase);
-    if (sbGateCameraSpeed)
+    if (sbApplySpeedStrength)
     {
-        // Rotation is the flow at the far plane (depth 1, where the camera's translation has no
-        // parallax), the same at every depth: it is never speed-gated, so turning the camera always
-        // blurs. Only the translation below it takes the followed car's speed gate.
+        // Low-speed strength: below %SPEED_FULL% the camera's translation blur is weaker, ramping
+        // from %SPEED_WEAK% of the motion at a standstill up to the full motion at the threshold;
+        // from there on the blur is the motion alone. Rotation is the flow at the far plane
+        // (depth 1, where the camera's translation has no parallax), the same at every depth: it is
+        // never scaled by speed, so turning the camera always blurs at full strength.
         vec2 sbRotation = sbReprojectVelocity(sbNdc, 1.0, sbSplit, sbBase);
         float sbSpeed = sbSecond ? u.c[pc.psConstBase + 73u].z : u.c[pc.psConstBase + 68u].z;
-        float sbSpeedGain = sbSpeed < 0.0 ? 1.0 : smoothstep(%SPEED0%, %SPEED1%, sbSpeed);
-        sbVelocity = sbRotation + sbSpeedGain * (sbVelocity - sbRotation);
+        float sbStrength = sbSpeed < 0.0 ? 1.0 : mix(%SPEED_WEAK%, 1.0, smoothstep(0.0, %SPEED_FULL%, sbSpeed));
+        sbVelocity = sbRotation + sbStrength * (sbVelocity - sbRotation);
     }
     // The camera's motion below the knee is the game's camera shake or reprojection noise, not
     // motion: it is clamped to nothing and ramps in over the next pixels, so the blur does not
@@ -2253,8 +2255,9 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbGate
             vec2 sbPictureSize = fetchSize2D(4u);
             float sbDepth0;
             bool sbIsObject;
-            // The camera's blur of static scenery only is speed-gated inside sbVelocityAt (its
-            // rotation is never gated); vehicles, helicopters and smackables keep their object vectors.
+            // The camera's blur of static scenery only takes its low-speed strength inside
+            // sbVelocityAt (its rotation is never scaled); vehicles, helicopters and smackables keep
+            // their object vectors.
             vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject, true);
             // The spread copies a nearer object's vector onto a pixel that has none of its own: every
             // use in the loop is guarded by !sbIsObject, so for a pixel an object's draw wrote the loop
@@ -2337,20 +2340,21 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbGate
             return s;
         }
 
-        // The camera translation's speed gate (m/s): below 17 m/s static scenery has no camera
-        // translation blur, ramping to full at 35 m/s; the camera's rotation is never gated. The
-        // camera flow itself keeps growing with speed above that, and nitrous raises the shutter.
-        std::string PutSpeedGate(std::string s)
+        // The camera translation's low-speed strength: %SPEED_WEAK% of the motion at a standstill,
+        // ramping up to the full motion at %SPEED_FULL% (100 km/h); above that the blur is the
+        // motion between pictures alone. The camera's rotation is never scaled by speed. The
+        // camera flow itself keeps growing with speed, and nitrous raises the shutter.
+        std::string PutSpeedStrength(std::string s)
         {
-            constexpr float speed0 = 17.0f;
-            constexpr float speed1 = 35.0f;
+            constexpr float speedFull = 100.0f / 3.6f;  // m/s
+            constexpr float speedWeak = 0.35f;
             auto put = [&](const char* key, float value) {
                 const size_t pos = s.find(key);
                 if (pos != std::string::npos)
                     s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
             };
-            put("%SPEED0%", speed0);
-            put("%SPEED1%", speed1);
+            put("%SPEED_WEAK%", speedWeak);
+            put("%SPEED_FULL%", speedFull);
             return s;
         }
 
@@ -2365,7 +2369,7 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbGate
             };
             put("%KNEE0%", knee);
             put("%KNEE1%", knee * 2.3f + 0.01f);
-            s = PutSpeedGate(PutCameraKnee(std::move(s)));
+            s = PutSpeedStrength(PutCameraKnee(std::move(s)));
             if (shot)
             {
                 for (const auto& [from, to] : { std::pair{ "t2d_4", "t2d_5" },
