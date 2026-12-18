@@ -2224,11 +2224,11 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
     vec2 sbVelocity = sbReprojectVelocity(sbNdc, sbUsed, sbSplit, sbBase);
     if (sbApplySpeedStrength)
     {
-        // Low-speed strength: below %SPEED_FULL% the camera's translation blur is weaker, ramping
-        // from %SPEED_WEAK% of the motion at a standstill up to the full motion at the threshold;
-        // from there on the blur is the motion alone. Rotation is the flow at the far plane
-        // (depth 1, where the camera's translation has no parallax), the same at every depth: it is
-        // never scaled by speed, so turning the camera always blurs at full strength.
+        // Low-speed strength: below the full-speed threshold the camera's translation blur is
+        // weaker, ramping from a fraction of the motion at a standstill up to the full motion at
+        // the threshold; from there on the blur is the motion alone. Rotation is the flow at the
+        // far plane (depth 1, where the camera's translation has no parallax), the same at every
+        // depth: it is never scaled by speed, so turning the camera always blurs at full strength.
         vec2 sbRotation = sbReprojectVelocity(sbNdc, 1.0, sbSplit, sbBase);
         float sbSpeed = sbSecond ? u.c[pc.psConstBase + 73u].z : u.c[pc.psConstBase + 68u].z;
         float sbStrength = sbSpeed < 0.0 ? 1.0 : mix(%SPEED_WEAK%, 1.0, smoothstep(0.0, %SPEED_FULL%, sbSpeed));
@@ -2326,35 +2326,34 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
         // it are zero and ramp in up to the end, so reprojection noise and camera shake do not make
         // the blur flicker. Object vectors keep their own knee (%KNEE0%..%KNEE1%) and are not touched
         // by this one. The ramp starts at 1.5 px (camera blur starts at about 2.4 px of camera flow).
+        // Every place a placeholder key appears is replaced, a mention in a comment as much as
+        // the code: a key left in the shader text is a GLSL syntax error at pipeline build.
+        void PutAll(std::string& s, const char* key, float value, int decimals = 3)
+        {
+            const std::string text = std::format("{:.{}f}", value, decimals);
+            for (size_t pos = s.find(key); pos != std::string::npos; pos = s.find(key, pos + text.size()))
+                s.replace(pos, std::strlen(key), text);
+        }
+
         std::string PutCameraKnee(std::string s)
         {
             constexpr float knee = 1.5f;
             const float knee1 = knee * (8.0f / 3.0f);
-            auto put = [&](const char* key, float value) {
-                const size_t pos = s.find(key);
-                if (pos != std::string::npos)
-                    s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
-            };
-            put("%CAM_KNEE0%", knee);
-            put("%CAM_KNEE1%", knee1);
+            PutAll(s, "%CAM_KNEE0%", knee);
+            PutAll(s, "%CAM_KNEE1%", knee1);
             return s;
         }
 
-        // The camera translation's low-speed strength: %SPEED_WEAK% of the motion at a standstill,
-        // ramping up to the full motion at %SPEED_FULL% (100 km/h); above that the blur is the
-        // motion between pictures alone. The camera's rotation is never scaled by speed. The
-        // camera flow itself keeps growing with speed, and nitrous raises the shutter.
+        // The camera translation's low-speed strength: a fraction of the motion at a standstill,
+        // ramping up to the full motion at 100 km/h; above that the blur is the motion between
+        // pictures alone. The camera's rotation is never scaled by speed. The camera flow itself
+        // keeps growing with speed, and nitrous raises the shutter.
         std::string PutSpeedStrength(std::string s)
         {
             constexpr float speedFull = 100.0f / 3.6f;  // m/s
             constexpr float speedWeak = 0.35f;
-            auto put = [&](const char* key, float value) {
-                const size_t pos = s.find(key);
-                if (pos != std::string::npos)
-                    s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
-            };
-            put("%SPEED_WEAK%", speedWeak);
-            put("%SPEED_FULL%", speedFull);
+            PutAll(s, "%SPEED_WEAK%", speedWeak);
+            PutAll(s, "%SPEED_FULL%", speedFull);
             return s;
         }
 
@@ -2362,13 +2361,8 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
         {
             constexpr float knee = 6.0f;
             std::string s(kPerObjectBlurHelpers);
-            auto put = [&](const char* key, float value) {
-                const size_t pos = s.find(key);
-                if (pos != std::string::npos)
-                    s.replace(pos, std::strlen(key), std::format("{:.2f}", value));
-            };
-            put("%KNEE0%", knee);
-            put("%KNEE1%", knee * 2.3f + 0.01f);
+            PutAll(s, "%KNEE0%", knee, 2);
+            PutAll(s, "%KNEE1%", knee * 2.3f + 0.01f, 2);
             s = PutSpeedStrength(PutCameraKnee(std::move(s)));
             if (shot)
             {

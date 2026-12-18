@@ -793,6 +793,10 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(all.find("s=PutSpeedStrength(PutCameraKnee(std::move(s)));") != std::string::npos);
     assert(all.find("constexprfloatspeedFull=100.0f/3.6f;") != std::string::npos);
     assert(all.find("constexprfloatspeedWeak=0.35f;") != std::string::npos);
+    // A placeholder key is replaced wherever it appears, a GLSL comment as much as the code: one
+    // left in the text is a syntax error when the shader compile runs (it blacked the composite).
+    assert(all.find("pos=s.find(key,pos+text.size())") != std::string::npos);
+    assert(all.find("PutAll(s,\"%SPEED_WEAK%\",speedWeak);") != std::string::npos);
     const size_t shotBlur = all.find("vec4sbShotBlur(");
     assert(shotBlur != std::string::npos);
     const std::string shotBlurBody = all.substr(shotBlur, all.find("returnsbWeight", shotBlur) - shotBlur);
