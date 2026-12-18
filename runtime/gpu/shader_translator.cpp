@@ -1790,6 +1790,23 @@ vec3 cubeDirection(vec3 c)
         return out;
     }
 
+    bool ReplaceShaderStatement(std::string& glsl, std::string_view find, std::string_view replacement, uint32_t regCount)
+    {
+        std::string from(find), to(replacement);
+        if (glsl.find("vec4 r[R_COUNT];") == std::string::npos)
+        {
+            from = ScalarizeRegisters(from, regCount);
+            to = ScalarizeRegisters(to, regCount);
+            if (from.empty() || to.empty())
+                return false;
+        }
+        const size_t pos = glsl.find(from);
+        if (pos == std::string::npos)
+            return false;
+        glsl.replace(pos, from.size(), to);
+        return true;
+    }
+
     TranslatedShader TranslateShader(ShaderStage stage, const uint32_t* ucode, size_t dwordCount)
     {
         return TranslateShader(stage, ucode, dwordCount, TranslateOptions{});

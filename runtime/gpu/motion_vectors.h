@@ -1,0 +1,1014 @@
+// SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
+//
+// Camera motion for motion vectors. The game's view setup (sub_8243EAC0,
+// hooked in game/hfr.cpp) builds the player's view-projection once per
+// picture; this keeps each picture's reprojection matrix for the renderer.
+//
+// A pixel of the picture has NDC (x, y) and a depth d (the game's depth
+// buffer, z/w). Its clip position is proportional to (x, y, d, 1), so the
+// same point in the previous picture is
+//     (x, y, d, 1) * inverse(VP_now) * VP_before
+// (the game's matrices are row-major and act on row vectors). That product,
+// Reprojection, is all the shader needs: it divides by w and subtracts.
+//
+// The pictures are matched to the renderer's by count: the guest thread
+// numbers its pictures by the VdSwaps it has made, the command processor by
+// the XE_SWAPs it has run (gpu::FrameCount()), so a picture's draws are
+// recorded under the number the swap that ends them will have been given.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <game/hfr_blend.h>
+#include <game/pause_menu_signal.h>
+
+namespace motionvectors
+{
+    using Matrix = std::array<float, 16>;
+
+    inline Matrix Identity()
+    {
+        return { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+    }
+
+    // m * n, row-major (row vectors: v * m * n).
+    inline Matrix Multiply(const Matrix& m, const Matrix& n)
+    {
+        Matrix r{};
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+            {
+                double s = 0;
+                for (int k = 0; k < 4; k++)
+                    s += double(m[i * 4 + k]) * double(n[k * 4 + j]);
+                r[i * 4 + j] = float(s);
+            }
+        return r;
+    }
+
+    // The inverse by Gauss-Jordan elimination in double; false when singular.
+    inline bool Inverse(const Matrix& m, Matrix& out)
+    {
+        double a[4][8];
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+            {
+                a[i][j] = m[i * 4 + j];
+                a[i][4 + j] = i == j ? 1.0 : 0.0;
+            }
+        for (int c = 0; c < 4; c++)
+        {
+            int p = c;
+            for (int r = c + 1; r < 4; r++)
+                if (std::fabs(a[r][c]) > std::fabs(a[p][c]))
+                    p = r;
+            if (std::fabs(a[p][c]) < 1e-12)
+                return false;
+            if (p != c)
+                for (int j = 0; j < 8; j++)
+                    std::swap(a[p][j], a[c][j]);
+            const double inv = 1.0 / a[c][c];
+            for (int j = 0; j < 8; j++)
+                a[c][j] *= inv;
+            for (int r = 0; r < 4; r++)
+                if (r != c)
+                {
+                    const double f = a[r][c];
+                    for (int j = 0; j < 8; j++)
+                        a[r][j] -= f * a[c][j];
+                }
+        }
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++)
+                out[i * 4 + j] = float(a[i][4 + j]);
+        return true;
+    }
+
+    // The matrix that takes a point of this picture, as (NDC x, NDC y, depth,
+    // 1), to its place in the picture before.
+    inline Matrix Reprojection(const Matrix& viewProjection, const Matrix& previousViewProjection)
+    {
+        Matrix inverse;
+        if (!Inverse(viewProjection, inverse))
+            return Identity();
+        return Multiply(inverse, previousViewProjection);
+    }
+
+    struct Vehicle
+    {
+        uint32_t id = 0;  // its render object: the same vehicle in every picture
+        Matrix world = Identity();
+        float center[3] = { 0.0f, 0.0f, 0.5f };  // its box, in its own space (metres): see BoxFromWheels
+        float half[3] = { 2.4f, 1.0f, 0.8f };
+        // The address blocks (guest physical, sorted (low, high) pairs) of the models of the parts the car is built
+        // from (its CarRenderInfo's part table): a draw whose vertex buffers are in them is a part of this car, and
+        // nothing else (scenery, props) has them. Null when the table was not found.
+        std::shared_ptr<const std::vector<uint32_t>> buffers;
+    };
+
+    // A vehicle's box from its wheels (four positions, x along the vehicle,
+    // y across, z about the hub's height, and the wheel radius): its length
+    // is the wheels' span plus an overhang each end (a trailer's, whose
+    // origin is its hitch, reaches the hitch), its width the track plus a
+    // tyre, its height from the ground (a radius below the hub) a multiple
+    // of the radius (a car's 4.5, a truck's 6). False for a vehicle without
+    // wheels (a helicopter): the caller keeps the default box.
+    inline bool BoxFromWheels(const float wheels[4][3], float radius, Vehicle& v)
+    {
+        float lo = 1e9f, hi = -1e9f, side = 0.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            lo = std::min(lo, wheels[i][0]);
+            hi = std::max(hi, wheels[i][0]);
+            side = std::max(side, std::fabs(wheels[i][1]));
+        }
+        if (!(hi - lo > 0.5f) || !(side > 0.3f) || !(radius > 0.1f) || radius > 1.5f || hi - lo > 20.0f)
+            return false;
+        constexpr float kOverhang = 0.85f;
+        lo = std::min(lo - kOverhang, 0.0f);
+        hi = std::max(hi + kOverhang, 0.0f);
+        const float height = radius * (radius < 0.45f ? 4.5f : 6.0f);
+        v.center[0] = (lo + hi) * 0.5f;
+        v.half[0] = (hi - lo) * 0.5f;
+        v.center[1] = 0.0f;
+        v.half[1] = side + 0.12f;
+        v.center[2] = (height - 2.0f * radius) * 0.5f;
+        v.half[2] = height * 0.5f;
+        return true;
+    }
+
+    // A rigid motion (row vectors: p' = p * R + t, as a view matrix step is) scaled to a fraction
+    // of itself: the rotation's angle and the translation times s. For the small steps of a
+    // camera between pictures this is the motion of a fraction of the step.
+    inline Matrix ScaleRigid(const Matrix& t, float s)
+    {
+        double r[3][3];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                r[i][j] = t[j * 4 + i];  // the column-vector form of the rotation
+        const double cosine = std::clamp((r[0][0] + r[1][1] + r[2][2] - 1.0) * 0.5, -1.0, 1.0);
+        const double theta = std::acos(cosine);
+        double scaled[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        if (theta > 1e-7 && theta < 3.0)
+        {
+            const double sn = std::sin(theta);
+            const double a[3] = { (r[2][1] - r[1][2]) / (2.0 * sn), (r[0][2] - r[2][0]) / (2.0 * sn), (r[1][0] - r[0][1]) / (2.0 * sn) };
+            const double th = theta * double(s), cs = std::cos(th), ss = std::sin(th);
+            const double cross[3][3] = { { 0, -a[2], a[1] }, { a[2], 0, -a[0] }, { -a[1], a[0], 0 } };
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    scaled[i][j] = (i == j ? cs : 0.0) + (1.0 - cs) * a[i] * a[j] + ss * cross[i][j];
+        }
+        Matrix out = Identity();
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                out[i * 4 + j] = float(scaled[j][i]);
+        for (int k = 0; k < 3; k++)
+            out[12 + k] = t[12 + k] * s;
+        return out;
+    }
+
+    struct Entry
+    {
+        uint64_t picture = ~0ull;
+        Matrix reprojection = Identity();
+        Matrix viewProjection = Identity();
+        bool cut = true;  // no picture before, or the camera jumped: nothing moved
+        std::vector<Vehicle> vehicles;  // the vehicles' world matrices as this picture draws them
+        uint64_t serial = 0;  // which publish made it (a picture may be published again)
+        // The camera's step to the picture before as a fraction of its last few steps (the
+        // pictures' steps are uneven: 0.0006, 0.0032, 0.0006 in one second of steady driving,
+        // and a near object's vector follows them): the reprojection, and the view-projection of
+        // the picture before it goes to.
+        Matrix smoothedReprojection = Identity();
+        Matrix smoothedPrevious = Identity();
+        bool nitrous = false;  // the camera anchor's engaged nitrous, not the input button
+        game::PauseMenuState pauseMenu;
+        Matrix view = Identity();
+        double worldStep = -1.0;  // the game's simulation step counter at this picture (-1: unknown)
+        double publishTime = 0.0;  // steady_clock seconds when published (fallback for frozen cutscene steps)
+        float carSpeed = -1.0f;  // the followed car's speed in m/s (-1: not known, no speed gate)
+    };
+
+    inline std::mutex g_mutex;
+    inline std::array<Entry, 16> g_entries;
+    inline std::array<Entry, 16> g_secondEntries;
+    inline std::atomic<uint64_t> g_guestPictures{ 0 };  // VdSwaps made by the guest
+    inline std::atomic<bool> g_captureRequired{ false };
+    constexpr size_t kViewCount = 2;
+
+    inline std::array<Entry, 16>& Entries(size_t view)
+    {
+        return view == 0 ? g_entries : g_secondEntries;
+    }
+
+    // Guest render thread, from VdSwap: the picture that was being drawn is done.
+    inline void NoteGuestSwap()
+    {
+        g_guestPictures.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // The simulation steps one picture covers. The game steps at 60 Hz and draws a picture for a
+    // step, but it also skips rendering steps on its own: it raises its render skip (0x82A2CC08)
+    // when a step's budget is missed, so the next picture covers every step skipped meanwhile (and
+    // HFR draws extra pictures inside one step). Motion is per unit time, so every threshold below
+    // is applied to one step's worth and scaled by what the picture covers: a picture spanning
+    // three steps legitimately moves three times as far as one spanning one, and is not a cut.
+    // A stall (a load) and a restarted counter (a race, a cutscene) have no interval to trust.
+    inline float StepCount(double worldStep, double worldStepBefore)
+    {
+        if (worldStep < 0.0 || worldStepBefore < 0.0)
+            return 1.0f;
+        const double steps = worldStep - worldStepBefore;
+        if (steps < 0.0 || steps > 8.0)
+            return 1.0f;
+        return std::max(float(steps), 0.5f);  // two pictures of one step: half a step each
+    }
+
+    // The simulation steps between two published pictures, for how far a car may move across them:
+    // the raw counter difference, unlike StepCount trusted past eight steps (a slow cutscene picture
+    // covered fifteen simulation steps, moving its camera and cars that many times as far), capped so
+    // a stall cannot make any placement pass. A cutscene never advances the game's step counter
+    // (s_step stays frozen, so the difference is 0 every picture), so when the counter does not
+    // advance the wall-clock time between the two publishes scaled to 60 Hz is used instead (a 30 fps
+    // picture covers 2 steps). The time fallback never goes below one step: publish timing jitter
+    // measured 0.7 steps (11.7 ms) for a 60 fps picture and halved the limit under a car moving
+    // 4.49 m at 0.4 deg. 1 when neither is known.
+    inline float PictureSteps(double nowStep, double beforeStep, double nowTime = 0.0, double beforeTime = 0.0)
+    {
+        if (nowStep > beforeStep && beforeStep >= 0.0)
+            return std::clamp(float(nowStep - beforeStep), 0.5f, 32.0f);
+        if (nowTime > beforeTime && beforeTime > 0.0)
+            return std::clamp(float((nowTime - beforeTime) * 60.0), 1.0f, 32.0f);
+        return 1.0f;
+    }
+
+    // Guest render thread, after a view setup of the player's view: its view
+    // and view-projection matrices. A jump of the camera since the last
+    // picture (a cut) shows no motion. `worldStep`: the game's world step the
+    // picture was set up for (game/hfr.cpp's stepper count; -1: unknown), which
+    // tells how many simulation steps it covers (StepCount).
+    inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous,
+        game::PauseMenuState pauseMenu, size_t viewIndex = 0, double worldStep = -1.0, float carSpeed = -1.0f)
+    {
+        if (viewIndex >= kViewCount)
+            return;
+        // The picture before is the last one's final view; a picture that sets
+        // its view up more than once compares each with that same one.
+        struct History
+        {
+            uint64_t picture;
+            Matrix view, viewProjection;
+            bool cut;
+            float step;   // the camera's step over the picture, as its reprojection gives it
+            float steps;  // the simulation steps that step covers
+            Matrix smoothed;  // the reprojection the blur uses, after the temporal blend
+        };
+        struct ViewHistory
+        {
+            Matrix current = Identity(), before = Identity(), currentView = Identity(), beforeView = Identity();
+            bool haveCurrent = false, haveBefore = false;
+            uint64_t lastPicture = ~0ull, historyPicture = ~0ull;
+            double lastWorldStep = -1.0;
+            float lastSteps = 1.0f;
+            // The camera's recent step per simulation step (see the spike rule in Publish). Negative:
+            // not known yet - the first picture of a new camera sets it.
+            float typicalStep = -1.0f;
+            std::vector<History> history;
+        };
+        static std::array<ViewHistory, kViewCount> histories;
+        ViewHistory& state = histories[viewIndex];
+        const uint64_t picture = g_guestPictures.load(std::memory_order_relaxed);
+        float steps = 1.0f;
+        if (picture != state.lastPicture)
+        {
+            steps = StepCount(worldStep, state.lastWorldStep);
+            state.lastSteps = steps;
+            state.lastWorldStep = worldStep;
+            state.before = state.current;
+            state.beforeView = state.currentView;
+            state.haveBefore = state.haveCurrent && state.lastPicture + 1 == picture;
+            state.lastPicture = picture;
+        }
+        else
+            steps = state.lastSteps;
+        state.current = viewProjection;
+        state.currentView = view;
+        state.haveCurrent = true;
+        // The thresholds are for a picture of one step: one of more steps is further and further
+        // turned before it is a cut.
+        bool cut = !state.haveBefore || hfr::blend::ViewCut(state.beforeView.data(), view.data(), 8.0f * steps, 30.0f * steps);
+        Matrix reprojection = cut ? Identity() : Reprojection(viewProjection, state.before);
+        // A camera that jumps far further than it has been moving (the finish line's cut to
+        // another camera, which moves under the 8 m / 30 degree test) is a cut too: its one
+        // picture of "motion" would smear the whole screen. Compared per step, so that the
+        // uneven intervals of a frame that skipped steps are not a jump.
+        float step = 0.0f;
+        if (!cut)
+        {
+            const float pw = 0.99f * reprojection[11] + reprojection[15];
+            step = std::fabs(pw) > 1e-6f ? std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw,
+                (0.99f * reprojection[9] + reprojection[13]) / pw) : 0.0f;
+            const float perStep = step / steps;
+            // The baseline is the camera's own: while it is unknown (the first picture after a cut, whose
+            // camera is a different one - a cutscene's next shot) this picture sets it and is not judged.
+            if (state.typicalStep >= 0.0f && perStep > 0.05f && perStep > 10.0f * state.typicalStep)
+            {
+                cut = true;
+                reprojection = Identity();
+                step = 0.0f;
+            }
+            else
+                state.typicalStep = state.typicalStep < 0.0f ? std::max(0.0005f, perStep) :
+                    std::max(0.0005f, 0.9f * state.typicalStep + 0.1f * perStep);
+        }
+        // A cut is a camera change (or a jump the spike rule refused): the baseline belonged to the old
+        // camera, and a camera that keeps moving faster than it ever did would be a spike on every
+        // picture, never updating the baseline it is judged by - a cutscene shot that tracks at 1.5 m a
+        // picture was cut for its whole length. The next picture of the new camera sets the baseline.
+        if (cut)
+            state.typicalStep = -1.0f;
+        // The camera's step smoothed in size first: the previous view is the current one stepped
+        // back by the last picture's own step, scaled to the average size of the last few pictures'
+        // steps (not across a cut). The pictures' steps are uneven in size, so their sizes are
+        // averaged here; the temporal blend after this then damps the picture-to-picture swing of
+        // the motion itself.
+        auto& history = state.history;
+        if (picture != state.historyPicture)
+        {
+            history.push_back({});
+            if (history.size() > 8)
+                history.erase(history.begin());
+            state.historyPicture = picture;
+        }
+        float currentStep = 0.0f;
+        if (!cut)
+        {
+            const float pw = 0.99f * reprojection[11] + reprojection[15];
+            if (std::fabs(pw) > 1e-6f)
+                currentStep = std::hypot((0.99f * reprojection[8] + reprojection[12]) / pw, (0.99f * reprojection[9] + reprojection[13]) / pw);
+        }
+        history.back() = { picture, view, viewProjection, cut, currentStep, steps, Identity() };
+        Matrix smoothedPrevious = cut ? viewProjection : state.before;
+        Matrix smoothedReprojection = reprojection;
+        constexpr int kSmoothPictures = 6;
+        // Averaged per simulation step, so that a picture covering more steps than its neighbours
+        // (a frame that skipped some) is not read as a change in the camera's speed.
+        const float perStep = steps > 0.0f ? currentStep / steps : currentStep;
+        if (!cut && perStep > 1e-6f)
+        {
+            const int size = int(history.size());
+            float sum = perStep;
+            int n = 1;
+            while (n < kSmoothPictures && size - 1 - n >= 0 && !history[size - 1 - n].cut &&
+                history[size - 1 - n].picture + uint64_t(n) == picture)
+            {
+                const History& older = history[size - 1 - n];
+                sum += older.steps > 0.0f ? older.step / older.steps : older.step;
+                n++;
+            }
+            Matrix inverseView, inverseBeforeView;
+            if (n >= 2 && Inverse(view, inverseView) && Inverse(history[size - 2].view, inverseBeforeView))
+            {
+                const float scale = std::clamp(sum / float(n) / perStep, 0.25f, 4.0f);
+                const Matrix step = Multiply(inverseView, history[size - 2].view);
+                const Matrix previousView = Multiply(view, ScaleRigid(step, scale));
+                const Matrix projectionBefore = Multiply(inverseBeforeView, history[size - 2].viewProjection);
+                smoothedPrevious = Multiply(previousView, projectionBefore);
+                smoothedReprojection = Reprojection(viewProjection, smoothedPrevious);
+            }
+        }
+        else if (cut)
+            smoothedReprojection = Identity();
+        // The per-picture step (even size-normalised) still follows the game's camera shake, which
+        // at low speed swings in direction and size from one picture to the next: the vectors and
+        // the blur flicker in step with it. A short exponential average of the reprojection damps
+        // the swing; a cut restarts it, so the first picture after one keeps its own full motion.
+        // The weight of the current picture is 0.5.
+        constexpr float s_smoothEma = 0.5f;
+        const int count = int(history.size());
+        if (!cut && count >= 2 && !history[count - 2].cut &&
+            history[count - 2].picture + 1 == picture)
+        {
+            const Matrix& older = history[count - 2].smoothed;
+            for (size_t k = 0; k < smoothedReprojection.size(); k++)
+                smoothedReprojection[k] = s_smoothEma * smoothedReprojection[k] + (1.0f - s_smoothEma) * older[k];
+        }
+        history.back().smoothed = smoothedReprojection;
+        std::lock_guard lock(g_mutex);
+        static uint64_t s_serial = 0;
+        auto& entries = Entries(viewIndex);
+        Entry& entry = entries[picture % entries.size()];
+        // The first player-view setup follows the guest's wait for the preceding render.
+        // Later setups must not let a newer frontend event relabel this picture.
+        if (entry.picture == picture)
+            pauseMenu = entry.pauseMenu;
+        const double publishTime = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        entry = { picture, reprojection, viewProjection, cut, std::move(vehicles), ++s_serial,
+            smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view, worldStep, publishTime, carSpeed };
+    }
+
+    // Command processor: the reprojection of the picture whose draws are being run (picture = swaps run so far),
+    // with the camera's step smoothed; the identity when none was recorded.
+    inline Matrix LookupSmoothed(uint64_t picture)
+    {
+        std::lock_guard lock(g_mutex);
+        const Entry& e = g_entries[picture % g_entries.size()];
+        return e.picture == picture ? e.smoothedReprojection : Identity();
+    }
+
+    struct CameraMotion
+    {
+        Matrix reprojection = Identity();
+        uint64_t serial = 0;
+        bool cut = true;
+    };
+
+    // A raw camera snapshot without copying the vehicle list or inverting a matrix.
+    inline bool LookupCameraMotion(uint64_t picture, CameraMotion& out, size_t viewIndex = 0)
+    {
+        out = {};
+        if (viewIndex >= kViewCount)
+            return false;
+        std::lock_guard lock(g_mutex);
+        const auto& entries = Entries(viewIndex);
+        const Entry& e = entries[picture % entries.size()];
+        if (e.picture != picture)
+            return false;
+        out = { e.reprojection, e.serial, e.cut };
+        return true;
+    }
+
+    // The picture's record (false when none).
+    inline bool LookupEntry(uint64_t picture, Entry& out)
+    {
+        std::lock_guard lock(g_mutex);
+        const Entry& e = g_entries[picture % g_entries.size()];
+        if (e.picture != picture)
+            return false;
+        out = e;
+        return true;
+    }
+
+    inline bool LookupPauseMenu(uint64_t picture, game::PauseMenuState& out)
+    {
+        out = {};
+        std::lock_guard lock(g_mutex);
+        const Entry& entry = g_entries[picture % g_entries.size()];
+        if (entry.picture != picture)
+            return false;
+        out = entry.pauseMenu;
+        return true;
+    }
+
+    // The pixel shader constants the blur reads, from the slot of the
+    // reprojection matrix (four slots), followed by the anchor's nitrous state.
+    constexpr int kSlots = 5;
+    struct BlurMotion
+    {
+        uint64_t picture = ~0ull;
+        Matrix view = Identity();
+        Matrix reprojection = Identity();
+        bool nitrous = false;
+        bool cut = true;
+        game::PauseMenuState pauseMenu;
+        float carSpeed = -1.0f;  // m/s; the blur's scenery gate starts at the game's own blur speed
+    };
+
+    inline bool LookupBlurMotion(uint64_t picture, BlurMotion& out, size_t viewIndex = 0)
+    {
+        out = {};
+        if (viewIndex >= kViewCount)
+            return false;
+        std::lock_guard lock(g_mutex);
+        const auto& entries = Entries(viewIndex);
+        const Entry& entry = entries[picture % entries.size()];
+        if (entry.picture != picture)
+            return false;
+        out = { picture, entry.view, entry.smoothedReprojection, entry.nitrous, entry.cut, entry.pauseMenu, entry.carSpeed };
+        return true;
+    }
+
+    // Per view: reprojection matrix (slots 0..3), then slot 4: x nitrous, y split flag (set by the
+    // renderer on the first view), z the followed car's speed in m/s (-1: unknown), w unused.
+    inline void VelocityConstants(const BlurMotion& motion, float* out)
+    {
+        memcpy(out, motion.reprojection.data(), sizeof(Matrix));
+        out[16] = motion.nitrous ? 1.0f : 0.0f;
+        out[17] = 0.0f;
+        out[18] = motion.carSpeed;
+        out[19] = 0.0f;
+    }
+
+    inline void VelocityConstants(uint64_t picture, float* out)
+    {
+        std::lock_guard lock(g_mutex);
+        const Entry& e = g_entries[picture % g_entries.size()];
+        const bool found = e.picture == picture;
+        const Matrix m = found ? e.smoothedReprojection : Identity();
+        memcpy(out, m.data(), sizeof(Matrix));
+        out[16] = found && e.nitrous ? 1.0f : 0.0f;
+        out[17] = 0.0f;
+        out[18] = found ? e.carSpeed : -1.0f;
+        out[19] = 0.0f;
+    }
+
+    struct VehicleTransform
+    {
+        Matrix inverseWorld;
+        float axisLengths[3];
+        bool valid;
+    };
+
+    struct PictureSnapshot
+    {
+        Entry entry;
+        Matrix inverseViewProjection = Identity();
+        bool valid = false;
+        std::vector<VehicleTransform> vehicles;
+    };
+
+    struct PictureCache
+    {
+        std::array<PictureSnapshot, 16> pictures;
+        size_t viewIndex = 0;
+
+        const PictureSnapshot* Find(uint64_t picture) const
+        {
+            if (picture == ~0ull)
+                return nullptr;
+            const PictureSnapshot& p = pictures[picture % pictures.size()];
+            return p.entry.picture == picture ? &p : nullptr;
+        }
+    };
+
+    // Command processor only: take one coherent snapshot for a draw, copying only pictures
+    // republished since the last draw. Inverses and axis lengths are computed once per serial,
+    // outside the guest's lock; ownership and part matching use this same snapshot throughout.
+    inline const PictureCache& LookupPictures(uint64_t frame, size_t viewIndex = 0)
+    {
+        static std::array<PictureCache, kViewCount> caches;
+        PictureCache& cache = caches[viewIndex];
+        cache.viewIndex = viewIndex;
+        PictureSnapshot* changed[6];
+        size_t changedCount = 0;
+        {
+            std::lock_guard lock(g_mutex);
+            for (const int offset : { 0, -1, 1, -2, 2, 3 })
+            {
+                if (int64_t(frame) + offset < 0)
+                    continue;
+                const uint64_t picture = frame + offset;
+                const auto& entries = Entries(viewIndex);
+                const Entry& e = entries[picture % entries.size()];
+                PictureSnapshot& p = cache.pictures[picture % cache.pictures.size()];
+                if (e.picture != picture)
+                {
+                    p.entry.picture = ~0ull;
+                    p.valid = false;
+                }
+                else if (p.entry.picture != picture || p.entry.serial != e.serial)
+                {
+                    p.entry = e;
+                    changed[changedCount++] = &p;
+                }
+            }
+        }
+        for (size_t i = 0; i < changedCount; i++)
+        {
+            PictureSnapshot& p = *changed[i];
+            p.valid = Inverse(p.entry.viewProjection, p.inverseViewProjection);
+            p.vehicles.resize(p.entry.vehicles.size());
+            for (size_t j = 0; j < p.vehicles.size(); j++)
+            {
+                const Matrix& world = p.entry.vehicles[j].world;
+                VehicleTransform& v = p.vehicles[j];
+                v.valid = !p.entry.cut && Inverse(world, v.inverseWorld);
+                for (int a = 0; a < 3; a++)
+                    v.axisLengths[a] = std::max(std::hypot(world[a * 4], world[a * 4 + 1], world[a * 4 + 2]), 1e-4f);
+            }
+        }
+        return cache;
+    }
+
+    // Motion by what a draw draws (command processor only). The vertex shaders
+    // of the world's objects hold the draw's world * view-projection as columns
+    // in c0-c3 ("clip"). The draw of the same mesh (its vertex streams, index
+    // range and vertex shader: the caller's `mesh` key) in the picture before
+    // has its own, and
+    //     inverse(clip_now) * clip_before
+    // takes a pixel, as (NDC x, NDC y, depth, 1), through the mesh's own space
+    // to where it was: the object's motion and the camera's together, exact,
+    // for a vehicle, a wheel turning on it, or a car in traffic, with no need
+    // to know which object it is. Of a mesh drawn more than once (a mirror's
+    // view, two cars of a model) the earlier draw nearest in the world is the
+    // one. A draw that moves with the camera alone is static: the blur pass's
+    // own camera reprojection covers it.
+    enum class DrawMotion { NotClip, NoPrevious, Static, Moving };
+
+    // A listed car's draws in the car's own space. A draw's clip is its model matrix times the
+    // view-projection: clip = L * R * VP, R the car's matrix of the list (exact: the car's body
+    // draws hold it, L the identity) and L the part's own (a wheel's, a mirror's, the body's).
+    // L is what the draw puts on the car, so the part is found again in the picture before by
+    // L alone (a car's metres of motion are not in it), and the part's place in the picture
+    // before is exactly L(before) * R(before) * VP(before). No guessing from world positions.
+    struct LocalPart
+    {
+        uint64_t key;
+        Matrix l;
+        float world[3] = {}, carPosition[3] = {};  // the part's origin and its car's, in the world
+    };
+    struct LocalCar
+    {
+        uint64_t frame = ~0ull;
+        std::vector<LocalPart> now, before;
+    };
+    inline std::array<std::unordered_map<uint32_t, LocalCar>, kViewCount> g_localCars;
+    // Set by the caller for a vertex shader that also draws scenery (trees, props): its parts only belong to a
+    // car when they are inside the car's box, matched before or not.
+    inline bool g_strictOwnership = false;
+    // The vertex buffers of the draw being noted (guest physical, masked), set by the caller: a car whose part
+    // table is known only owns the draws that use one of its buffers.
+    inline uint32_t g_drawBuffers[10];
+    inline int g_drawBufferCount = 0;
+    // 1: the car's table is known and the draw uses one of its buffers; 0: known and it does not; -1: no table.
+    // The table is (low, high) pairs of the blocks the car's solids occupy, sorted and not overlapping.
+    inline int CarOwnsDraw(const Vehicle& v)
+    {
+        if (!v.buffers || v.buffers->empty())
+            return -1;
+        const std::vector<uint32_t>& r = *v.buffers;
+        for (int i = 0; i < g_drawBufferCount; i++)
+        {
+            // The last range that starts at or before the address.
+            size_t lo = 0, hi = r.size() / 2;
+            while (lo < hi)
+            {
+                const size_t mid = (lo + hi) / 2;
+                if (r[mid * 2] <= g_drawBuffers[i])
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            if (lo && g_drawBuffers[i] < r[(lo - 1) * 2 + 1])
+                return 1;
+        }
+        return 0;
+    }
+
+    // A car's step between two pictures, as the list's own matrices give it: the car's rigid motion, so
+    // its translation and its turn are read in metres and degrees rather than guessed from where they
+    // land in the picture. A car at road speed covers about a metre a simulation step (200 km/h at
+    // 60 Hz) and turns by a few degrees; a step beyond these bounds (times the simulation steps the two
+    // pictures are apart) is not the car moving (the script placed it, it was teleported, the object was
+    // reused) and the part's place in the picture before then says nothing about where the part is now.
+    //
+    // This replaced a test on the reprojection's displacement at a picture corner, limited to 1 NDC. A
+    // corner is a point 1 m in front of the camera, so a car driving while the camera stands still
+    // swings it by metres: the two driving cars of the opening career cutscene's sixth shot covered
+    // 0.9 m a picture against a slow camera and scored 1.0-9.3 NDC, were refused on most pictures and
+    // so flickered between their own vector and the camera's, recovering only in the next shot (the
+    // 318 m step of a car the script placed showed what the test is actually for).
+    //
+    // The step is read from the two listed matrices themselves: the difference of their world positions
+    // for the translation, the angle between their 3x3 blocks (a normalised Frobenius inner product, so
+    // any scale cancels) for the turn. The translation of inverse(now) * before is not the car's step:
+    // it is where the world origin went, so a car turning about its own origin at ~1000 m from it also
+    // swings a lever arm the size of its position (0.8 degrees of yaw read 15 m) and every turning car
+    // was refused.
+    inline bool PlausibleCarStep(const Matrix& now, const Matrix& before, float steps, float& metres, float& degrees)
+    {
+        // Per simulation step (~360 m/s and 3600 deg/s at 60 Hz), scaled by the steps between the two
+        // pictures, so a slow picture of fifteen steps is allowed fifteen steps of motion. 6 m and 60 deg
+        // per picture was refusing a car at road speed (0.7 m a step) crossing a fifteen-step picture at
+        // 10 m a picture, and would refuse any car in a 30 fps or hitchy picture past its first steps.
+        constexpr float kMaxMetres = 6.0f;
+        constexpr float kMaxDegrees = 60.0f;
+        const float maxMetres = kMaxMetres * steps;
+        const float maxDegrees = kMaxDegrees * steps;
+        metres = std::hypot(now[12] - before[12], now[13] - before[13], now[14] - before[14]);
+        double dot = 0.0, normNow = 0.0, normBefore = 0.0;
+        bool finite = std::isfinite(metres);
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+            {
+                const float a = now[r * 4 + c], b = before[r * 4 + c];
+                finite = finite && std::isfinite(a) && std::isfinite(b);
+                dot += double(a) * double(b);
+                normNow += double(a) * double(a);
+                normBefore += double(b) * double(b);
+            }
+        const double norm = std::sqrt(normNow * normBefore);
+        const double trace = norm > 1e-12 ? dot / norm : 1.0;  // trace of the relative rotation / 3
+        degrees = float(std::acos(std::clamp((3.0 * trace - 1.0) * 0.5, -1.0, 1.0)) * 57.29577951308232);
+        return finite && std::isfinite(degrees) && metres <= maxMetres && degrees <= maxDegrees;
+    }
+
+    inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
+    {
+        // How far a part's place on its car may move between pictures and still be the same part (wheel hop,
+        // a spoiler's shake are centimetres). Anything that moves more relative to the car is not attached
+        // to it: a sign or a cone beside the car, whose place on it changes by the car's own step. It was
+        // 0.35 m, which let such things match and take the car's motion.
+        constexpr float kPartMatch = 0.25f;
+        // The pictures a draw may hold the list's matrices of. A car's draws mostly hold the
+        // renderer's own picture's, but when the guest runs ahead some hold the next one's (or
+        // the one before's): the car's list matrix is then off by a car's step, and the part
+        // matrix worked out against it is too. L is a fingerprint (it does not change from
+        // picture to picture), so the picture whose list gives the L the part had in the
+        // picture before is the one the draw holds. With no earlier L, the renderer's own.
+        static const int kPictures[3] = { 0, -1, 1 };
+        struct Candidate
+        {
+            int k;
+            const PictureSnapshot* picture;
+            size_t vehicle;
+            Matrix world;
+            float distance;
+            int owns;  // 1 the car's part table has the draw's buffers, -1 no table (the heuristics decide)
+        };
+        // The cars a part can belong to, nearest first. A part sits at most a couple of metres from its
+        // car's origin (a wheel, a spoiler), so the near cars are the ones that can own the draw: keeping
+        // the nearest rather than the first twelve the engine's list happens to hold is what stops a car
+        // listed late -- a jam of one model around it, all of them owning the same buffers -- from losing
+        // its own part to a neighbour before it is even looked at (the engine's own limit is 30 cars a
+        // picture, MAX_CARS in Speed.hpp). Nearest first is also what settles a tie of the scores: the
+        // car the part is drawn at is the first of them, and only a better score replaces it.
+        constexpr int kMaxCandidates = 16;
+        Candidate candidates[kMaxCandidates];
+        int candidateCount = 0;
+        for (const int k : kPictures)
+        {
+            if (int64_t(frame) + k < 0)
+                continue;
+            const PictureSnapshot* p = pictures.Find(frame + k);
+            if (!p || !p->valid)
+                continue;
+            const Matrix w = Multiply(clip, p->inverseViewProjection);
+            for (size_t i = 0; i < p->entry.vehicles.size(); i++)
+            {
+                const Vehicle& v = p->entry.vehicles[i];
+                // The draw's origin is L's translation from the car's. 8 m is the widest a part of the
+                // car can be from it (a car is 4.5 m long): anything further is not a candidate, so the
+                // ownership test below is only asked about the cars around the draw.
+                const float d = std::hypot(w[12] - v.world[12], w[13] - v.world[13], w[14] - v.world[14]);
+                if (!(d < 8.0f))
+                    continue;
+                // A car whose part table is known owns only the draws that use its parts' buffers.
+                const int owns = CarOwnsDraw(v);
+                if (!(d < (owns == 1 ? 8.0f : 4.0f)))
+                    continue;
+                int at = candidateCount;
+                if (at == kMaxCandidates)
+                {
+                    if (!(d < candidates[at - 1].distance))
+                        continue;
+                    at = kMaxCandidates - 1;
+                }
+                else
+                {
+                    candidateCount++;
+                }
+                for (; at > 0 && d < candidates[at - 1].distance; at--)
+                    candidates[at] = candidates[at - 1];
+                candidates[at] = { k, p, i, w, d, owns };
+            }
+        }
+        if (!candidateCount)
+            return false;
+        Matrix inverseClip;
+        if (!Inverse(clip, inverseClip))
+            return false;
+        int chosen = -1;
+        float chosenScore = 1e9f;
+        Matrix local{};
+        uint32_t declinedId = 0;
+        float declinedDistance = 1e9f, chosenWorld[3] = {}, chosenCarPosition[3] = {}, declinedWorld[3] = {}, declinedCarPosition[3] = {};
+        Matrix declinedLocal{};
+        for (int i = 0; i < candidateCount; i++)
+        {
+            const Candidate& c = candidates[i];
+            const Vehicle& vehicle = c.picture->entry.vehicles[c.vehicle];
+            const VehicleTransform& transform = c.picture->vehicles[c.vehicle];
+            if (!transform.valid)
+                continue;
+            const Matrix& carWorld = vehicle.world;
+            const Matrix& w0 = c.world;
+            const Matrix l = Multiply(w0, transform.inverseWorld);
+            LocalCar& other = g_localCars[pictures.viewIndex][vehicle.id];
+            if (other.frame != frame)
+            {
+                if (other.frame + 1 == frame)
+                    other.before.swap(other.now);
+                else
+                    other.before.clear();
+                other.now.clear();
+                if (other.now.capacity() < 64)
+                    other.now.reserve(64);
+                other.frame = frame;
+            }
+            float nearestL = kPartMatch;
+            bool any = false, staticInWorld = false;
+            for (const LocalPart& p : other.before)
+                if (p.key == key)
+                {
+                    const float d = std::hypot(l[12] - p.l[12], l[13] - p.l[13], l[14] - p.l[14]);
+                    // A part that stays where it was in the world while the car moved is not attached to it: a
+                    // prop or a tree beside the car (whose place on the car changes by the car's own step, which
+                    // a part's tolerance lets through at low speeds).
+                    const float carStep = std::hypot(carWorld[12] - p.carPosition[0], carWorld[13] - p.carPosition[1], carWorld[14] - p.carPosition[2]);
+                    if (carStep > 0.1f && std::hypot(w0[12] - p.world[0], w0[13] - p.world[1], w0[14] - p.world[2]) < 0.03f + 0.15f * carStep)
+                        staticInWorld = true;
+                    if (d < nearestL)
+                    {
+                        nearestL = d;
+                        any = true;
+                    }
+                }
+            // Matched ones first (the nearest L, the renderer's picture on a tie); then, for a part
+            // seen for the first time, the renderer's own picture and the nearest car, as long as it
+            // is inside the car's box (a car's parts are: the road's edge, a barrier or a sign that
+            // happens to be a few metres from it are not, and would take the car's motion).
+            // The part's place in metres along the car's axes (a car's matrix may carry a scale, which
+            // L's translation then has too: the box is in metres).
+            float metres[3];
+            for (int a = 0; a < 3; a++)
+            {
+                const float* row = &carWorld[a * 4];
+                metres[a] = ((w0[12] - carWorld[12]) * row[0] + (w0[13] - carWorld[13]) * row[1] + (w0[14] - carWorld[14]) * row[2]) / transform.axisLengths[a];
+            }
+            const float inBox = std::max({ std::fabs(metres[0] - vehicle.center[0]) - vehicle.half[0], std::fabs(metres[1] - vehicle.center[1]) - vehicle.half[1],
+                std::fabs(metres[2] - vehicle.center[2]) - vehicle.half[2] });
+            if (c.k == 0 && c.distance < declinedDistance)
+            {
+                declinedDistance = c.distance;
+                declinedId = vehicle.id;
+                declinedLocal = l;
+                memcpy(declinedWorld, &w0[12], sizeof(declinedWorld));
+                memcpy(declinedCarPosition, &carWorld[12], sizeof(declinedCarPosition));
+            }
+            // A car with a part table that does not list the draw's buffers may still own it (a traffic car's
+            // wheels are not in its table): only well inside its box, where scenery is not. A draw whose own
+            // origin is the vehicle's origin is that vehicle's part whatever its box says: the helicopter's
+            // parts are drawn from per-picture vertex data, well away from its model block, and its box (from
+            // fields that mean nothing for it) is too small to hold its rotor.
+            const float margin = c.owns == 0 ? 0.3f : 0.8f;
+            const bool atOrigin = c.distance < 0.5f;
+            const float score = c.owns == 1 ? (any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance) :
+                staticInWorld || (c.owns == 0 && !(inBox < margin) && !atOrigin) || (g_strictOwnership && !(inBox < 0.8f) && !atOrigin) ? 1e8f :
+                any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) :
+                (atOrigin || (c.distance < 3.0f && inBox < margin) ? 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance : 1e8f);
+            if (score < chosenScore)
+            {
+                chosenScore = score;
+                chosen = i;
+                local = l;
+                memcpy(chosenWorld, &w0[12], sizeof(chosenWorld));
+                memcpy(chosenCarPosition, &carWorld[12], sizeof(chosenCarPosition));
+            }
+        }
+        if (chosen < 0 || chosenScore >= 1e8f)
+        {
+            // Remember where the part sat on the nearest car: a part that sits there again in the next
+            // picture is attached to it (a prop or a sign beside the car moves by the car's own step), even
+            // when it is outside the box (a wheel or a grille of a traffic car's the box is too small for).
+            if (declinedId && !g_strictOwnership)
+            {
+                LocalCar& car = g_localCars[pictures.viewIndex][declinedId];
+                if (car.frame == frame && car.now.size() < 256)
+                {
+                    LocalPart part{ key, declinedLocal };
+                    memcpy(part.world, declinedWorld, sizeof(part.world));
+                    memcpy(part.carPosition, declinedCarPosition, sizeof(part.carPosition));
+                    car.now.push_back(part);
+                }
+            }
+            return false;
+        }
+        const int bestK = candidates[chosen].k;
+        const Candidate& best = candidates[chosen];
+        const uint32_t bestId = best.picture->entry.vehicles[best.vehicle].id;
+        Matrix carBefore{}, viewProjectionBefore{};
+        double beforeWorldStep = -1.0, beforeTime = 0.0;
+        bool haveBefore = false;
+        {
+            const uint64_t before = frame + bestK - 1;
+            const PictureSnapshot* p = pictures.Find(before);
+            if (p)
+                for (const Vehicle& v : p->entry.vehicles)
+                    if (v.id == bestId)
+                    {
+                        carBefore = v.world;
+                        // The camera of that picture as it was: a car that moves with the camera (a chase
+                        // camera's) has a relative motion of nearly nothing, and a smoothed camera step
+                        // (scaled by up to 4) put its error there as a vector (up to 0.1 NDC in one picture).
+                        viewProjectionBefore = p->entry.viewProjection;
+                        beforeWorldStep = p->entry.worldStep;
+                        beforeTime = p->entry.publishTime;
+                        haveBefore = true;
+                        break;
+                    }
+        }
+
+        LocalCar& car = g_localCars[pictures.viewIndex][bestId];
+        if (car.frame != frame)
+        {
+            if (car.frame + 1 == frame)
+                car.before.swap(car.now);
+            else
+                car.before.clear();
+            car.now.clear();
+            if (car.now.capacity() < 64)
+                car.now.reserve(64);
+            car.frame = frame;
+        }
+        // The same part in the picture before: the same mesh at the same place on the car (a
+        // car's four wheels are one mesh, a metre or more apart; a wheel's hop is centimetres).
+        Matrix localBefore = local;
+        float nearest = kPartMatch;
+        for (const LocalPart& p : car.before)
+            if (p.key == key)
+            {
+                const float d = std::hypot(local[12] - p.l[12], local[13] - p.l[13], local[14] - p.l[14]);
+                if (d < nearest)
+                {
+                    nearest = d;
+                    localBefore = p.l;
+                }
+            }
+        if (car.now.size() < 256)
+        {
+            LocalPart part{ key, local };
+            memcpy(part.world, chosenWorld, sizeof(part.world));
+            memcpy(part.carPosition, chosenCarPosition, sizeof(part.carPosition));
+            car.now.push_back(part);
+        }
+        if (!haveBefore)
+            return false;
+        reprojection = Multiply(inverseClip, Multiply(Multiply(localBefore, carBefore), viewProjectionBefore));
+        // A part drawn on a car moves with it: the step between the car's two listed matrices is the motion
+        // the part can have. When that step is not a car's own (see PlausibleCarStep) the part's place in the
+        // picture before says nothing about this one, and the draw keeps the camera's motion instead. Only
+        // the car's step is judged, not the part's own turn about its hub (a wheel turns 17-35 degrees a
+        // picture) nor the camera's motion, and not the reprojection the blur then uses.
+        float stepMetres = 0.0f, stepDegrees = 0.0f;
+        const float steps = PictureSteps(best.picture->entry.worldStep, beforeWorldStep, best.picture->entry.publishTime, beforeTime);
+        return PlausibleCarStep(best.picture->entry.vehicles[best.vehicle].world, carBefore, steps, stepMetres, stepDegrees);
+    }
+
+    // True when a listed car of the picture has a part with one of the draw's buffers (g_drawBuffers).
+    inline bool AnyCarOwnsDraw(uint64_t frame, const PictureCache& pictures)
+    {
+        const PictureSnapshot* p = pictures.Find(frame);
+        if (!p)
+            return false;
+        for (const Vehicle& v : p->entry.vehicles)
+            if (CarOwnsDraw(v) == 1)
+                return true;
+        return false;
+    }
+
+    inline DrawMotion NoteDraw(uint64_t frame, uint64_t looseMesh, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
+    {
+        // The guest may be a picture or two off the renderer's: the view-projection
+        // a draw holds is found among the neighbours'. A matrix that is no world *
+        // view-projection of any of them (w = clip * inverse(VP) is not a plain
+        // transform) is not a clip matrix.
+        static const int kOffsets[6] = { 0, -1, 1, -2, 2, 3 };
+        bool isClip = false;
+        for (const int o : kOffsets)
+        {
+            if (int64_t(frame) + o < 0)
+                continue;
+            const PictureSnapshot* now = pictures.Find(frame + o);
+            if (!now || !now->valid)
+                continue;
+            const Matrix world = Multiply(clip, now->inverseViewProjection);
+            if (std::fabs(world[15] - 1.0f) < 0.05f && std::fabs(world[3]) < 0.02f && std::fabs(world[7]) < 0.02f &&
+                std::fabs(world[11]) < 0.02f)
+            {
+                isClip = true;
+                break;
+            }
+        }
+        if (!isClip)
+            return DrawMotion::NotClip;
+
+        // A listed car's part (found by the car's part table): its motion on the car, then the car's.
+        if (VehicleLocalMotion(frame, looseMesh, clip, reprojection, pictures))
+            return DrawMotion::Moving;
+        // Anything else is static, or a prop: its vectors are not followed until the objects are found in memory, so
+        // the blur pass gives it the camera's motion.
+        return DrawMotion::Static;
+    }
+}

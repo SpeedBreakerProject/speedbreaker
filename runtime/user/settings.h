@@ -63,6 +63,8 @@ namespace settings
         ShadowEdges,     // the sun shadow's edges: Smooth (PCF) or Classic (gpu/shadow_auto.h ShadowEdgesSmooth)
         SharpUi,         // Sharper UI: the front end's magnified art reconstructed (gpu/sharp_ui.h)
         MovieUpscaling,  // how movies are enlarged while they play at 1x (video/upscale.h MoviePass)
+        MotionBlur,    // the game's blur pass (gpu/renderer's ShaderOverride): Original, Off or Per-object
+        MotionBlurShutter,
         WindowWidth,   // hidden: the window's size, remembered between runs
         WindowHeight,  // hidden
         // Hidden: 1 once MigrateShadowResolution turned a pre-v0.2.4 file's
@@ -215,6 +217,12 @@ namespace settings
     // 360 did; Auto is Classic on a Steam Deck, Smooth everywhere else
     // (gpu/shadow_auto.h).
     enum class ShadowEdgesMode : int32_t { Auto = 0, Smooth = 1, Classic = 2 };
+    // Motion Blur: the game's own (1), none (0), or the per-object blur from motion vectors (2).
+    constexpr int32_t kMotionBlurOriginal = 1;
+    constexpr int32_t kMotionBlurOff = 0;
+    constexpr int32_t kMotionBlurPerObject = 2;
+    constexpr int32_t kMotionBlurShutterShort = 0;
+    constexpr int32_t kMotionBlurShutterLong = 1;
     // Auto: a screen of another shape is filled (video/picture_fit), the HUD
     // kept in a centred 16:9 block: a wider one with a wider view (Hor+), a
     // narrower one (16:10: the Steam Deck, 1280x800 Macs; 3:2, 4:3) with a

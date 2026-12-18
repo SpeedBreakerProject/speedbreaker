@@ -65,6 +65,7 @@ int main(int argc, char** argv)
         "[audio]\n"
         "master_volume = 50\n");
     CHECK(settings::Load(file), "the file loads");
+    CHECK(settings::GetInt(Id::MotionBlurShutter) == settings::kMotionBlurShutterShort, "existing files default to Short");
     CHECK(settings::GetInt(Id::FrameRate) == 30, "frame rate %d", settings::GetInt(Id::FrameRate));
     CHECK(settings::IsDefault(Id::FrameRate), "30 is the default");
     CHECK(settings::GetInt(Id::MasterVolume) == 50, "the file's volume");
@@ -128,6 +129,28 @@ int main(int argc, char** argv)
     }
 
     settings::Unsubscribe(listener);
+    CHECK(settings::Set(Id::MotionBlurShutter, settings::kMotionBlurShutterLong) == settings::SetResult::Applied,
+        "Long applies live");
+    CHECK(settings::GetInt(Id::MotionBlurShutter) == settings::kMotionBlurShutterLong, "Long is effective before saving");
+    CHECK(settings::Save(), "saved Long shutter");
+    CHECK(settings::Load(file), "reloaded Long shutter");
+    CHECK(settings::GetInt(Id::MotionBlurShutter) == settings::kMotionBlurShutterLong, "Long survives reload");
+    {
+        std::ifstream in(file);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text.find("motion_blur_shutter = \"long\"") != std::string::npos, "the file holds the Long token");
+    }
+    SetEnv("NFSMW_MOTION_BLUR_SHUTTER", "short");
+    CHECK(settings::Load(file), "loaded shutter override");
+    CHECK(settings::GetInt(Id::MotionBlurShutter) == settings::kMotionBlurShutterShort, "environment selects Short");
+    CHECK(settings::GetStoredValue(Id::MotionBlurShutter) == settings::kMotionBlurShutterLong, "stored Long is unchanged");
+    CHECK(settings::EnvOverride(Id::MotionBlurShutter) != nullptr, "shutter override is reported");
+    SetEnv("NFSMW_MOTION_BLUR_SHUTTER", "long");
+    WriteFile(file, "[video]\nmotion_blur_shutter = \"short\"\n");
+    CHECK(settings::Load(file), "loaded Long override");
+    CHECK(settings::GetInt(Id::MotionBlurShutter) == settings::kMotionBlurShutterLong, "environment selects Long");
+    CHECK(settings::GetStoredValue(Id::MotionBlurShutter) == settings::kMotionBlurShutterShort, "stored Short is unchanged");
+    SetEnv("NFSMW_MOTION_BLUR_SHUTTER", nullptr);
     std::filesystem::remove_all(dir, ec);
     printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "all passed", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
