@@ -12562,12 +12562,14 @@ void main()
                 motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
                 const uint64_t meshKey = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32);
                 motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
-                if (vehiclePart && !skeletalDraw)
-                    motion = motionvectors::NoteDraw(gpu::FrameCount(), meshKey, drawClip, reprojection, pictures);
-                // The GPS direction arrow (Gps::Render's own model, hooked in game/hfr.cpp): its own turn and
-                // pulse, not the camera's.
-                else if (!skeletalDraw && opaqueDraw && motionvectors::ArrowMotion(gpu::FrameCount(), drawClip, reprojection, pictures))
+                // The GPS direction arrow (Gps::Render's own model, hooked in game/hfr.cpp) is drawn with one
+                // of the car wheel/prop shaders (580d1cb7), so it is recognised by its clip matrix (the arrow
+                // matrix the hooks recorded for this picture times the view-projection) before the vehicle
+                // test: its own turn and pulse, not the camera's.
+                if (motionvectors::ArrowMotion(gpu::FrameCount(), drawClip, reprojection, pictures))
                     motion = motionvectors::DrawMotion::Moving;
+                else if (vehiclePart && !skeletalDraw)
+                    motion = motionvectors::NoteDraw(gpu::FrameCount(), meshKey, drawClip, reprojection, pictures);
                 if (skeletalDraw)
                 {
                     vehicleIndex = 0;

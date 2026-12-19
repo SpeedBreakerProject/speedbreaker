@@ -810,6 +810,12 @@ static void CheckRendererPausedVelocity(const char* path)
     // The marker is the integer bit pattern 1, a subnormal float once bit-cast: compare the bits
     // (a float compare flushes it to zero on devices that flush subnormals: RADV lost every marker).
     assert(all.find("if(sbVehicleInfoBits(5u).x!=0u)") != std::string::npos);
+    // The GPS direction arrow is drawn with a car wheel/prop shader (580d1cb7): its clip-matrix test
+    // must come before the vehicle test, or the arrow is taken for a car part (NoteDraw) and falls
+    // back to the camera's motion.
+    const size_t arrowTest = draw.find("if(motionvectors::ArrowMotion(gpu::FrameCount(),drawClip,reprojection,pictures))");
+    const size_t vehicleTest = draw.find("if(vehiclePart&&!skeletalDraw)");
+    assert(arrowTest != std::string::npos && vehicleTest != std::string::npos && arrowTest < vehicleTest);
 }
 
 // The GPS direction arrow (Gps::Render's own model): its draws are recognised by their clip matrix
