@@ -152,8 +152,8 @@ namespace ui
     // cancelled it, or this is a repeat or the release of a key it took or
     // refused, so ImGui must not see it.
     bool SettingsMenuTakesKey(const SDL_KeyboardEvent& key);
-    // A Controls > Controller row waits for a controller button: Back and
-    // Start are its (Back to assign, Start to cancel), not the menu's chord.
+    // A Controls row's Controller column waits for a controller button (#27):
+    // Back and Start are its (Back to assign, Start to cancel), not the menu chord.
     bool SettingsMenuWaitsForPad();
     void DrawPerfOverlay();
 

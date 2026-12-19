@@ -524,6 +524,7 @@ int main(int argc, char** argv)
     {
         // Before the version is recorded: it reads the last one (GitHub #90).
         settings::MigrateShadowResolution();
+        settings::MigrateLegacyKeys();
         std::string last = lastVersion = settings::LastVersion();
         versionChange = version::Classify(last, settings::FileFound(), report::Version());
         fprintf(stderr, "[version] %s\n", version::Describe(versionChange, last, report::Version()).c_str());

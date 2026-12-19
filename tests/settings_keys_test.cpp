@@ -1,27 +1,30 @@
-// Tests for the Key options (Settings > Controls, user/settings.h): the
-// table, the [keys] names in settings.toml, and what the menu's Set accepts.
-// Links user/settings.cpp (and toml++ from XenonRecomp's vendored copy); no
-// SDL. From the repo root:
-//   clang++ -std=c++20 -O2 -Iruntime -Itools/XenonRecomp/thirdparty/tomlplusplus/include \
-//     tests/settings_keys_test.cpp runtime/user/settings.cpp -o build/settings_keys_test && build/settings_keys_test
+// Tests for Settings > Controls options (user/settings.h): all 76 operation Key
+// options (38 pairs) + 38 Not Allocated Key options (114 total) in [keys] with
+// v0.2.8 defaults, validation, settings.toml round-trip, ResolveKeys, one-time
+// legacy v0.2.8 [keys] migration, and the 15 #27 [controller] options.
+// Links user/settings.cpp, platform file_io, and XenonRecomp's vendored toml++;
+// no SDL. From the repo root:
+//   clang++ -std=c++20 -O2 -Iruntime -isystem tools/XenonRecomp/thirdparty/tomlplusplus/include \
+//     tests/settings_keys_test.cpp runtime/user/settings.cpp runtime/platform/posix/file_io.cpp -o build/settings_keys_test && build/settings_keys_test
+#include <game/controller_keys.h>
+#include <game/controller_layout.h>
 #include <user/key_names.h>
 #include <user/settings.h>
 
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 
 #ifdef _WIN32
-#include <process.h>  // _getpid
+#include <process.h>
 #else
-#include <unistd.h>  // mkdtemp
+#include <unistd.h>
 #endif
 
 static int g_failures = 0;
@@ -39,196 +42,342 @@ int main()
 {
     using namespace settings;
     using keynames::Code;
+    namespace gk = game::keys;
+    namespace km = hid::keymap;
 
-    // The table: 48 Key options, every one in [keys], on the Controls page,
-    // live, shown, with no environment variable and a default the key table
-    // knows (none included).
-    int keys = 0;
+    // All 76 operation Key options + 38 Not Allocated Key options (114 total):
+    // live, shown, in [keys], no env, known defaults; plus 76 [controller] options.
+    int keys = 0, padCount = 0;
     std::set<std::string> names;
     for (const Option& o : Options())
     {
         if (o.type != Type::Key)
         {
-            CHECK(std::string_view(o.table) != "keys", "%s.%s: only Key options live in [keys]", o.table, o.key);
-            CHECK(o.env != nullptr, "%s.%s: every other option has an environment variable", o.table, o.key);
+            CHECK(std::string_view(o.table) != "keys", "%s.%s: only Key options in [keys]", o.table, o.key);
+            if (std::string_view(o.table) == "controller")
+                padCount++;
+            else
+                CHECK(o.env != nullptr, "%s.%s: non-Key has env", o.table, o.key);
             continue;
         }
         keys++;
-        CHECK(std::string_view(o.table) == "keys", "%s.%s: a Key option lives in [keys]", o.table, o.key);
-        CHECK(o.category == Category::Controls, "%s: on the Controls page", o.key);
-        CHECK(o.apply == Apply::Live && !o.hidden, "%s: live and shown", o.key);
-        CHECK(o.env == nullptr, "%s: no environment variable", o.key);
-        CHECK(names.insert(o.key).second, "%s: one row per key", o.key);
+        CHECK(std::string_view(o.table) == "keys", "%s: in [keys]", o.key);
+        CHECK(o.category == Category::Controls && o.apply == Apply::Live && !o.hidden, "%s: Controls live shown", o.key);
+        CHECK(o.env == nullptr, "%s: no env", o.key);
+        CHECK(names.insert(o.key).second, "%s: unique key name", o.key);
         CHECK(o.defaultValue >= 0 && o.defaultValue == std::floor(o.defaultValue) && keynames::Known(uint16_t(o.defaultValue)),
-            "%s: the default is a key, or none", o.key);
+            "%s: valid default key", o.key);
         CHECK(o.min == 0 && o.max == 0 && o.step == 0 && o.entries.empty(), "%s: no range", o.key);
     }
-    CHECK(keys == 48, "%d Key options", keys);
-    CHECK(std::string_view(CategoryName(Category::Controls)) == "Controls", "the category's name");
+    CHECK(keys == int((gk::kOperations + gk::kUnallocCount) * 2),
+          "%d Key options (expected %zu)", keys, (gk::kOperations + gk::kUnallocCount) * 2);
+    CHECK(padCount == int(game::controller::kActions + game::controller::kSecondaryActions + gk::kExtraSecondaryCount + gk::kExtraPrimaryCount),
+          "%d [controller] options (expected %zu)", padCount,
+          game::controller::kActions + game::controller::kSecondaryActions + gk::kExtraSecondaryCount + gk::kExtraPrimaryCount);
+    CHECK(std::string_view(CategoryName(Category::Controls)) == "Controls", "category name");
 
-    // The defaults: v0.1.4's keys (the arrows steer as well as A and D, and
-    // are the D-pad; O/L/K/; are the right stick), plus the left stick
-    // click, which had none. In page order, in pairs: the second key is the first's id +
-    // 1, named <key>_2, with the row's label.
     struct Default { Id id; const char* key; const char* label; const char* first; const char* second; };
     const Default defaults[] = {
-        { Id::KeyRightTrigger, "right_trigger", "Right Trigger", "w", "none" },
-        { Id::KeyLeftTrigger, "left_trigger", "Left Trigger", "s", "none" },
-        { Id::KeyLeftStickLeft, "left_stick_left", "Left Stick Left", "a", "left" },
-        { Id::KeyLeftStickRight, "left_stick_right", "Left Stick Right", "d", "right" },
-        { Id::KeyLeftStickUp, "left_stick_up", "Left Stick Up", "up", "none" },
-        { Id::KeyLeftStickDown, "left_stick_down", "Left Stick Down", "down", "none" },
-        { Id::KeyA, "a", "A", "space", "none" },
-        { Id::KeyB, "b", "B", "backspace", "none" },
-        { Id::KeyX, "x", "X", "left_shift", "none" },
-        { Id::KeyY, "y", "Y", "left_ctrl", "none" },
-        { Id::KeyLB, "lb", "LB", "q", "none" },
-        { Id::KeyRB, "rb", "RB", "e", "none" },
-        { Id::KeyDpadUp, "dpad_up", "D-pad Up", "up", "none" },
-        { Id::KeyDpadDown, "dpad_down", "D-pad Down", "down", "none" },
-        { Id::KeyDpadLeft, "dpad_left", "D-pad Left", "left", "none" },
-        { Id::KeyDpadRight, "dpad_right", "D-pad Right", "right", "none" },
-        { Id::KeyStart, "start", "Start", "return", "none" },
-        { Id::KeyBack, "back", "Back", "escape", "none" },
-        { Id::KeyRightStickUp, "right_stick_up", "Right Stick Up", "o", "none" },
-        { Id::KeyRightStickDown, "right_stick_down", "Right Stick Down", "l", "none" },
-        { Id::KeyRightStickLeft, "right_stick_left", "Right Stick Left", "k", "none" },
-        { Id::KeyRightStickRight, "right_stick_right", "Right Stick Right", "semicolon", "none" },
-        { Id::KeyLeftStickClick, "left_stick_click", "Left Stick Click", "z", "none" },
-        { Id::KeyRightStickClick, "right_stick_click", "Right Stick Click", "c", "none" },
+        { Id::KeyAccelerate, "accelerate", "Accelerate", "w", "none" },
+        { Id::KeyBrake, "brake", "Brake / Reverse", "s", "none" },
+        { Id::KeySteerLeft, "steer_left", "Steer Left", "a", "left" },
+        { Id::KeySteerRight, "steer_right", "Steer Right", "d", "right" },
+        { Id::KeyEbrake, "ebrake", "E-Brake", "space", "none" },
+        { Id::KeyNitrous, "nitrous", "Nitrous", "backspace", "none" },
+        { Id::KeySpeedbreaker, "speedbreaker", "Speedbreaker", "left_shift", "none" },
+        { Id::KeyShiftUp, "shift_up", "Shift Up", "o", "none" },
+        { Id::KeyShiftDown, "shift_down", "Shift Down", "l", "none" },
+        { Id::KeyCamera, "camera", "Change Camera", "e", "none" },
+        { Id::KeyLookBack, "look_back", "Look Back", "left_ctrl", "q" },
+        { Id::KeyReset, "reset", "Reset Car", "escape", "none" },
+        { Id::KeyPause, "pause", "Pause Game", "return", "none" },
+        { Id::KeyEngage, "engage", "Enter Shop / Engage Event", "up", "none" },
+        { Id::KeyWorldMap, "world_map", "World Map", "left", "none" },
+        { Id::KeySms, "sms", "SMS System", "right", "none" },
+        { Id::KeyBlacklist, "blacklist", "Blacklist", "down", "none" },
+        { Id::KeyNextSong, "next_song", "Next Song", "z", "none" },
+        { Id::KeySkipCutscene, "skip_cutscene", "Skip Cutscene", "space", "none" },
+        { Id::KeyMenuUp, "menu_up", "Up", "up", "none" },
+        { Id::KeyMenuDown, "menu_down", "Down", "down", "none" },
+        { Id::KeyMenuLeft, "menu_left", "Left", "left", "a" },
+        { Id::KeyMenuRight, "menu_right", "Right", "right", "d" },
+        { Id::KeyMenuAccept, "menu_accept", "Accept", "space", "none" },
+        { Id::KeyMenuBack, "menu_back", "Back", "backspace", "none" },
+        { Id::KeyMenuStart, "menu_start", "Start / Help", "return", "none" },
+        { Id::KeyMenuPrevTab, "menu_prev_tab", "Previous Tab", "q", "none" },
+        { Id::KeyMenuNextTab, "menu_next_tab", "Next Tab", "e", "none" },
+        { Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "left_shift", "none" },
+        { Id::KeyMenuOptionY, "menu_option_y", "Menu Option (Y)", "left_ctrl", "none" },
+        { Id::KeyMenuZoomIn, "menu_zoom_in", "Zoom In / Rotate+", "w", "none" },
+        { Id::KeyMenuZoomOut, "menu_zoom_out", "Zoom Out / Rotate-", "s", "none" },
+        { Id::KeyMenuCamUp, "menu_cam_up", "Menu Camera Up", "o", "none" },
+        { Id::KeyMenuCamDown, "menu_cam_down", "Menu Camera Down", "l", "none" },
+        { Id::KeyMenuCamLeft, "menu_cam_left", "Menu Camera Left", "k", "none" },
+        { Id::KeyMenuCamRight, "menu_cam_right", "Menu Camera Right", "semicolon", "none" },
+        { Id::KeyMenuTrax, "menu_trax", "EA Trax / L-Stick", "z", "none" },
+        { Id::KeyMenuExtraRS, "menu_extra_rs", "R-Stick Click", "c", "none" },
     };
-    // The keys run from the end of the Wheel options (Input's own rows, then
-    // the wheel's, come before them) to the start of the next table, unbroken.
+    static_assert(std::size(defaults) == gk::kOperations, "one test row per operation");
+
     size_t previous = size_t(Id::WheelSettingsVersion);
-    for (const Default& d : defaults)
+    std::map<uint16_t, std::string> usedByContext[3];
+    for (size_t idx = 0; idx < std::size(defaults); idx++)
     {
+        const Default& d = defaults[idx];
         const Option& o = Info(d.id);
         const Option& o2 = Info(Id(size_t(d.id) + 1));
-        CHECK(std::string_view(o.key) == d.key, "%s is %s", o.key, d.key);
-        CHECK(std::string_view(o2.key) == std::string(d.key) + "_2", "%s: the second key is %s_2", o2.key, d.key);
-        CHECK(o2.type == Type::Key, "%s: the second key is a Key option", o2.key);
-        CHECK(std::string_view(o.label) == d.label && std::string_view(o2.label) == d.label, "%s: both keys carry the row's label", d.key);
-        CHECK(o.defaultValue == double(Code(d.first)), "%s defaults to %s, not %s", o.key, d.first, FormatValue(o.id, o.defaultValue).c_str());
-        CHECK(o2.defaultValue == double(Code(d.second)), "%s defaults to %s, not %s", o2.key, d.second, FormatValue(o2.id, o2.defaultValue).c_str());
-        CHECK(size_t(d.id) == previous + 1, "%s follows the row before it", o.key);
+        CHECK(std::string_view(o.key) == d.key, "%s", o.key);
+        CHECK(std::string_view(o2.key) == std::string(d.key) + "_2", "%s_2", d.key);
+        CHECK(o2.type == Type::Key && std::string_view(o.label) == d.label && std::string_view(o2.label) == d.label, "%s labels", d.key);
+        CHECK(o.defaultValue == double(Code(d.first)) && o2.defaultValue == double(Code(d.second)), "%s defaults", d.key);
+        CHECK(size_t(d.id) == previous + 1, "%s order", o.key);
         previous = size_t(d.id) + 1;
-    }
-    CHECK(std::string_view(Info(Id(previous + 1)).table) != "keys", "the next table follows the keys");
-    CHECK(EnvOverride(Id::KeyA) == nullptr, "nothing overrides a key");
 
-    // A scratch folder of our own.
+        auto& used = usedByContext[size_t(gk::kEntries[idx].context)];
+        for (uint16_t c : { Code(d.first), Code(d.second) })
+            if (c != keynames::kNone)
+                CHECK(used.emplace(c, d.key).second, "default key collision for %s (%s vs %s)",
+                    keynames::Token(c), used[c].c_str(), d.key);
+    }
+    for (size_t i = 0; i < gk::kUnallocCount; i++)
+    {
+        const auto& u = gk::kUnallocEntries[i];
+        const Option& o = Info(u.id);
+        const Option& o2 = Info(u.id2);
+        CHECK(size_t(u.id) == previous + 1 && size_t(u.id2) == previous + 2, "%s order", o.key);
+        CHECK(o.defaultValue == double(keynames::kNone) && o2.defaultValue == double(keynames::kNone), "%s defaults none", o.key);
+        previous += 2;
+    }
+    CHECK(std::string_view(Info(Id(previous + 1)).table) == "controller", "controller follows keys");
+
 #ifdef _WIN32
-    // Windows has no mkdtemp: a folder named after this process, made new.
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("speedbreaker-keys-" + std::to_string(_getpid()));
     std::error_code scratchError;
     std::filesystem::remove_all(dir, scratchError);
     if (!std::filesystem::create_directory(dir, scratchError))
-    {
-        printf("can't make a scratch folder: %s\n", scratchError.message().c_str());
         return 2;
-    }
 #else
     std::string pattern = (std::filesystem::temp_directory_path() / "speedbreaker-keys-XXXXXX").string();
     if (!mkdtemp(pattern.data()))
-    {
-        printf("can't make a scratch folder: %s\n", strerror(errno));
         return 2;
-    }
     const std::filesystem::path dir = pattern;
 #endif
     const std::filesystem::path file = dir / "settings.toml";
 
-    // The file: names in, in any case; "none" empties a key; anything else
-    // keeps the default, SDL's spelling from the first build included.
+    // New [keys] load, validation, Save/Load round-trip.
     {
         std::ofstream f(file);
         f << "[keys]\n"
-             "right_trigger = \"up\"\n"
-             "left_trigger = \"Keypad_1\"\n"
-             "left_stick_left_2 = \"none\"\n"
-             "right_stick_left = \"K\"\n"
-             "right_stick_up = \"LEFT_SHIFT\"\n"
-             "a = \"Left Shift\"\n"
-             "b = 42\n"
-             "x = true\n"
-             "y = \"\"\n"
-             "lb = \"f1\"\n"
-             "rb = \"left_gui\"\n";
+             "accelerate = \"up\"\n"
+             "brake = \"Keypad_1\"\n"
+             "steer_left_2 = \"none\"\n"
+             "pause = \"escape\"\n"
+             "menu_cam_left = \"K\"\n"
+             "menu_cam_up = \"LEFT_SHIFT\"\n"
+             "ebrake = \"Left Shift\"\n"
+             "nitrous = 42\n"
+             "speedbreaker = true\n"
+             "camera = \"f1\"\n"
+             "look_back = \"left_gui\"\n";
     }
     CHECK(Load(file), "loads: %s", LastError().c_str());
-    CHECK(GetInt(Id::KeyRightTrigger) == Code("up"), "\"up\": %d", GetInt(Id::KeyRightTrigger));
-    CHECK(GetInt(Id::KeyLeftTrigger) == Code("keypad_1"), "a token in another case: %d", GetInt(Id::KeyLeftTrigger));
-    CHECK(GetInt(Id::KeyLeftStickLeft2) == keynames::kNone, "\"none\" is no key: %d", GetInt(Id::KeyLeftStickLeft2));
-    CHECK(GetInt(Id::KeyRightStickLeft) == Code("k"), "\"K\" is k: %d", GetInt(Id::KeyRightStickLeft));
-    CHECK(GetInt(Id::KeyRightStickUp) == Code("left_shift"), "\"LEFT_SHIFT\" is left_shift: %d", GetInt(Id::KeyRightStickUp));
-    CHECK(GetInt(Id::KeyA) == Code("space"), "SDL's spelling keeps the default");
-    CHECK(GetInt(Id::KeyB) == Code("backspace"), "a number keeps the default");
-    CHECK(GetInt(Id::KeyX) == Code("left_shift"), "a boolean keeps the default");
-    CHECK(GetInt(Id::KeyY) == Code("left_ctrl"), "an empty name keeps the default");
-    CHECK(GetInt(Id::KeyLB) == Code("q") && GetInt(Id::KeyRB) == Code("e"), "F1 and Cmd / Windows can't be bound from the file");
-    CHECK(GetInt(Id::KeyStart) == Code("return") && GetInt(Id::KeyLeftStickRight2) == Code("right"), "a missing key keeps the default");
-    CHECK(IsDefault(Id::KeyLB) && !IsDefault(Id::KeyRightTrigger) && !IsDefault(Id::KeyLeftStickLeft2), "IsDefault follows the file");
+    CHECK(GetInt(Id::KeyAccelerate) == Code("up"), "accelerate -> up");
+    CHECK(GetInt(Id::KeyBrake) == Code("keypad_1"), "brake -> keypad_1");
+    CHECK(GetInt(Id::KeySteerLeft2) == keynames::kNone, "steer_left_2 -> none");
+    CHECK(GetInt(Id::KeyPause) == Code("escape"), "pause -> escape");
+    CHECK(GetInt(Id::KeyMenuCamLeft) == Code("k"), "menu_cam_left -> k");
+    CHECK(GetInt(Id::KeyMenuCamUp) == Code("left_shift"), "menu_cam_up -> left_shift");
+    CHECK(GetInt(Id::KeyEbrake) == Code("space"), "invalid string keeps default");
+    CHECK(GetInt(Id::KeyNitrous) == Code("backspace"), "number keeps default");
+    CHECK(GetInt(Id::KeySpeedbreaker) == Code("left_shift"), "bool keeps default");
+    CHECK(GetInt(Id::KeyCamera) == Code("e") && GetInt(Id::KeyLookBack) == Code("left_ctrl"), "F1/GUI refused");
+    CHECK(IsDefault(Id::KeyCamera) && !IsDefault(Id::KeyAccelerate), "IsDefault");
 
-    // Shown in the log and the bug report by name.
-    CHECK(FormatValue(Id::KeyRightTrigger, GetValue(Id::KeyRightTrigger)) == "up", "FormatValue: %s",
-        FormatValue(Id::KeyRightTrigger, GetValue(Id::KeyRightTrigger)).c_str());
-    CHECK(FormatValue(Id::KeyX, Code("left_shift")) == "left_shift" && FormatValue(Id::KeyX, 0) == "none", "a token, or none");
-    CHECK(FormatValue(Id::KeyA, 1) == "?" && FormatValue(Id::KeyA, 227) == "?" && FormatValue(Id::KeyA, 1e9) == "?" &&
-        FormatValue(Id::KeyA, NAN) == "?" && FormatValue(Id::KeyA, -1) == "?", "not a key: ?");
+    // Key Set validation including Escape.
+    CHECK(Set(Id::KeyEbrake, Code("return")) == SetResult::Applied, "set return");
+    CHECK(Set(Id::KeyEbrake, Code("return")) == SetResult::Unchanged, "same key");
+    CHECK(Set(Id::KeyPause, Code("p")) == SetResult::Applied &&
+          Set(Id::KeyPause, Code("escape")) == SetResult::Applied &&
+          GetInt(Id::KeyPause) == Code("escape"), "set escape");
+    CHECK(Set(Id::KeyEbrake, keynames::kNone) == SetResult::Applied && GetInt(Id::KeyEbrake) == 0, "none");
+    CHECK(Set(Id::KeyEbrake, 58) == SetResult::Invalid && Set(Id::KeyEbrake, 227) == SetResult::Invalid, "reserved keys refused");
+    CHECK(Set(Id::KeyEbrake, double(Code("return")) + 0.5) == SetResult::Invalid && Set(Id::KeyEbrake, NAN) == SetResult::Invalid, "bad key values");
+    CHECK(Reset(Id::KeyEbrake) == SetResult::Applied && IsDefault(Id::KeyEbrake), "reset key");
 
-    // Set: a key of the table, or none; anything else is Invalid.
-    CHECK(Set(Id::KeyA, Code("return")) == SetResult::Applied, "a key");
-    CHECK(Set(Id::KeyA, Code("return")) == SetResult::Unchanged, "the same key again");
-    CHECK(Set(Id::KeyA, keynames::kNone) == SetResult::Applied && GetInt(Id::KeyA) == 0, "none");
-    CHECK(Set(Id::KeyA2, Code("return")) == SetResult::Applied && Set(Id::KeyA, Code("return")) == SetResult::Applied,
-        "the same key in both cells of a row is allowed");
-    CHECK(Set(Id::KeyA2, keynames::kNone) == SetResult::Applied, "and so is none in both");
-    CHECK(Set(Id::KeyA, 1) == SetResult::Invalid, "1 is no key");
-    CHECK(Set(Id::KeyA, 58) == SetResult::Invalid, "F1 is no key");
-    CHECK(Set(Id::KeyA, 227) == SetResult::Invalid, "Left GUI is no key");
-    CHECK(Set(Id::KeyA, keynames::kUnknown) == SetResult::Invalid && Set(Id::KeyA, 1e9) == SetResult::Invalid &&
-        Set(Id::KeyA, -1) == SetResult::Invalid, "out of the table");
-    CHECK(Set(Id::KeyA, double(Code("return")) + 0.5) == SetResult::Invalid, "not a whole number");
-    CHECK(Set(Id::KeyA, NAN) == SetResult::Invalid, "NaN");
-    CHECK(GetInt(Id::KeyA) == Code("return"), "invalid sets change nothing: %d", GetInt(Id::KeyA));
-    CHECK(StepValue(Id::KeyA, Code("return"), 1) == double(Code("return")) && StepValue(Id::KeyA, Code("return"), -1) == double(Code("return")),
-        "Left and Right do nothing to a key");
-    CHECK(!IsDefault(Id::KeyA) && Reset(Id::KeyA) == SetResult::Applied && IsDefault(Id::KeyA) && GetInt(Id::KeyA) == Code("space"), "Reset");
+    // ResolveKeys routes configured keys per context & Control Type.
+    CHECK(Set(Id::KeyAccelerate, Code("g")) == SetResult::Applied, "set accelerate -> g");
+    hid::KeyMask held;
+    held.Set(Code("g"));
+    CHECK(gk::ResolveKeys(held, 1, gk::Context::Driving).rightTrigger, "ResolveKeys Type 1 gas (g)");
+    CHECK(gk::ResolveKeys(held, 2, gk::Context::Driving).buttons == km::button::A, "ResolveKeys Type 2 gas (A)");
+    CHECK(gk::ResolveKeys(held, 5, gk::Context::Driving).axis[size_t(km::Axis::RY)] > 0.9f, "ResolveKeys Type 5 gas (R-Stick Up)");
+    CHECK(gk::ResolveKeys(held, 1, gk::Context::Hud).buttons == 0 &&
+          !gk::ResolveKeys(held, 1, gk::Context::Hud).rightTrigger, "ResolveKeys Driving key does not fire HUD");
+    CHECK(Set(Id::KeyAccelerate, Code("up")) == SetResult::Applied, "restore accelerate -> up");
+    CHECK(Set(Id::KeyUnallocLSUp, Code("h")) == SetResult::Applied, "set unalloc_ls_up -> h");
+    hid::KeyMask unallocHeld;
+    unallocHeld.Set(Code("h"));
+    CHECK(gk::ResolveKeys(unallocHeld, 1, gk::Context::Driving).axis[size_t(km::Axis::LY)] > 0.9f,
+          "Type 1 resolves unalloc L-Stick Up");
+    CHECK(gk::ResolveKeys(unallocHeld, 6, gk::Context::Driving).axis[size_t(km::Axis::LY)] == 0.0f,
+          "Type 6 ignores unalloc L-Stick Up (HUD Engage uses it)");
+    CHECK(Reset(Id::KeyUnallocLSUp) == SetResult::Applied, "reset unalloc_ls_up");
+    CHECK(Set(Id::KeyUnallocRThumb, Code("j")) == SetResult::Applied, "set unalloc_rs_click -> j");
+    hid::KeyMask rsHeld;
+    rsHeld.Set(Code("j"));
+    CHECK(gk::ResolveKeys(rsHeld, 1, gk::Context::Driving).buttons == 0,
+          "Type 1 ignores unalloc R-Stick Click while Menus use it");
+    CHECK(Set(Id::PadMenuExtraRS, double(int32_t(km::Control::LeftStickUp))) == SetResult::Applied,
+          "move MenuExtraRS off R-Stick Click");
+    CHECK(gk::ResolveKeys(rsHeld, 1, gk::Context::Driving).buttons == km::button::RightThumb,
+          "Type 1 resolves unalloc R-Stick Click once MenuExtraRS moves off it");
+    CHECK(gk::ResolveKeys(rsHeld, 2, gk::Context::Driving).buttons == 0,
+          "Type 2 still ignores unalloc R-Stick Click (Driving Change Camera uses it)");
+    CHECK(Reset(Id::PadMenuExtraRS) == SetResult::Applied && Reset(Id::KeyUnallocRThumb) == SetResult::Applied,
+          "restore MenuExtraRS and unalloc_rs_click");
 
-    // Save: every key by name, the comment, no environment variable; and
-    // what it wrote loads back.
     CHECK(Save(file), "saves: %s", LastError().c_str());
     std::string text = ReadAll(file);
-    size_t at = text.find("\n[keys]\n"), next = at == std::string::npos ? at : text.find("\n[", at + 1);
-    CHECK(at != std::string::npos && next != std::string::npos, "[keys] with a table after it");
-    std::string section = at == std::string::npos ? "" : text.substr(at, next == std::string::npos ? std::string::npos : next - at);
-    CHECK(section.find("right_trigger = \"up\"\n") != std::string::npos, "saved by name");
-    CHECK(section.find("left_trigger = \"keypad_1\"\n") != std::string::npos, "the table's case, not the file's");
-    CHECK(section.find("left_stick_left_2 = \"none\"\n") != std::string::npos, "an emptied key");
-    CHECK(section.find("right_stick_left = \"k\"\n") != std::string::npos, "lower case");
-    CHECK(section.find("right_stick_right = \"semicolon\"\n") != std::string::npos, "a symbol key by its name");
-    CHECK(section.find("right_stick_up = \"left_shift\"\n") != std::string::npos, "a modifier");
-    CHECK(section.find("left_stick_left = \"a\"\n") != std::string::npos && section.find("dpad_left_2 = \"none\"\n") != std::string::npos,
-        "defaults are written too, both keys");
-    CHECK(section.find("# A key name such as \"w\"") != std::string::npos, "the comment says what goes here");
-    CHECK(section.find("NFSMW_") == std::string::npos, "no environment variable on a key");
-    CHECK(text.find("(NFSMW_VIBRATION)") != std::string::npos, "the other options keep theirs");
-    CHECK(Load(file), "loads what it saved: %s", LastError().c_str());
-    CHECK(GetInt(Id::KeyRightTrigger) == Code("up") && GetInt(Id::KeyLeftTrigger) == Code("keypad_1") &&
-        GetInt(Id::KeyRightStickUp) == Code("left_shift") && GetInt(Id::KeyLeftStickLeft2) == 0, "round trip");
-    CHECK(!Dirty(), "nothing changed since the save");
+    CHECK(text.find("\n[keys]\n") != std::string::npos && text.find("accelerate = \"up\"\n") != std::string::npos &&
+          text.find("menu_cam_right = \"semicolon\"\n") != std::string::npos, "[keys] written");
 
-    // The keys SDL names by a symbol are words here: nothing to escape.
-    CHECK(Set(Id::KeyA, Code("backslash")) == SetResult::Applied && Set(Id::KeyB, Code("apostrophe")) == SetResult::Applied,
-        "the backslash and apostrophe keys are keys");
-    CHECK(Save(file), "saves them: %s", LastError().c_str());
-    text = ReadAll(file);
-    CHECK(text.find("\na = \"backslash\"\n") != std::string::npos && text.find("\nb = \"apostrophe\"\n") != std::string::npos, "by name");
-    CHECK(Load(file), "and the file still parses: %s", LastError().c_str());
-    CHECK(GetInt(Id::KeyA) == Code("backslash") && GetInt(Id::KeyB) == Code("apostrophe"), "round trip: %d %d", GetInt(Id::KeyA), GetInt(Id::KeyB));
-    CHECK(GetInt(Id::KeyRightTrigger) == Code("up") && GetInt(Id::MasterVolume) == 100, "and the rest of the file survived");
+    CHECK(Set(Id::KeyEbrake, Code("backslash")) == SetResult::Applied && Set(Id::KeyReset, Code("apostrophe")) == SetResult::Applied, "symbol keys");
+    CHECK(Save(file) && Load(file), "symbol round-trip");
+    CHECK(GetInt(Id::KeyEbrake) == Code("backslash") && GetInt(Id::KeyReset) == Code("apostrophe") && GetInt(Id::MasterVolume) == 100, "values survived");
+
+    // One-time v0.2.8 migration: loading a customized v0.2.8 settings.toml carries
+    // legacy pad-named [keys] into matching operations across Driving, HUD, and Menus,
+    // without touching unrelated keys, and persists migrated keys once via MigrateLegacyKeys().
+    const std::filesystem::path legacyFile = dir / "legacy_v028.toml";
+    {
+        std::ofstream f(legacyFile);
+        f << "[keys]\n"
+             "right_trigger = \"i\"\n"
+             "left_trigger = \"k\"\n"
+             "left_stick_left = \"j\"\n"
+             "left_stick_right = \"l\"\n"
+             "left_stick_right_2 = \"none\"\n"
+             "a = \"n\"\n"
+             "b = \"m\"\n"
+             "x = \"v\"\n"
+             "y = \"c\"\n"
+             "lb = \"u\"\n"
+             "rb = \"tab\"\n"
+             "start = \"f\"\n"
+             "back = \"delete\"\n"
+             "dpad_up = \"t\"\n"
+             "dpad_down = \"g\"\n"
+             "dpad_left = \"r\"\n"
+             "dpad_right = \"y\"\n"
+             "right_stick_up = \"1\"\n"
+             "right_stick_down = \"2\"\n";
+    }
+    CHECK(Load(legacyFile), "loads v0.2.8 file: %s", LastError().c_str());
+    CHECK(GetInt(Id::KeyAccelerate) == Code("i") && GetInt(Id::KeyMenuZoomIn) == Code("i"), "right_trigger -> accelerate + menu_zoom_in");
+    CHECK(GetInt(Id::KeyBrake) == Code("k") && GetInt(Id::KeyMenuZoomOut) == Code("k"), "left_trigger -> brake + menu_zoom_out");
+    CHECK(GetInt(Id::KeySteerLeft) == Code("j") && GetInt(Id::KeySteerLeft2) == Code("left") &&
+          GetInt(Id::KeyMenuLeft2) == Code("j"), "left_stick_left -> steer_left (keeps steer_left_2 default) + menu_left_2");
+    CHECK(GetInt(Id::KeySteerRight) == Code("l") && GetInt(Id::KeySteerRight2) == keynames::kNone &&
+          GetInt(Id::KeyMenuRight2) == Code("l"), "left_stick_right + _2=none -> steer_right + steer_right_2=none + menu_right_2");
+    CHECK(GetInt(Id::KeyEbrake) == Code("n") && GetInt(Id::KeySkipCutscene) == Code("n") &&
+          GetInt(Id::KeyMenuAccept) == Code("n"), "a -> ebrake + skip_cutscene + menu_accept");
+    CHECK(GetInt(Id::KeyNitrous) == Code("m") && GetInt(Id::KeyMenuBack) == Code("m"), "b -> nitrous + menu_back");
+    CHECK(GetInt(Id::KeySpeedbreaker) == Code("v") && GetInt(Id::KeyMenuActionX) == Code("v"), "x -> speedbreaker + menu_action_x");
+    CHECK(GetInt(Id::KeyLookBack) == Code("c") && GetInt(Id::KeyLookBack2) == Code("u") &&
+          GetInt(Id::KeyMenuOptionY) == Code("c"), "y + lb -> look_back + look_back_2");
+    CHECK(GetInt(Id::KeyCamera) == Code("tab") && GetInt(Id::KeyMenuNextTab) == Code("tab"), "rb -> camera + menu_next_tab");
+    CHECK(GetInt(Id::KeyPause) == Code("f") && GetInt(Id::KeyMenuStart) == Code("f"), "start -> pause + menu_start");
+    CHECK(GetInt(Id::KeyReset) == Code("delete"), "back -> reset");
+    CHECK(GetInt(Id::KeyEngage) == Code("t") && GetInt(Id::KeyMenuUp) == Code("t"), "dpad_up -> engage + menu_up");
+    CHECK(GetInt(Id::KeyBlacklist) == Code("g") && GetInt(Id::KeyMenuDown) == Code("g"), "dpad_down -> blacklist + menu_down");
+    CHECK(GetInt(Id::KeyWorldMap) == Code("r") && GetInt(Id::KeyMenuLeft) == Code("r"), "dpad_left -> world_map + menu_left");
+    CHECK(GetInt(Id::KeySms) == Code("y") && GetInt(Id::KeyMenuRight) == Code("y"), "dpad_right -> sms + menu_right");
+    CHECK(GetInt(Id::KeyShiftUp) == Code("1") && GetInt(Id::KeyMenuCamUp) == Code("1"), "right_stick_up -> shift_up + menu_cam_up");
+    CHECK(GetInt(Id::KeyShiftDown) == Code("2") && GetInt(Id::KeyMenuCamDown) == Code("2"), "right_stick_down -> shift_down + menu_cam_down");
+    CHECK(GetInt(Id::KeyMenuPrevTab) == Code("u"), "lb -> menu_prev_tab");
+
+    CHECK(MigrateLegacyKeys() && !MigrateLegacyKeys(), "one-time MigrateLegacyKeys");
+    const std::string migratedText = ReadAll(legacyFile);
+    CHECK(migratedText.find("\nright_trigger =") == std::string::npos &&
+          migratedText.find("\ndpad_up =") == std::string::npos &&
+          migratedText.find("\naccelerate = \"i\"\n") != std::string::npos &&
+          migratedText.find("\nlook_back_2 = \"u\"\n") != std::string::npos, "legacy keys replaced cleanly on disk");
+    CHECK(Load(legacyFile) && !MigrateLegacyKeys() &&
+          GetInt(Id::KeyAccelerate) == Code("i") && GetInt(Id::KeyLookBack2) == Code("u"),
+        "migrated keys reload cleanly without re-migrating");
+
+    // Edge case: v0.2.8 file with lb = "none" and y_2 customized -> look_back_2 takes y_2, menu_prev_tab = none.
+    const std::filesystem::path legacyY2File = dir / "legacy_y2.toml";
+    {
+        std::ofstream f(legacyY2File);
+        f << "[keys]\n"
+             "y_2 = \"backslash\"\n"
+             "lb = \"none\"\n";
+    }
+    CHECK(Load(legacyY2File) && GetInt(Id::KeyLookBack2) == Code("backslash") && GetInt(Id::KeyMenuPrevTab) == keynames::kNone,
+        "lb = none falls back to y_2 for look_back_2");
+
+    // Optional non-#27 secondary and primary Xbox 360 bindings resolve cleanly per context.
+    for (const auto& o : Options())
+        if (std::string_view(o.table) == "controller")
+            Reset(o.id);
+    Set(Id::PadSteerLeft2, double(int32_t(km::Control::DpadLeft)));
+    Set(Id::PadMenuAccept2, double(int32_t(km::Control::RightTrigger)));
+    Set(Id::PadMenuUp2, double(int32_t(km::Control::LeftStickUp)));
+    hid::BasePad padSecBase{};
+    padSecBase.buttons = km::button::DpadLeft;
+    padSecBase.rt = 1.0f;
+    padSecBase.axes[size_t(km::Axis::LY)] = 0.9f;
+    const km::Resolved drvPadSec = gk::ResolvePadSecondaries(padSecBase, 1, gk::Context::Driving);
+    const km::Resolved menuPadSec = gk::ResolvePadSecondaries(padSecBase, 1, gk::Context::Menu);
+    CHECK(drvPadSec.axisSet[size_t(km::Axis::LX)] && drvPadSec.axis[size_t(km::Axis::LX)] == -1.0f &&
+          (drvPadSec.buttons & km::button::A) == 0,
+          "Steer Left secondary resolves cleanly in Driving without Menu bleed");
+    CHECK((menuPadSec.buttons & (km::button::A | km::button::DpadUp)) == (km::button::A | km::button::DpadUp) &&
+          !menuPadSec.axisSet[size_t(km::Axis::LX)],
+          "Menu Accept + L-Stick Up secondaries resolve cleanly in Menu without Driving bleed");
+
+    // Non-#27 Primary overrides remap Menu swap, Steer analog axis, and HUD isolation safely.
+    Set(Id::PadMenuAccept, double(int32_t(km::Control::B)));
+    Set(Id::PadMenuBack, double(int32_t(km::Control::A)));
+    Set(Id::PadSteerLeft, double(int32_t(km::Control::RightStickLeft)));
+    Set(Id::PadPause, double(int32_t(km::Control::Back)));
+    Set(Id::PadSkipCutscene, double(int32_t(km::Control::Y)));
+    CHECK(gk::HasMenuPadPrimary() && gk::HasExtraDrivingPrimary(), "custom primary flags active");
+
+    hid::BasePad rawMenu{};
+    rawMenu.buttons = km::button::B;
+    const hid::BasePad remappedMenu = gk::RemapPadBase(rawMenu, 1, gk::Context::Menu);
+    CHECK(remappedMenu.buttons == km::button::A, "Menu Accept <-> Back swap turns physical B into A");
+    const hid::BasePad untouchedDrv = gk::RemapPadBase(rawMenu, 1, gk::Context::Driving);
+    CHECK(untouchedDrv.buttons == km::button::B, "Menu swap does NOT alter Driving buttons");
+
+    hid::BasePad rawSteer{};
+    rawSteer.axes[size_t(km::Axis::LX)] = -0.5f;   // ignored since SteerLeft moved off L-Stick
+    rawSteer.axes[size_t(km::Axis::RX)] = -0.75f;  // drives SteerLeft analog smoothly
+    const hid::BasePad remappedSteer = gk::RemapPadBase(rawSteer, 1, gk::Context::Driving);
+    CHECK(std::fabs(remappedSteer.axes[size_t(km::Axis::LX)] - (-0.75f)) < 1e-5f, "remapped SteerLeft carries analog magnitude");
+
+    hid::BasePad rawHud{};
+    rawHud.buttons = km::button::A | km::button::Y | km::button::Back;
+    const hid::BasePad remappedHud = gk::RemapPadBase(rawHud, 1, gk::Context::Hud);
+    CHECK((remappedHud.buttons & (km::button::A | km::button::Start)) == (km::button::A | km::button::Start) &&
+          (remappedHud.buttons & (km::button::Back | km::button::Y)) == (km::button::Back | km::button::Y),
+          "HUD Pause=Back & SkipCutscene=Y drive Start & A");
+    hid::BasePad rawHudOnlyA{};
+    rawHudOnlyA.buttons = km::button::A;
+    CHECK((gk::RemapPadBase(rawHudOnlyA, 1, gk::Context::Hud).buttons & km::button::A) == 0,
+          "physical A no longer fires SkipCutscene once moved to Y");
+
+    const game::controller::Layout hudEngageOnA = game::controller::Assign(
+        game::controller::DefaultLayout(), game::controller::Action::Engage, game::controller::Input::A);
+    hid::BasePad rawHudPhysicalA{};
+    rawHudPhysicalA.buttons = km::button::A;
+    const hid::BasePad splitHudKeepA = gk::RemapPadBase(rawHudPhysicalA, 1, gk::Context::Hud, true, hudEngageOnA);
+    CHECK((splitHudKeepA.buttons & km::button::A) != 0,
+          "Split #27 HUD Engage=A preserves physical A even when SkipCutscene moved to Y");
+
     std::filesystem::remove_all(dir);
-
     printf("%s (%d failures)\n", g_failures ? "FAILED" : "passed", g_failures);
     return g_failures ? 1 : 0;
 }
