@@ -14,6 +14,7 @@ SB_PAL_DE_ADDRESS(0x8206E47C, 0x8206E47C)  // .rdata referenced, delta +0x0, sam
 SB_PAL_DE_ADDRESS(0x82078AA8, 0x82078AA8)  // .rdata beside 0x82078ab8, delta +0x0, same bytes; game/language.h
 SB_PAL_DE_ADDRESS(0x82078AB0, 0x82078AB0)  // .rdata beside 0x82078ab8, delta +0x0, same bytes; game/language.h
 SB_PAL_DE_ADDRESS(0x82079AAC, 0x82079AAC)  // .rdata referenced, delta +0x0, same bytes; game/fixes.cpp
+SB_PAL_DE_ADDRESS(0x8211D510, 0x8211D510)  // in sub_8211D510 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x82134608, 0x82134608)  // outside .pdata, neighbour delta +0x0, exact; game/light_trails.cpp
 SB_PAL_DE_ADDRESS(0x82148818, 0x82148818)  // in sub_82148818 (exact), exact; game/language.cpp
 SB_PAL_DE_ADDRESS(0x8214B758, 0x8214B758)  // in sub_8214B758 (exact), exact; game/controller_remap.cpp
@@ -92,6 +93,7 @@ SB_PAL_DE_ADDRESS(0x823B48E0, 0x823B4A40)  // in sub_823B4740 (reloc-equal), exa
 SB_PAL_DE_ADDRESS(0x823B5300, 0x823B5460)  // in sub_823B5300 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x823BCA60, 0x823BCBC8)  // in sub_823BCA60 (exact), exact; game/fixes.cpp
 SB_PAL_DE_ADDRESS(0x8243B0B0, 0x8243B218)  // outside .pdata, neighbour delta +0x168, exact; game/hfr_diag.cpp
+SB_PAL_DE_ADDRESS(0x8243E1F0, 0x8243E358)  // in sub_8243E1F0 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x8243EAC0, 0x8243EC28)  // in sub_8243EAC0 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x8243F1D8, 0x8243F340)  // in sub_8243F1D8 (reloc-equal), reloc-equal; game/mods.cpp
 SB_PAL_DE_ADDRESS(0x82441050, 0x824411B8)  // in sub_82441050 (reloc-equal), exact; game/hfr_diag.cpp

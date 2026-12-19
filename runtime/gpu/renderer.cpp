@@ -12564,10 +12564,9 @@ void main()
                 motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
                 if (vehiclePart && !skeletalDraw)
                     motion = motionvectors::NoteDraw(gpu::FrameCount(), meshKey, drawClip, reprojection, pictures);
-                // A HUD piece drawn with the world's shaders (the GPS direction arrow) holds its place on the
-                // screen and moves only by its own turn and pulse: its own motion, not the camera's.
-                else if (!skeletalDraw && opaqueDraw && motionvectors::ScreenLockedMotion(gpu::FrameCount(), meshKey, drawClip, reprojection,
-                    pictures.viewIndex))
+                // The GPS direction arrow (Gps::Render's own model, hooked in game/hfr.cpp): its own turn and
+                // pulse, not the camera's.
+                else if (!skeletalDraw && opaqueDraw && motionvectors::ArrowMotion(gpu::FrameCount(), drawClip, reprojection, pictures))
                     motion = motionvectors::DrawMotion::Moving;
                 if (skeletalDraw)
                 {

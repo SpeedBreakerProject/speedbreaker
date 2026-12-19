@@ -1727,6 +1727,31 @@ SB_HOOK(sub_8243EAC0)
     }
 }
 
+// The GPS direction arrow (Gps::Render, sub_8211D510): renders the Gps singleton's own model (+108)
+// for the player's view through the model render call sub_8243E1F0, which receives the arrow's matrix
+// (a fixed camera-space pose that turns about its centre and pulses in size). motionvectors records
+// the model and that matrix each picture so the renderer gives the arrow's draws their own motion.
+extern "C" PPC_FUNC(__imp__sub_8211D510);
+SB_HOOK(sub_8211D510)
+{
+    if (const uint32_t gps = ctx.r3.u32)
+        motionvectors::NoteArrowModel(PPC_LOAD_U32(gps + 108));
+    SB_ORIGINAL(sub_8211D510)(ctx, base);
+}
+
+extern "C" PPC_FUNC(__imp__sub_8243E1F0);
+SB_HOOK(sub_8243E1F0)
+{
+    const uint32_t model = ctx.r4.u32, matrix = ctx.r5.u32, view = ctx.r3.u32;
+    if (model && model == motionvectors::g_arrowModel.load(std::memory_order_relaxed) && matrix && view)
+    {
+        motionvectors::Matrix world;
+        Load(base, matrix, world.data());
+        motionvectors::NoteArrowRender(PPC_LOAD_U32(view + 4), world);
+    }
+    SB_ORIGINAL(sub_8243E1F0)(ctx, base);
+}
+
 // A camera's update (sub_82161000: keeps its last pose at +224 and derives
 // its motion from the change over dt, f1; dt kept at +676). During an
 // in-between picture the camera is put back afterwards, and it is given t of

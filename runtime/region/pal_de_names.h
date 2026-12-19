@@ -6,6 +6,7 @@
 // missing here is a build error: rerun survey/region_map.py table --region pal-de.
 #pragma once
 
+#define SB_PAL_DE_sub_8211D510 sub_8211D510
 #define SB_PAL_DE_sub_82134608 sub_82134608
 #define SB_PAL_DE_sub_82148818 sub_82148818
 #define SB_PAL_DE_sub_8214B758 sub_8214B758
@@ -53,6 +54,7 @@
 #define SB_PAL_DE_sub_823B5300 sub_823B5460
 #define SB_PAL_DE_sub_823BCA60 sub_823BCBC8
 #define SB_PAL_DE_sub_8243B0B0 sub_8243B218
+#define SB_PAL_DE_sub_8243E1F0 sub_8243E358
 #define SB_PAL_DE_sub_8243EAC0 sub_8243EC28
 #define SB_PAL_DE_sub_8243F1D8 sub_8243F340
 #define SB_PAL_DE_sub_82441050 sub_824411B8
