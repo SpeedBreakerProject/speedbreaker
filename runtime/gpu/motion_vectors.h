@@ -978,6 +978,88 @@ namespace motionvectors
         return false;
     }
 
+    // A draw that stays at the same place on the screen from one picture to the next while the
+    // camera moves: the HUD's 3D pieces drawn with the world's own shaders (the GPS direction
+    // arrow, which turns about its centre and pulses in size when the player leaves the route).
+    // Its clip matrix holds the camera's view-projection and its own transform, so the camera's
+    // motion is not its motion: the blur pass's camera reprojection would drag it across the
+    // screen as the car drives.
+    //
+    // The draw's clip matrix is kept by its mesh key (looseMesh) in the picture it was drawn in.
+    // A draw whose local origin lands where the picture before's draw of the same mesh put it
+    // (same NDC position to within kOriginNdc, same clip w to within kDepth) is taken for the
+    // same piece, and
+    //     inverse(clip_now) * clip_before
+    // takes its pixels, as (NDC x, NDC y, depth, 1), through its own space to where they were:
+    // only its own transform's change (the turn, the pulse) shows, not the camera's. World
+    // objects cross the screen with the camera and are not matched.
+    struct ScreenTrackedDraw
+    {
+        uint64_t key = 0;
+        Matrix clip{};
+        float ndcX = 0.0f, ndcY = 0.0f;  // its local origin on the screen: clip x/w, y/w
+        float w = 0.0f;                  // its local origin's clip w (its depth)
+    };
+    struct ScreenTrackedPicture
+    {
+        uint64_t picture = ~0ull;
+        std::vector<ScreenTrackedDraw> draws;
+    };
+    // Command processor only; [view][picture % 16], like the entries. Split screen draws both
+    // views under one frame number, so each view keeps its own.
+    inline std::array<std::array<ScreenTrackedPicture, 16>, kViewCount> g_screenTracked;
+
+    inline bool ScreenLockedMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, size_t viewIndex)
+    {
+        constexpr float kOriginNdc = 0.02f;  // how far the local origin may land from the picture before's
+        constexpr float kDepth = 0.1f;       // ...and its clip w, as a fraction of the larger
+        constexpr float kMinW = 0.05f;       // draws in front of the camera, no farther than...
+        constexpr float kMaxW = 30.0f;       // ...this: the arrow's origin sits about 2.2 m ahead
+        const float w = clip[15];
+        if (!(w > kMinW && w < kMaxW))
+            return false;
+        const float ndcX = clip[12] / w, ndcY = clip[13] / w;
+        if (!std::isfinite(ndcX) || !std::isfinite(ndcY))
+            return false;
+        auto& ring = g_screenTracked[viewIndex % g_screenTracked.size()];
+        ScreenTrackedPicture& slot = ring[frame % ring.size()];
+        if (slot.picture != frame)
+        {
+            slot.picture = frame;
+            slot.draws.clear();
+        }
+        const ScreenTrackedDraw* best = nullptr;
+        float bestScore = 0.0f;
+        if (frame > 0)
+        {
+            const ScreenTrackedPicture& before = ring[(frame - 1) % ring.size()];
+            if (before.picture == frame - 1)
+                for (const ScreenTrackedDraw& d : before.draws)
+                {
+                    if (d.key != key)
+                        continue;
+                    const float dx = std::fabs(d.ndcX - ndcX), dy = std::fabs(d.ndcY - ndcY);
+                    const float dw = std::fabs(d.w - w) / std::max(d.w, w);
+                    if (dx > kOriginNdc || dy > kOriginNdc || dw > kDepth)
+                        continue;
+                    const float score = dx + dy + dw;
+                    if (!best || score < bestScore)
+                    {
+                        best = &d;
+                        bestScore = score;
+                    }
+                }
+        }
+        slot.draws.push_back({ key, clip, ndcX, ndcY, w });
+        if (!best)
+            return false;
+        Matrix inverse;
+        if (!Inverse(clip, inverse))
+            return false;
+        reprojection = Multiply(inverse, best->clip);
+        return true;
+    }
+
     inline DrawMotion NoteDraw(uint64_t frame, uint64_t looseMesh, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
         // The guest may be a picture or two off the renderer's: the view-projection

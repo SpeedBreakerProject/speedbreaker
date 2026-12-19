@@ -12560,8 +12560,15 @@ void main()
                 const bool vehiclePart = motionvectors::AnyCarOwnsDraw(gpu::FrameCount(), pictures) ||
                     std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
                 motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
-                const motionvectors::DrawMotion motion = !vehiclePart || skeletalDraw ? motionvectors::DrawMotion::Static : motionvectors::NoteDraw(gpu::FrameCount(),
-                    (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32), drawClip, reprojection, pictures);
+                const uint64_t meshKey = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32);
+                motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
+                if (vehiclePart && !skeletalDraw)
+                    motion = motionvectors::NoteDraw(gpu::FrameCount(), meshKey, drawClip, reprojection, pictures);
+                // A HUD piece drawn with the world's shaders (the GPS direction arrow) holds its place on the
+                // screen and moves only by its own turn and pulse: its own motion, not the camera's.
+                else if (!skeletalDraw && opaqueDraw && motionvectors::ScreenLockedMotion(gpu::FrameCount(), meshKey, drawClip, reprojection,
+                    pictures.viewIndex))
+                    motion = motionvectors::DrawMotion::Moving;
                 if (skeletalDraw)
                 {
                     vehicleIndex = 0;

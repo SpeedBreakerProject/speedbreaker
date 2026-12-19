@@ -812,6 +812,123 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(all.find("if(sbVehicleInfoBits(5u).x!=0u)") != std::string::npos);
 }
 
+// A HUD piece drawn with the world's shaders (the GPS direction arrow) holds its place on the
+// screen while the camera moves: it turns about its centre and pulses in size, and its vectors
+// must be that motion, not the camera's. A draw of the same mesh whose local origin lands where
+// the picture before put it is the same piece; one that moved across the screen is not.
+static void CheckScreenLockedDraws()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    auto translate = [](float x, float y, float z) {
+        Matrix m = Identity();
+        m[12] = x; m[13] = y; m[14] = z;
+        return m;
+    };
+    auto rotateZ = [](float degrees) {
+        const float a = degrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+        Matrix m = Identity();
+        m[0] = c; m[1] = s; m[4] = -s; m[5] = c;
+        return m;
+    };
+    auto scaleXY = [](float sx, float sy) {
+        Matrix m = Identity();
+        m[0] = sx; m[5] = sy;
+        return m;
+    };
+    auto pointNdc = [](const Matrix& clip, float x, float y) {
+        const float px = x * clip[0] + y * clip[4] + clip[12];
+        const float py = x * clip[1] + y * clip[5] + clip[13];
+        const float pw = x * clip[3] + y * clip[7] + clip[15];
+        return std::array<float, 2>{ px / pw, py / pw };
+    };
+    // The arrow's clip: its origin at NDC (0, 0.36) and 1 m in front of the identity view (its
+    // real matrix has clip w = 2.2: the same shape of test). It is placed at the origin, so a
+    // turn or a pulse about its centre is a local matrix multiplied on the left.
+    const Matrix arrow = translate(0.0f, 0.36f, 0.0f);
+    const uint64_t arrowKey = 0x5C2E3E01ull, otherKey = 0x5C2E3E02ull;
+    Matrix r;
+
+    // First picture: nothing before it, so the piece is camera-static (recorded for the next).
+    g_guestPictures.store(800);
+    Publish(identity, identity, {}, false, {});
+    assert(NoteDraw(800, arrowKey, arrow, r, LookupPictures(800)) == DrawMotion::Static);
+
+    // Next picture: the same mesh, same place on the screen (same origin NDC and depth), turned
+    // 12 degrees and pulsing: its own motion, inverse(clip now) * clip before.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    const Matrix arrowTurned = Multiply(Multiply(rotateZ(12.0f), scaleXY(1.15f, 0.85f)), arrow);
+    assert(NoteDraw(801, arrowKey, arrowTurned, r, LookupPictures(801)) == DrawMotion::Moving);
+    Matrix inverseTurned;
+    assert(Inverse(arrowTurned, inverseTurned));
+    assert(r == Multiply(inverseTurned, arrow));
+    // A point on the rim: through r, its place now comes to its place before.
+    const std::array<float, 2> nowNdc = pointNdc(arrowTurned, 0.2f, 0.0f);
+    const std::array<float, 2> beforeNdc = pointNdc(arrow, 0.2f, 0.0f);
+    const Matrix rimPoint = { nowNdc[0], nowNdc[1], 0.0f, 1.0f };
+    const Matrix moved = Multiply(rimPoint, r);
+    assert(std::fabs(moved[0] - beforeNdc[0]) < 1e-4f && std::fabs(moved[1] - beforeNdc[1]) < 1e-4f);
+
+    // The same mesh moved across the screen (origin NDC 0.2 further right): a different place,
+    // not the piece; camera-static again and recorded for the picture after.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    const Matrix arrowMoved = Multiply(translate(0.2f, 0.0f, 0.0f), arrow);
+    assert(NoteDraw(802, arrowKey, arrowMoved, r, LookupPictures(802)) == DrawMotion::Static);
+
+    // Back at its place, but the picture before drew it elsewhere: not matched.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    assert(NoteDraw(803, arrowKey, arrow, r, LookupPictures(803)) == DrawMotion::Static);
+
+    // A different mesh at the same place: not the arrow.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    assert(NoteDraw(804, otherKey, arrowTurned, r, LookupPictures(804)) == DrawMotion::Static);
+
+    // The arrow was not drawn in the picture before (only the other mesh was): nothing to match.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    assert(NoteDraw(805, arrowKey, arrowTurned, r, LookupPictures(805)) == DrawMotion::Static);
+
+    // Drawn again: matched, its own turn again.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    const Matrix arrowTurnedBack = Multiply(rotateZ(-12.0f), arrow);
+    assert(NoteDraw(806, arrowKey, arrowTurnedBack, r, LookupPictures(806)) == DrawMotion::Moving);
+    Matrix inverseBack;
+    assert(Inverse(arrowTurnedBack, inverseBack));
+    assert(r == Multiply(inverseBack, arrowTurned));
+
+    // The origin within kOriginNdc (0.02) of the picture before's is the same place; further is not.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    const Matrix near = Multiply(translate(0.015f, 0.0f, 0.0f), arrow);
+    assert(NoteDraw(807, arrowKey, near, r, LookupPictures(807)) == DrawMotion::Moving);
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    const Matrix far_ = Multiply(translate(0.045f, 0.0f, 0.0f), arrow);
+    assert(NoteDraw(808, arrowKey, far_, r, LookupPictures(808)) == DrawMotion::Static);
+
+    // A different depth (clip w) at the same origin NDC is not the same placement either: the
+    // matrix doubled is no plain world transform (w = 2), and it is not matched as screen-locked.
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    Matrix deep = arrow;
+    for (float& v : deep)
+        v *= 2.0f;
+    assert(NoteDraw(809, arrowKey, deep, r, LookupPictures(809)) == DrawMotion::NotClip);
+
+    // Split screen draws both views under one frame number: each view's pieces are its own.
+    g_guestPictures.store(820);
+    Publish(identity, identity, {}, false, {}, 1);
+    assert(NoteDraw(820, 0x5C2E3E03ull, arrow, r, LookupPictures(820, 1)) == DrawMotion::Static);
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {}, 1);
+    assert(NoteDraw(821, 0x5C2E3E03ull, arrowTurned, r, LookupPictures(821, 1)) == DrawMotion::Moving);
+}
+
 int main(int argc, char** argv)
 {
     using namespace motionvectors;
