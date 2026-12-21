@@ -2224,16 +2224,15 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
     vec2 sbVelocity = sbReprojectVelocity(sbNdc, sbUsed, sbSplit, sbBase);
     if (sbApplySpeedStrength)
     {
-        // Low-speed strength: below the full-speed threshold the camera's blur is weaker, ramping
-        // from a fraction of the motion at a standstill up to the full motion at the threshold;
-        // from there on the blur is the motion alone. Rotation is the flow at the far plane
-        // (depth 1, where the camera's translation has no parallax), the same at every depth: it
-        // takes the same speed strength and is also scaled down by a fixed factor, so a turn at
-        // low speed does not blur like a fast one and turning smears the screen less.
+        // Low-speed strength: below the full-speed threshold the camera's translation blur is
+        // weaker, ramping from a fraction of the motion at a standstill up to the full motion at
+        // the threshold; from there on the blur is the motion alone. Rotation is the flow at the
+        // far plane (depth 1, where the camera's translation has no parallax), the same at every
+        // depth: it is not scaled by speed, only by a fixed factor so turning smears the screen less.
         vec2 sbRotation = sbReprojectVelocity(sbNdc, 1.0, sbSplit, sbBase);
         float sbSpeed = sbSecond ? u.c[pc.psConstBase + 73u].z : u.c[pc.psConstBase + 68u].z;
         float sbStrength = sbSpeed < 0.0 ? 1.0 : mix(%SPEED_WEAK%, 1.0, smoothstep(0.0, %SPEED_FULL%, sbSpeed));
-        sbVelocity = sbStrength * (%ROT_STRENGTH% * sbRotation + (sbVelocity - sbRotation));
+        sbVelocity = %ROT_STRENGTH% * sbRotation + sbStrength * (sbVelocity - sbRotation);
     }
     // The camera's motion below the knee is the game's camera shake or reprojection noise, not
     // motion: it is clamped to nothing and ramps in over the next pixels, so the blur does not
@@ -2257,8 +2256,8 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
             float sbDepth0;
             bool sbIsObject;
             // The camera's blur of static scenery only takes its low-speed strength and weakened
-            // rotation inside sbVelocityAt; vehicles, helicopters and smackables keep their object
-            // vectors.
+            // rotation inside sbVelocityAt (rotation is never scaled by speed); vehicles,
+            // helicopters and smackables keep their object vectors.
             vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject, true);
             // The spread copies a nearer object's vector onto a pixel that has none of its own: every
             // use in the loop is guarded by !sbIsObject, so for a pixel an object's draw wrote the loop
@@ -2345,11 +2344,11 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
             return s;
         }
 
-        // The camera's low-speed strength: a fraction of the motion at a standstill, ramping up to
-        // the full motion at 100 km/h; above that the blur is the motion between pictures alone.
-        // The rotation part (the far-plane flow) takes the same strength and is scaled by an
-        // additional factor so turning smears the view less. The camera flow itself keeps growing
-        // with speed, and nitrous raises the shutter.
+        // The camera translation's low-speed strength: a fraction of the motion at a standstill,
+        // ramping up to the full motion at 100 km/h; above that the blur is the motion between
+        // pictures alone. The camera's rotation (the far-plane flow) is not scaled by speed; it is
+        // only scaled by a fixed factor so turning smears the view less. The camera flow itself
+        // keeps growing with speed, and nitrous raises the shutter.
         std::string PutSpeedStrength(std::string s)
         {
             constexpr float speedFull = 100.0f / 3.6f;  // m/s
