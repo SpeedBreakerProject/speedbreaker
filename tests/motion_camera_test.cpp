@@ -783,16 +783,19 @@ static void CheckRendererPausedVelocity(const char* path)
     const std::string heldBody = all.substr(held, all.find("returnrt;", held) - held);
     assert(heldBody.find("CreateTarget(0,0,false,1280,wide,VK_FORMAT_R16G16_SFLOAT,720)") != std::string::npos);
     assert(heldBody.find("NoteWrite") == std::string::npos);  // the held image stays as the blur reads it
-    // The camera's low-speed strength: only the static-scenery blur (not cutscene shots), applied
-    // to the camera's translation only; its rotation (the far-plane flow) is never scaled by speed,
-    // and above the threshold the blur is the motion between pictures alone.
-    assert(all.find("sbVelocity=sbRotation+sbStrength*(sbVelocity-sbRotation);") != std::string::npos);
+    // The camera's low-speed strength: only the static-scenery blur (not cutscene shots). Below
+    // the threshold the camera's blur is weaker; the rotation (the far-plane flow) takes the same
+    // strength and is scaled down further (0.5), so turning smears the view less and a low-speed
+    // turn does not blur like a fast one. Above the threshold the blur is the motion alone.
+    assert(all.find("sbVelocity=sbStrength*(%ROT_STRENGTH%*sbRotation+(sbVelocity-sbRotation));") != std::string::npos);
     assert(all.find("vec2sbRotation=sbReprojectVelocity(sbNdc,1.0,sbSplit,sbBase);") != std::string::npos);
     assert(all.find("floatsbStrength=sbSpeed<0.0?1.0:mix(%SPEED_WEAK%,1.0,smoothstep(0.0,%SPEED_FULL%,sbSpeed));") != std::string::npos);
     assert(all.find("sbVelocityAt(sbUv,sbDepth0,sbIsObject,true)") != std::string::npos);
     assert(all.find("s=PutSpeedStrength(PutCameraKnee(std::move(s)));") != std::string::npos);
     assert(all.find("constexprfloatspeedFull=100.0f/3.6f;") != std::string::npos);
     assert(all.find("constexprfloatspeedWeak=0.35f;") != std::string::npos);
+    assert(all.find("constexprfloatrotationStrength=0.5f;") != std::string::npos);
+    assert(all.find("PutAll(s,\"%ROT_STRENGTH%\",rotationStrength);") != std::string::npos);
     // A placeholder key is replaced wherever it appears, a GLSL comment as much as the code: one
     // left in the text is a syntax error when the shader compile runs (it blacked the composite).
     assert(all.find("pos=s.find(key,pos+text.size())") != std::string::npos);
