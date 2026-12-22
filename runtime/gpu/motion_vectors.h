@@ -807,6 +807,12 @@ namespace motionvectors
         uint64_t key;
         Matrix l;
         float world[3] = {}, carPosition[3] = {};  // the part's origin and its car's, in the world
+        // Wheel spin filter (see kWheelSpinAlpha): the filtered step used for this wheel's vector, the
+        // measured step it came from, and whether the state is real (a matched previous wheel).
+        float wheelSpin = 0.0f;
+        float wheelRawSpin = 0.0f;
+        uint64_t wheelSpinFrame = ~0ull;
+        bool wheelSpinValid = false;
     };
     struct LocalCar
     {
@@ -893,6 +899,55 @@ namespace motionvectors
         degrees = float(std::acos(std::clamp((3.0 * trace - 1.0) * 0.5, -1.0, 1.0)) * 57.29577951308232);
         return finite && std::isfinite(degrees) && metres <= maxMetres && degrees <= maxDegrees;
     }
+
+    // A wheel hub's place in the car's own space (front/rear ~1.3 m, left/right ~0.8 m, low): the
+    // geometry that tells a wheel draw from the rest of the car (at the origin), a prop or a tree.
+    inline bool WheelLikeHub(const Matrix& l)
+    {
+        return std::fabs(l[12]) > 0.4f && std::fabs(l[12]) < 3.2f && std::fabs(l[13]) > 0.25f && std::fabs(l[13]) < 1.6f &&
+            l[14] > -1.0f && l[14] < 1.5f;
+    }
+
+    // A rotation about the car's lateral (Y) axis, row vectors (v * RotationY(a) * T): the way the game
+    // turns a wheel's local matrix (CarRenderConn::UpdateTires: rotateY(mRoll) * rotateZ(steer) * T).
+    inline Matrix RotationY(float radians)
+    {
+        const float c = std::cos(radians), s = std::sin(radians);
+        Matrix m = Identity();
+        m[0] = c;
+        m[2] = -s;
+        m[8] = s;
+        m[10] = c;
+        return m;
+    }
+
+    // The signed Y rotation that takes b to a (row vectors: a = RotationY(angle) * b), in radians. The
+    // 3x3 blocks only: D = Ra * Rb^T is Ry(angle) when b and a differ by a roll about Y.
+    inline float RotationYRadiansBetween(const Matrix& a, const Matrix& b)
+    {
+        double d[3][3];
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+            {
+                double s = 0.0;
+                for (int k = 0; k < 3; k++)
+                    s += double(a[i * 4 + k]) * double(b[j * 4 + k]);
+                d[i][j] = s;
+            }
+        return float(std::atan2(d[2][0] - d[0][2], d[0][0] + d[2][2]));
+    }
+
+    // A wheel's vector carries its roll between pictures (its local matrix's rotation about the car's
+    // lateral axis). The rendered spin of the AI cars is erratic at crawling speed: their wheelspin
+    // physics switches on and off with the throttle every few pictures, so the spin flips between the
+    // anti-strobe cap (~17 deg) and the rolling step (2-9 deg) and the wheel's vector flickers with it.
+    // Average the step over pictures: alpha = weight of the new picture (0.25: a ~4-picture time
+    // constant). A step of 0 (brake lock, stop), a direction reversal, a picture gap or an implausible
+    // step (over 70 deg: a mismatched part, or beyond any wheel's cap) is taken as is and restarts the
+    // average.
+    inline constexpr float kWheelSpinAlpha = 0.25f;
+    inline constexpr float kMaxWheelSpinRadians = 70.0f * 3.14159265f / 180.0f;
+    inline constexpr float kMinWheelSpinRadians = 0.5f * 3.14159265f / 180.0f;
 
     inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
@@ -1103,6 +1158,7 @@ namespace motionvectors
         // car's four wheels are one mesh, a metre or more apart; a wheel's hop is centimetres).
         Matrix localBefore = local;
         float nearest = kPartMatch;
+        const LocalPart* matched = nullptr;
         for (const LocalPart& p : car.before)
             if (p.key == key)
             {
@@ -1111,13 +1167,52 @@ namespace motionvectors
                 {
                     nearest = d;
                     localBefore = p.l;
+                    matched = &p;
                 }
             }
+        // A wheel's vector carries its roll between pictures; average that step over pictures so the
+        // game's spin flapping (kWheelSpinAlpha) does not flip the wheel's vector. Only the rotation
+        // is replaced: the previous hub place (hop, compression) and steering stay. Several draws of
+        // the same wheel in one picture share the state of the first.
+        const bool wheel = WheelLikeHub(local);
+        float wheelSpin = 0.0f, wheelRawSpin = 0.0f;
+        bool wheelSpinValid = false;
+        if (wheel && matched != nullptr)
+        {
+            const LocalPart* same = nullptr;
+            for (const LocalPart& p : car.now)
+                if (p.key == key && std::hypot(local[12] - p.l[12], local[13] - p.l[13], local[14] - p.l[14]) < 0.05f)
+                {
+                    same = &p;
+                    break;
+                }
+            if (same != nullptr)
+            {
+                wheelSpin = same->wheelSpin;
+                wheelRawSpin = same->wheelRawSpin;
+                wheelSpinValid = same->wheelSpinValid;
+            }
+            else
+            {
+                wheelRawSpin = RotationYRadiansBetween(local, matched->l);
+                const bool usable = matched->wheelSpinValid && matched->wheelSpinFrame + 1 == frame &&
+                    std::fabs(wheelRawSpin) < kMaxWheelSpinRadians && std::fabs(wheelRawSpin) > kMinWheelSpinRadians &&
+                    wheelRawSpin * matched->wheelSpin > 0.0f;
+                wheelSpin = usable ? matched->wheelSpin + kWheelSpinAlpha * (wheelRawSpin - matched->wheelSpin) : wheelRawSpin;
+                wheelSpinValid = true;
+            }
+            if (wheelSpin != wheelRawSpin)
+                localBefore = Multiply(RotationY(wheelRawSpin - wheelSpin), localBefore);
+        }
         if (car.now.size() < 256)
         {
             LocalPart part{ key, local };
             memcpy(part.world, chosenWorld, sizeof(part.world));
             memcpy(part.carPosition, chosenCarPosition, sizeof(part.carPosition));
+            part.wheelSpin = wheelSpin;
+            part.wheelRawSpin = wheelRawSpin;
+            part.wheelSpinFrame = frame;
+            part.wheelSpinValid = wheelSpinValid;
             car.now.push_back(part);
         }
         if (!haveBefore)

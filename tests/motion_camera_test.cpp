@@ -1183,6 +1183,50 @@ static void CheckSmackableHistory()
     SetSmackableScope({});
 }
 
+// A wheel's vector turns by its roll step between pictures (its local matrix's rotation about the car's
+// lateral axis). The game's rendered spin of AI wheels flips between the anti-strobe cap and rolling
+// every few pictures, so the vector step is averaged over pictures (kWheelSpinAlpha); a stopped wheel
+// (step 0) or an implausible jump (mismatched part) is taken as is.
+static void CheckWheelSpinSmoothing()
+{
+    using namespace motionvectors;
+    g_strictOwnership = false;
+    constexpr float kDegrees = 3.14159265f / 180.0f;
+    const Matrix identity = Identity();
+    auto rotationDegrees = [](const Matrix& m) {
+        const double trace = double(m[0]) + double(m[5]) + double(m[10]);
+        return float(std::acos(std::clamp((trace - 1.0) * 0.5, -1.0, 1.0)) * 57.29577951308232);
+    };
+    Vehicle car;
+    car.id = 78;
+    car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xB000, 0xC000 });
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0xB008;
+    auto wheelRoll = [](float degrees) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;  // hub: front, right, hub height
+        l[13] = 0.8f;
+        l[14] = 0.35f;
+        return l;
+    };
+    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 75 (implausible), 0 (brake lock).
+    const float roll[] = { 0.0f, 17.0f, 24.0f, 41.0f, 48.0f, 123.0f, 123.0f };
+    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 75.0f, 0.0f };
+    g_guestPictures.store(700);
+    Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
+    Matrix drawn;
+    for (int i = 0; i < 7; i++)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, { car }, false, {});
+        const uint64_t frame = 701 + uint64_t(i);
+        assert(NoteDraw(frame, 9, Multiply(wheelRoll(roll[i]), car.world), drawn, LookupPictures(frame)) == DrawMotion::Moving);
+        assert(std::fabs(rotationDegrees(drawn) - effective[i]) < 0.15f);
+    }
+    assert(std::fabs(RotationYRadiansBetween(wheelRoll(17.0f), wheelRoll(0.0f)) / kDegrees - 17.0f) < 0.01f);
+    assert(std::fabs(RotationYRadiansBetween(wheelRoll(0.0f), wheelRoll(17.0f)) / kDegrees + 17.0f) < 0.01f);
+}
+
 int main(int argc, char** argv)
 {
     using namespace motionvectors;
@@ -1258,6 +1302,7 @@ int main(int argc, char** argv)
     assert(constants[18] == 31.5f);
 
     CheckVehicleSnapshots();
+    CheckWheelSpinSmoothing();
     CheckPauseMenuSignals();
     CheckSkeletalHistory();
     CheckPausePictureSnapshots();
