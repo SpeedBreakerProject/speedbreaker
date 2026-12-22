@@ -1727,6 +1727,226 @@ SB_HOOK(sub_8243EAC0)
     }
 }
 
+// ---- Smackable prop motion vectors (runtime/gpu/motion_vectors.h) ----
+//
+// The game's smackables (barrels, fence sections, lightposts) are persistent SmackableRenderConn
+// objects, each owning a WorldModel. Their chain on the guest render thread:
+//   sub_824D9680  constructor: a new SmackableRenderConn gets a creation generation
+//   sub_824D9908  WorldModel attach/change (+48); sub_824D9860 destructor
+//   sub_824F9970  WorldModel::RenderModel: the object whose model is being rendered
+//   sub_824F9888  RenderNode: the hierarchy's stable node index (r5) for the model (r3)
+//   sub_8243E1F0  eView::Render(model, matrix): the queued per-picture scratch matrix
+//   sub_824525C8  sorted playback: the record carries that matrix and its solid into the draw
+// The last hook brackets the draw's own PM4 packets with NOP metadata packets (the object's
+// generation, node, mesh, view, index span and queued world matrix); the command processor
+// decodes them, the renderer matches the draw to them and NoteSmackableDraw gives it the object's
+// own motion. The identity is the SmackableRenderConn (generation) and hierarchy node, not a
+// nearest mesh or proximity: identical props in a row stay separate.
+namespace
+{
+    thread_local hfr::SmackableOrigin s_smackableOrigin;
+    thread_local uint32_t s_smackableNodeModel = 0, s_smackableNode = ~0u;
+    std::unordered_map<uint32_t, hfr::SmackableOrigin> s_smackableOwners;          // WorldModel -> its smackable
+    std::unordered_map<uint32_t, uint64_t> s_smackableGenerations;                 // SmackableRenderConn -> generation
+    std::unordered_map<uint64_t, hfr::SmackableOrigin> s_smackableDrawOrigins;     // (queued matrix, solid) -> smackable
+    uint64_t s_smackablePrunedPicture = ~0ull;
+    std::mutex s_smackableMutex;
+    constexpr uint32_t kD3DDevicePointer = 0x82A2CF60;         // the global holding the D3D device
+    constexpr uint32_t kReserveCommandSpace = 0x82597070;      // the game's command-buffer reserve helper
+
+    // The lifecycle maps below are always kept (an object created before Motion Blur was turned on
+    // must still be known when it is enabled); the per-draw hooks only work while the renderer is
+    // capturing motion vectors.
+    bool SmackableCapture()
+    {
+        return motionvectors::g_captureRequired.load(std::memory_order_acquire);
+    }
+
+    hfr::SmackableOrigin SmackableOrigin(uint32_t connection, uint32_t worldModel)
+    {
+        const auto generation = s_smackableGenerations.find(connection);
+        hfr::SmackableOrigin origin;
+        origin.connection = connection;
+        origin.worldModel = worldModel;
+        origin.generation = generation != s_smackableGenerations.end() ? generation->second : 0;
+        return origin;
+    }
+
+    void EmitSmackableScope(PPCContext& ctx, uint8_t* base, const motionvectors::SmackableScope& scope)
+    {
+        const auto packet = motionvectors::EncodeSmackableScope(scope);
+        const uint32_t device = PPC_LOAD_U32(region::Addr(kD3DDevicePointer));
+        motionvectors::WriteSmackablePacket(device, packet,
+            [base](uint32_t address) { return PPC_LOAD_U32(address); },
+            [base](uint32_t address, uint32_t word) { PPC_STORE_U32(address, word); },
+            [&ctx, base, device] {
+                PPCContext reserve = ctx;
+                reserve.r3.u64 = device;
+                g_memory.FindFunction(region::Addr(kReserveCommandSpace))(reserve, base);
+            });
+    }
+
+    // eView::Render (sub_8243E1F0): remember which smackable queued this model and matrix (the
+    // sorted playback's record names the same queued matrix pointer and solid), or erase the key
+    // for any other model (the scratch matrix memory is reused from picture to picture).
+    void NoteSmackableQueued(uint8_t* base, uint32_t model, uint32_t matrix)
+    {
+        if (!SmackableCapture() || !model || !matrix)
+            return;
+        std::lock_guard lock(s_smackableMutex);
+        const uint64_t picture = motionvectors::g_guestPictures.load(std::memory_order_relaxed);
+        if (picture / 16 != s_smackablePrunedPicture / 16)
+        {
+            std::erase_if(s_smackableDrawOrigins, [&](const auto& entry) {
+                return entry.second.queuedPicture > picture || picture - entry.second.queuedPicture > 16;
+            });
+            s_smackablePrunedPicture = picture;
+        }
+        const uint64_t key = (uint64_t(matrix) << 32) | PPC_LOAD_U32(model + 12);
+        if (s_smackableOrigin.connection && s_smackableOrigin.generation)
+        {
+            auto origin = s_smackableOrigin;
+            origin.queuedPicture = picture;
+            s_smackableDrawOrigins[key] = origin;
+        }
+        else
+            s_smackableDrawOrigins.erase(key);
+    }
+
+    // SmackableRenderConn::SmackableRenderConn (sub_824D9680): a new object, a new generation.
+    void SmackableCreated(uint32_t connection)
+    {
+        std::lock_guard lock(s_smackableMutex);
+        static uint64_t generation = 0;
+        s_smackableGenerations[connection] = ++generation;
+    }
+
+    // SmackableRenderConn's WorldModel attach/change (sub_824D9908): +48 is its WorldModel.
+    void SmackableModelChanged(uint32_t connection, uint32_t before, uint32_t after)
+    {
+        std::lock_guard lock(s_smackableMutex);
+        if (before)
+            s_smackableOwners.erase(before);
+        if (after)
+            s_smackableOwners[after] = SmackableOrigin(connection, after);
+    }
+
+    // SmackableRenderConn's destructor (sub_824D9860).
+    void SmackableDestroyed(uint8_t* base, uint32_t connection)
+    {
+        std::lock_guard lock(s_smackableMutex);
+        const uint32_t worldModel = PPC_LOAD_U32(connection + 48);
+        if (worldModel)
+            s_smackableOwners.erase(worldModel);
+        s_smackableGenerations.erase(connection);
+    }
+}
+
+namespace hfr
+{
+    SmackableOrigin EnterSmackableModel(uint32_t worldModel, uint32_t view)
+    {
+        const SmackableOrigin previous = s_smackableOrigin;
+        s_smackableOrigin = {};
+        if (SmackableCapture())
+        {
+            std::lock_guard lock(s_smackableMutex);
+            if (const auto owner = s_smackableOwners.find(worldModel); owner != s_smackableOwners.end())
+            {
+                s_smackableOrigin = owner->second;
+                s_smackableOrigin.node = s_smackableNodeModel == worldModel ? s_smackableNode : ~0u;
+                s_smackableOrigin.view = view;
+            }
+        }
+        return previous;
+    }
+
+    void LeaveSmackableModel(const SmackableOrigin& previous)
+    {
+        s_smackableOrigin = previous;
+    }
+}
+
+extern "C" PPC_FUNC(__imp__sub_824D9680);
+SB_HOOK(sub_824D9680)
+{
+    const uint32_t connection = ctx.r3.u32;
+    SB_ORIGINAL(sub_824D9680)(ctx, base);
+    SmackableCreated(connection);
+}
+
+extern "C" PPC_FUNC(__imp__sub_824D9908);
+SB_HOOK(sub_824D9908)
+{
+    const uint32_t connection = ctx.r3.u32, before = PPC_LOAD_U32(connection + 48);
+    SB_ORIGINAL(sub_824D9908)(ctx, base);
+    const uint32_t after = PPC_LOAD_U32(connection + 48);
+    if (before != after)
+        SmackableModelChanged(connection, before, after);
+}
+
+extern "C" PPC_FUNC(__imp__sub_824D9860);
+SB_HOOK(sub_824D9860)
+{
+    SmackableDestroyed(base, ctx.r3.u32);
+    SB_ORIGINAL(sub_824D9860)(ctx, base);
+}
+
+// RenderNode's r5 is the hierarchy's stable node index, including recursive children.
+extern "C" PPC_FUNC(__imp__sub_824F9888);
+SB_HOOK(sub_824F9888)
+{
+    if (!SmackableCapture())
+        return SB_ORIGINAL(sub_824F9888)(ctx, base);
+    const uint32_t previousModel = s_smackableNodeModel, previousNode = s_smackableNode;
+    s_smackableNodeModel = ctx.r3.u32;
+    s_smackableNode = ctx.r5.u32;
+    SB_ORIGINAL(sub_824F9888)(ctx, base);
+    s_smackableNodeModel = previousModel;
+    s_smackableNode = previousNode;
+}
+
+// Sorted playback (sub_824525C8): the record's solid (+4) and queued matrix (+24) join back to the
+// smackable that queued them; its mesh (+0, an eModel: index count at +40, index offset at +24 in
+// the solid's platform block) and view give the draw's scope. Bracket the draw's packets with the
+// scope before and the cleared scope (generation 0) after.
+extern "C" PPC_FUNC(__imp__sub_824525C8);
+SB_HOOK(sub_824525C8)
+{
+    motionvectors::SmackableScope scope;
+    if (SmackableCapture())
+    {
+        std::lock_guard lock(s_smackableMutex);
+        const uint64_t picture = motionvectors::g_guestPictures.load(std::memory_order_relaxed);
+        const uint32_t record = ctx.r3.u32;
+        const uint32_t solid = PPC_LOAD_U32(record + 4), matrix = PPC_LOAD_U32(record + 24);
+        const uint64_t key = (uint64_t(matrix) << 32) | solid;
+        if (const auto origin = s_smackableDrawOrigins.find(key); origin != s_smackableDrawOrigins.end())
+        {
+            scope.generation = origin->second.generation;
+            scope.picture = picture;
+            scope.node = origin->second.node;
+            scope.mesh = PPC_LOAD_U32(record);
+            scope.view = origin->second.view;
+            scope.count = PPC_LOAD_U16(scope.mesh + 40);
+            scope.blendMatrices = PPC_LOAD_U32(record + 28);
+            const uint32_t plat = PPC_LOAD_U32(solid);
+            scope.indices = motionvectors::IndexPhysicalAddress(PPC_LOAD_U32(plat + 44) +
+                (PPC_LOAD_U32(scope.mesh + 24) - PPC_LOAD_U32(plat + 24)));
+            for (size_t i = 0; i < scope.world.size(); ++i)
+            {
+                const uint32_t bits = PPC_LOAD_U32(matrix + uint32_t(i) * 4);
+                scope.world[i] = std::bit_cast<float>(bits);
+            }
+        }
+    }
+    if (scope.generation)
+        EmitSmackableScope(ctx, base, scope);
+    SB_ORIGINAL(sub_824525C8)(ctx, base);
+    if (scope.generation)
+        EmitSmackableScope(ctx, base, {});
+}
+
 // The GPS direction arrow (Gps::Render, sub_8211D510): renders the Gps singleton's own model (+108)
 // for the player's view through the model render call sub_8243E1F0, which receives the arrow's matrix
 // (a fixed camera-space pose that turns about its centre and pulses in size). motionvectors records
@@ -1749,6 +1969,7 @@ SB_HOOK(sub_8243E1F0)
         Load(base, matrix, world.data());
         motionvectors::NoteArrowRender(PPC_LOAD_U32(view + 4), world);
     }
+    NoteSmackableQueued(base, model, matrix);
     SB_ORIGINAL(sub_8243E1F0)(ctx, base);
 }
 

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 
 static void CheckSkeletalHistory()
 {
@@ -717,6 +718,73 @@ static void CheckVehiclePartOwnership()
     g_drawBufferCount = 0;
 }
 
+// A car owns only the draws that use its part-table buffers: a prop or a smackable inside a passing
+// car's box (or even at its origin) is not a part of the car, whatever its shader. A vehicle with no
+// part table (the police helicopter: per-picture vertex data outside its model block) still owns a
+// draw at its own origin, but only with a non-strict shader.
+static void CheckVehicleOwnershipIsBuffersOnly()
+{
+    using namespace motionvectors;
+    auto at = [](float x, float y, float z) {
+        Matrix m = Identity();
+        m[12] = x;
+        m[13] = y;
+        m[14] = z;
+        return m;
+    };
+    const auto table = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x800, 0x2000 });
+    auto add = [](PictureCache& cache, uint64_t frame, uint32_t id, const Matrix& world, std::shared_ptr<const std::vector<uint32_t>> buffers) {
+        PictureSnapshot& p = cache.pictures[frame % cache.pictures.size()];
+        Vehicle car;
+        car.id = id;
+        car.world = world;
+        car.buffers = std::move(buffers);
+        p.entry.vehicles.push_back(car);
+        VehicleTransform transform{};
+        assert(Inverse(world, transform.inverseWorld));
+        transform.axisLengths[0] = transform.axisLengths[1] = transform.axisLengths[2] = 1.0f;
+        transform.valid = true;
+        p.vehicles.push_back(transform);
+    };
+    PictureCache cache;
+    cache.viewIndex = 0;
+    for (const uint64_t frame : { 100ull, 101ull })
+    {
+        PictureSnapshot& p = cache.pictures[frame % cache.pictures.size()];
+        p = PictureSnapshot{};
+        p.entry.picture = frame;
+        p.valid = true;
+        const float moved = frame == 100 ? 0.0f : 0.5f;
+        add(cache, frame, 7, at(moved, 0.0f, 0.0f), table);             // a car with a part table
+        add(cache, frame, 8, at(10.0f + moved, 0.0f, 0.0f), nullptr);   // the helicopter (no part table)
+    }
+    for (auto& cars : g_localCars)
+        cars.clear();
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x9000;  // in neither table
+    Matrix reprojection;
+    // Inside the moving car's box (1.1 m from its origin): neither an ordinary nor a strict (wheel/prop)
+    // shader may claim it.
+    for (const bool strict : { false, true })
+    {
+        g_strictOwnership = strict;
+        assert(!VehicleLocalMotion(101, 0x5000, at(1.5f, 0.0f, 0.5f), reprojection, cache));
+    }
+    // At the car's own origin: the origin exception is the helicopter's, not a strict shader's.
+    g_strictOwnership = false;
+    assert(VehicleLocalMotion(101, 0x5000, at(0.5f, 0.0f, 0.0f), reprojection, cache));
+    g_strictOwnership = true;
+    assert(!VehicleLocalMotion(101, 0x5000, at(0.5f, 0.0f, 0.0f), reprojection, cache));
+    // The helicopter (non-strict shader, no part table): owned at its origin, not from its box.
+    g_strictOwnership = false;
+    assert(VehicleLocalMotion(101, 0x5000, at(10.5f, 0.0f, 0.0f), reprojection, cache));
+    assert(!VehicleLocalMotion(101, 0x5000, at(11.5f, 0.0f, 0.5f), reprojection, cache));
+    g_strictOwnership = false;
+    g_drawBufferCount = 0;
+    for (auto& cars : g_localCars)
+        cars.clear();
+}
+
 // renderer.cpp's Draw, comments left out (as depth_only_test).
 static std::string RendererDrawBody(const std::string& source)
 {
@@ -818,6 +886,16 @@ static void CheckRendererPausedVelocity(const char* path)
     const size_t arrowTest = draw.find("if(motionvectors::ArrowMotion(gpu::FrameCount(),drawClip,reprojection,pictures))");
     const size_t vehicleTest = draw.find("if(vehiclePart&&!skeletalDraw)");
     assert(arrowTest != std::string::npos && vehicleTest != std::string::npos && arrowTest < vehicleTest);
+    // Smackable props (barrels, fences, lightposts): a draw inside the ownership scope game/hfr.cpp's
+    // sorted-playback hook brackets it with gets its own motion from NoteSmackableDraw, before the
+    // vehicle path (the wheel shaders draw props and cars alike; the arrow test still comes first).
+    const size_t smackableTest = draw.find("constboolsmackable=initiator.source_select==xenos::SourceSelect::kDMA&&"
+        "initiator.index_size==xenos::IndexFormat::kInt16&&"
+        "motionvectors::SmackableScopeMatches(gpu::FrameCount(),dmaBase&0x1FFFFFFF,count);");
+    const size_t smackableMotion = draw.find("elseif(smackable)motion=motionvectors::NoteSmackableDraw(gpu::FrameCount(),"
+        "s_vs->hash,dmaBase&0x1FFFFFFF,count,drawClip,reprojection,pictures);");
+    assert(smackableTest != std::string::npos && smackableMotion != std::string::npos);
+    assert(arrowTest < smackableMotion && smackableMotion < vehicleTest);
 }
 
 // The GPS direction arrow (Gps::Render's own model): its draws are recognised by their clip matrix
@@ -926,6 +1004,185 @@ static void CheckArrowMotion()
     assert(!ArrowMotion(921, Multiply(turned, vp1), r, LookupPictures(921, 0)));
 }
 
+static motionvectors::SmackableScope MakeSmackable(uint64_t picture, uint64_t generation, uint32_t node, float x)
+{
+    motionvectors::SmackableScope scope;
+    scope.picture = picture;
+    scope.generation = generation;
+    scope.node = node;
+    scope.mesh = 0xA9CA1F80;
+    scope.view = 0x82800000;
+    scope.indices = 0x1000;
+    scope.count = 6;
+    scope.world[12] = x;
+    return scope;
+}
+
+// The metadata packet the guest render thread writes into the D3D command buffer between a smackable's
+// draw packets (game/hfr.cpp): past the soft flush trigger it asks for a new segment, and a packet
+// that does not fit before the real command limit is refused without writing anything.
+static void CheckSmackableCommandSpace()
+{
+    using namespace motionvectors;
+    constexpr uint32_t device = 0x100, trigger = 0x2000, limit = trigger + 160;
+    const auto packet = EncodeSmackableScope(MakeSmackable(10, 1, 0, 0.0f));
+    for (const uint32_t cursor : { trigger - 120, trigger - 4, trigger, trigger + 4 })
+    {
+        std::unordered_map<uint32_t, uint32_t> memory = {
+            { device, cursor }, { device + 4, limit }, { device + 8, trigger }, { cursor, 0xDEADBEEF }
+        };
+        uint32_t flushes = 0;
+        const auto flush = [&] {
+            ++flushes;
+            const uint32_t alignedNext = (cursor + 35) & ~31u;
+            const bool rollover = alignedNext > trigger;
+            memory[device] = rollover ? 0x3000 : alignedNext - 4;
+            memory[device + 4] = rollover ? 0x4000 : limit;
+            memory[device + 8] = memory[device + 4] - 160;
+        };
+        WriteSmackablePacket(device, packet,
+            [&](uint32_t address) { return memory.at(address); },
+            [&](uint32_t address, uint32_t word) { memory[address] = word; }, flush);
+        assert(flushes == (cursor > trigger ? 1u : 0u));
+        const uint32_t start = cursor > trigger ? 0x3000 : cursor;
+        assert(memory.at(cursor) == 0xDEADBEEF);
+        assert(memory.at(device) == start + sizeof(packet));
+        assert(memory.at(device) < memory.at(device + 4));
+        for (size_t i = 0; i < packet.size(); ++i)
+            assert(memory.at(start + uint32_t(i + 1) * 4) == packet[i]);
+    }
+
+    for (const uint32_t cursor : { 0u, trigger - 1, 0xFFFFFFFCu })
+    {
+        uint32_t stores = 0;
+        const auto load = [&](uint32_t address) { return address == device ? cursor : 0xFFFFFFFFu; };
+        bool rejected = false;
+        try
+        {
+            WriteSmackablePacket(device, packet, load, [&](uint32_t, uint32_t) { ++stores; }, [] {});
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        assert(rejected && !stores);
+    }
+    uint32_t stores = 0;
+    bool rejected = false;
+    try
+    {
+        WriteSmackablePacket(device, packet,
+            [&](uint32_t address) { return address == device ? trigger : trigger + uint32_t(sizeof(packet)); },
+            [&](uint32_t, uint32_t) { ++stores; }, [] {});
+    }
+    catch (const std::runtime_error&)
+    {
+        rejected = true;
+    }
+    assert(rejected && !stores);
+}
+
+// Encode/decode round trip and the scope match: a draw matches inside the bracketed index span of the
+// same picture only.
+static void CheckSmackablePackets()
+{
+    using namespace motionvectors;
+    const auto source = MakeSmackable(0x100000005ull, 0x200000007ull, 9, -12.5f);
+    auto packet = EncodeSmackableScope(source);
+    SmackableScope decoded;
+    assert(DecodeSmackableScope(std::span(packet).subspan(1), decoded));
+    assert(EncodeSmackableScope(decoded) == packet);
+    SetSmackableScope(decoded);
+    assert(SmackableScopeMatches(source.picture, 0x1002, 5));
+    assert(!SmackableScopeMatches(source.picture + 1, 0x1000, 6));
+    assert(!SmackableScopeMatches(source.picture, 0x1001, 1));
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 0));
+    assert(!SmackableScopeMatches(source.picture, 0x1002, 6));
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 0xFFFFFFFF));
+    packet[2] = 2;
+    assert(!DecodeSmackableScope(std::span(packet).subspan(1), decoded));
+    assert(!decoded.generation);
+    assert(!DecodeSmackableScope(std::span(packet).subspan(2), decoded));
+    packet = EncodeSmackableScope({});
+    assert(DecodeSmackableScope(std::span(packet).subspan(1), decoded));
+    SetSmackableScope(decoded);
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 6));
+    SetSmackableScope(source);
+    ClearSmackableScope();  // a swap clears the scope
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 6));
+    assert(IndexPhysicalAddress(0x897CAC00) == 0x097CAC00);
+    assert(IndexPhysicalAddress(0xA97CAC00) == 0x097CAC00);
+    assert(IndexPhysicalAddress(0xE97CAC00) == 0x097CBC00);
+}
+
+static motionvectors::DrawMotion DrawSmackable(const motionvectors::SmackableScope& scope,
+    motionvectors::Matrix& reprojection, float cameraX = 0.0f, bool cut = false)
+{
+    using namespace motionvectors;
+    Entry& camera = g_entries[scope.picture % g_entries.size()];
+    camera = {};
+    camera.picture = scope.picture;
+    camera.serial = scope.picture;
+    camera.cut = cut;
+    camera.viewProjection[12] = cameraX;
+    SetSmackableScope(scope);
+    return NoteSmackableDraw(scope.picture, 0x580d1cb7, scope.indices, scope.count,
+        Multiply(scope.world, camera.viewProjection), reprojection, LookupPictures(scope.picture));
+}
+
+// Smackable motion history: keyed by the object (generation, hierarchy node, mesh, view, shader,
+// index span); its own motion is inverse(clip_now) * clip_before, an unchanged world matrix is
+// stationary, and a new key, an older one not drawn in the picture before, a skinned draw or a camera
+// cut falls back to the camera's motion.
+static void CheckSmackableHistory()
+{
+    using namespace motionvectors;
+    g_smackableHistory.clear();
+    Matrix reprojection;
+    assert(DrawSmackable(MakeSmackable(200, 1, 0, 0.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(200, 2, 0, 1.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(201, 2, 0, 0.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] - 1.0f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(201, 1, 0, 1.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 1.0f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(201, 1, 0, 1.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 1.0f) < 1e-5f);
+    // A new generation is a new object; a gap (not drawn in the picture before) has no history.
+    assert(DrawSmackable(MakeSmackable(202, 3, 0, 2.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(203, 1, 0, 2.0f), reprojection) == DrawMotion::NoPrevious);
+    // An unchanged world matrix is stationary; a camera cut has nothing to compare with.
+    assert(DrawSmackable(MakeSmackable(204, 1, 0, 2.0f), reprojection, 1.0f) == DrawMotion::Static);
+    assert(DrawSmackable(MakeSmackable(205, 1, 0, 3.0f), reprojection, 1.0f, true) == DrawMotion::NoPrevious);
+
+    // Identical props in a row: the hierarchy node tells them apart (same generation, same mesh).
+    assert(DrawSmackable(MakeSmackable(210, 4, 0, 0.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(210, 4, 1, 1.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(211, 4, 1, 0.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] - 1.0f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(211, 4, 0, 1.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 1.0f) < 1e-5f);
+    // Two different transforms for one key in one picture: ambiguous, never guessed.
+    assert(DrawSmackable(MakeSmackable(211, 4, 0, 2.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(212, 4, 0, 3.0f), reprojection) == DrawMotion::NoPrevious);
+
+    auto unsupported = MakeSmackable(213, 4, 0, 4.0f);
+    unsupported.blendMatrices = 0xB0000000;
+    assert(DrawSmackable(unsupported, reprojection) == DrawMotion::NoPrevious);
+    unsupported.blendMatrices = 0;
+    unsupported.world = {};
+    assert(DrawSmackable(unsupported, reprojection) == DrawMotion::NoPrevious);
+
+    // A turning prop: the rotation is in the clip matrices and comes through exactly.
+    assert(DrawSmackable(MakeSmackable(300, 5, 0, 0.0f), reprojection) == DrawMotion::NoPrevious);
+    auto rotating = MakeSmackable(301, 5, 0, 0.0f);
+    rotating.world[0] = rotating.world[5] = 0.0f;
+    rotating.world[1] = 1.0f;
+    rotating.world[4] = -1.0f;
+    assert(DrawSmackable(rotating, reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[1] + 1.0f) < 1e-5f && std::fabs(reprojection[4] - 1.0f) < 1e-5f);
+    SetSmackableScope({});
+}
+
 int main(int argc, char** argv)
 {
     using namespace motionvectors;
@@ -1009,7 +1266,11 @@ int main(int argc, char** argv)
     CheckUnevenPacing();
     CheckNewCameraBaseline();
     CheckVehiclePartOwnership();
+    CheckVehicleOwnershipIsBuffersOnly();
     CheckArrowMotion();
+    CheckSmackableCommandSpace();
+    CheckSmackablePackets();
+    CheckSmackableHistory();
     if (argc > 1)
         CheckRendererPausedVelocity(argv[1]);
 }

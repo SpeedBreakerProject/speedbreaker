@@ -59,8 +59,23 @@ SB_HOOK(sub_824F9540)
     SB_ORIGINAL(sub_824F9540)(ctx, base);
 }
 
+namespace
+{
+    // Smackable prop motion vectors (game/hfr.cpp): remembers the smackable whose WorldModel is being
+    // rendered for the duration of this call, across the early returns below.
+    struct SmackableRenderScope
+    {
+        hfr::SmackableOrigin previous;
+        SmackableRenderScope(uint32_t worldModel, uint32_t view) : previous(hfr::EnterSmackableModel(worldModel, view)) {}
+        ~SmackableRenderScope() { hfr::LeaveSmackableModel(previous); }
+        SmackableRenderScope(const SmackableRenderScope&) = delete;
+        SmackableRenderScope& operator=(const SmackableRenderScope&) = delete;
+    };
+}
+
 SB_HOOK(sub_824F9970)
 {
+    const SmackableRenderScope smackable(ctx.r3.u32, ctx.r5.u32);
     if (!skeletal_motion::Enabled() || !ctx.r7.u32)
         return SB_ORIGINAL(sub_824F9970)(ctx, base);
     const uint32_t world = ctx.r3.u32;

@@ -19,12 +19,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <span>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -616,6 +621,181 @@ namespace motionvectors
     // own camera reprojection covers it.
     enum class DrawMotion { NotClip, NoPrevious, Static, Moving };
 
+    // ---- Smackables: the dynamic world props (barrels, fences, lightposts) ----
+    //
+    // Each is a persistent SmackableRenderConn owning a WorldModel. Its render goes through
+    // eView::Render(model, matrix) and queues a per-picture scratch matrix; the sorted playback later
+    // carries that record into the draw's PM4 packets. game/hfr.cpp follows the chain on the guest
+    // render thread (SmackableRenderConn's constructor/attach/destructor, RenderNode's hierarchy node,
+    // WorldModel::RenderModel, the queued model render and the sorted playback) and brackets the draw's
+    // packets with PM4 NOP metadata packets (Encode/Write) holding the object's creation generation,
+    // hierarchy node, mesh, view, index span and queued world matrix. The command processor decodes
+    // them into g_smackableScope; the renderer matches a draw against the scope and calls
+    // NoteSmackableDraw. The identity is the object itself (generation + node + mesh + view + shader +
+    // index span), never proximity to a car or to another copy of the same mesh: a row of identical
+    // fence sections keeps one history per section.
+    inline uint32_t IndexPhysicalAddress(uint32_t address)
+    {
+        // D3D's index resource address conversion (sub_82593A58), including the E/F segment bias.
+        return (address & 0x1FFFFFFF) + (((address >> 20) + 0x200) & 0x1000);
+    }
+
+    struct SmackableScope
+    {
+        uint64_t generation = 0, picture = 0;
+        uint32_t node = ~0u, mesh = 0, view = 0, indices = 0, count = 0, blendMatrices = 0;
+        Matrix world = Identity();
+    };
+
+    constexpr uint32_t kSmackablePacketMagic = 0x53424D56;  // 'SBMV', in a PM4 NOP
+    constexpr size_t kSmackablePayloadWords = 28;
+    using SmackablePacket = std::array<uint32_t, kSmackablePayloadWords + 1>;  // the header, then the payload
+    static_assert(sizeof(SmackablePacket) < 160);
+
+    // Appends a packet to the guest's D3D command buffer at `device` (+0: the write cursor, +4: the
+    // command limit, +8: D3D's soft flush trigger, 160 bytes below the limit). Past the trigger the
+    // game's own reserve helper (`flush`) gets the next segment; the packet is only written when it
+    // fits before the real limit at +4.
+    template<class Load, class Store, class Flush>
+    inline void WriteSmackablePacket(uint32_t device, const SmackablePacket& packet,
+        const Load& load, const Store& store, const Flush& flush)
+    {
+        uint32_t cursor = load(device);
+        // D3D's +8 flush trigger leaves 160 bytes of packet headroom before the +4 limit.
+        if (cursor > load(device + 8))
+        {
+            flush();
+            cursor = load(device);
+        }
+        const uint32_t limit = load(device + 4);
+        if (!cursor || (cursor & 3) || uint64_t(cursor) + sizeof(packet) >= limit)
+        {
+            fprintf(stderr, "smackable metadata: invalid D3D command space: device %08X cursor %08X trigger %08X limit %08X packet %zu bytes\n",
+                device, cursor, load(device + 8), limit, sizeof(packet));
+            throw std::runtime_error("Smackable metadata exceeds D3D command space");
+        }
+        for (const uint32_t word : packet)
+        {
+            cursor += 4;
+            store(cursor, word);
+        }
+        store(device, cursor);
+    }
+
+    inline SmackablePacket EncodeSmackableScope(const SmackableScope& scope)
+    {
+        SmackablePacket words = {
+            (3u << 30) | (uint32_t(kSmackablePayloadWords - 1) << 16) | (0x10u << 8),  // a PM4 type 3 NOP, 28 words
+            kSmackablePacketMagic, 1, uint32_t(scope.generation >> 32), uint32_t(scope.generation),
+            uint32_t(scope.picture >> 32), uint32_t(scope.picture), scope.node, scope.mesh, scope.view,
+            scope.indices, scope.count, scope.blendMatrices
+        };
+        for (size_t i = 0; i < scope.world.size(); ++i)
+            words[13 + i] = std::bit_cast<uint32_t>(scope.world[i]);
+        return words;
+    }
+
+    inline bool DecodeSmackableScope(std::span<const uint32_t> words, SmackableScope& scope)
+    {
+        scope = {};
+        if (words.size() != kSmackablePayloadWords || words[0] != kSmackablePacketMagic || words[1] != 1)
+            return false;
+        scope.generation = (uint64_t(words[2]) << 32) | words[3];
+        scope.picture = (uint64_t(words[4]) << 32) | words[5];
+        scope.node = words[6];
+        scope.mesh = words[7];
+        scope.view = words[8];
+        scope.indices = words[9];
+        scope.count = words[10];
+        scope.blendMatrices = words[11];
+        for (size_t i = 0; i < scope.world.size(); ++i)
+            scope.world[i] = std::bit_cast<float>(words[12 + i]);
+        return !scope.generation || (scope.mesh && scope.view && scope.count && !(scope.indices & 1) &&
+            uint64_t(scope.indices) + uint64_t(scope.count) * 2 <= 0x20000000ull &&
+            std::all_of(scope.world.begin(), scope.world.end(), [](float v) { return std::isfinite(v); }));
+    }
+
+    // Command-processor state only: the begin/end packets, not guest thread state, delimit ownership.
+    inline SmackableScope g_smackableScope;
+
+    inline void SetSmackableScope(const SmackableScope& scope)
+    {
+        g_smackableScope = scope;
+    }
+
+    inline void ClearSmackableScope()
+    {
+        g_smackableScope = {};
+    }
+
+    inline bool SmackableScopeMatches(uint64_t picture, uint32_t indices, uint32_t count)
+    {
+        const auto& scope = g_smackableScope;
+        if (!scope.generation)
+            return false;
+        if (scope.picture != picture)
+            return false;
+        if (!count || indices < scope.indices || ((indices - scope.indices) & 1) ||
+            uint64_t(indices) + uint64_t(count) * 2 > uint64_t(scope.indices) + uint64_t(scope.count) * 2)
+            return false;
+        return true;
+    }
+
+    struct SmackableHistory
+    {
+        uint64_t picture = ~0ull;
+        Matrix clip{}, inverseClip{}, world{}, previousClip{}, previousWorld{};
+        bool valid = false, previousValid = false;
+    };
+    inline std::map<std::array<uint64_t, 7>, SmackableHistory> g_smackableHistory;
+    inline uint64_t g_smackableHistoryPicture = ~0ull;
+
+    // The draw's motion from the object's clip matrix (its queued world matrix times the picture's
+    // view-projection) in this picture and the one before: inverse(clip_now) * clip_before. A prop whose
+    // world matrix did not change is stationary (the blur pass's camera reprojection covers it); one
+    // seen for the first time, not drawn in the picture before (a gap), invalid, skinned, or under a
+    // camera cut has no history to compare with and keeps the camera's motion.
+    inline DrawMotion NoteSmackableDraw(uint64_t picture, uint64_t shader, uint32_t indices, uint32_t count,
+        const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
+    {
+        const auto& scope = g_smackableScope;
+        if (!SmackableScopeMatches(picture, indices, count) || scope.blendMatrices)
+            return DrawMotion::NoPrevious;
+        if (g_smackableHistoryPicture != picture)
+        {
+            std::erase_if(g_smackableHistory, [&](const auto& entry) {
+                return entry.second.picture > picture || picture - entry.second.picture > 2;
+            });
+            g_smackableHistoryPicture = picture;
+        }
+        const std::array<uint64_t, 7> key = { scope.generation, scope.node, scope.mesh, scope.view, shader, indices, count };
+        auto& history = g_smackableHistory[key];
+        if (history.picture != picture)
+        {
+            history.previousValid = history.valid && history.picture != ~0ull && history.picture + 1 == picture;
+            history.previousClip = history.clip;
+            history.previousWorld = history.world;
+            history.clip = clip;
+            history.world = scope.world;
+            history.picture = picture;
+            history.valid = std::all_of(clip.begin(), clip.end(), [](float v) { return std::isfinite(v); }) &&
+                Inverse(clip, history.inverseClip);
+        }
+        else if (history.clip != clip || history.world != scope.world)
+            history.valid = false;  // ambiguous repeated instance: never guess which transform belongs here
+        if (!history.valid)
+            return DrawMotion::NoPrevious;
+        const PictureSnapshot* camera = pictures.Find(picture);
+        if (!history.previousValid || !camera || camera->entry.cut)
+            return DrawMotion::NoPrevious;
+        if (history.world == history.previousWorld)
+            return DrawMotion::Static;
+        reprojection = Multiply(history.inverseClip, history.previousClip);
+        if (!std::all_of(reprojection.begin(), reprojection.end(), [](float v) { return std::isfinite(v); }))
+            return DrawMotion::NoPrevious;
+        return DrawMotion::Moving;
+    }
+
     // A listed car's draws in the car's own space. A draw's clip is its model matrix times the
     // view-projection: clip = L * R * VP, R the car's matrix of the list (exact: the car's body
     // draws hold it, L the identity) and L the part's own (a wheel's, a mirror's, the body's).
@@ -634,8 +814,8 @@ namespace motionvectors
         std::vector<LocalPart> now, before;
     };
     inline std::array<std::unordered_map<uint32_t, LocalCar>, kViewCount> g_localCars;
-    // Set by the caller for a vertex shader that also draws scenery (trees, props): its parts only belong to a
-    // car when they are inside the car's box, matched before or not.
+    // Set by the caller for a vertex shader that also draws scenery (trees, smackables, props): its draws
+    // only belong to a car when the car's part-table buffers own them; no origin exception either.
     inline bool g_strictOwnership = false;
     // The vertex buffers of the draw being noted (guest physical, masked), set by the caller: a car whose part
     // table is known only owns the draws that use one of its buffers.
@@ -835,20 +1015,6 @@ namespace motionvectors
                         any = true;
                     }
                 }
-            // Matched ones first (the nearest L, the renderer's picture on a tie); then, for a part
-            // seen for the first time, the renderer's own picture and the nearest car, as long as it
-            // is inside the car's box (a car's parts are: the road's edge, a barrier or a sign that
-            // happens to be a few metres from it are not, and would take the car's motion).
-            // The part's place in metres along the car's axes (a car's matrix may carry a scale, which
-            // L's translation then has too: the box is in metres).
-            float metres[3];
-            for (int a = 0; a < 3; a++)
-            {
-                const float* row = &carWorld[a * 4];
-                metres[a] = ((w0[12] - carWorld[12]) * row[0] + (w0[13] - carWorld[13]) * row[1] + (w0[14] - carWorld[14]) * row[2]) / transform.axisLengths[a];
-            }
-            const float inBox = std::max({ std::fabs(metres[0] - vehicle.center[0]) - vehicle.half[0], std::fabs(metres[1] - vehicle.center[1]) - vehicle.half[1],
-                std::fabs(metres[2] - vehicle.center[2]) - vehicle.half[2] });
             if (c.k == 0 && c.distance < declinedDistance)
             {
                 declinedDistance = c.distance;
@@ -857,17 +1023,18 @@ namespace motionvectors
                 memcpy(declinedWorld, &w0[12], sizeof(declinedWorld));
                 memcpy(declinedCarPosition, &carWorld[12], sizeof(declinedCarPosition));
             }
-            // A car with a part table that does not list the draw's buffers may still own it (a traffic car's
-            // wheels are not in its table): only well inside its box, where scenery is not. A draw whose own
-            // origin is the vehicle's origin is that vehicle's part whatever its box says: the helicopter's
-            // parts are drawn from per-picture vertex data, well away from its model block, and its box (from
-            // fields that mean nothing for it) is too small to hold its rotor.
-            const float margin = c.owns == 0 ? 0.3f : 0.8f;
-            const bool atOrigin = c.distance < 0.5f;
+            // Only a draw that uses the car's own part-table buffers is a part of that car: proximity
+            // never grants ownership. The box-margin fallback this replaces let a prop or a smackable
+            // inside a passing car's box take the car's vector. The one exception is a draw whose own
+            // origin is the vehicle's origin (atOrigin, 0.5 m): the police helicopter's parts are drawn
+            // from per-picture vertex data well away from its model block, and its box (from fields
+            // that mean nothing for it) cannot hold its rotor. A wheel/prop shader (which also draws
+            // smackables, trees and props) never claims a draw by its origin alone: a prop at a car's
+            // origin in a collision is still not the car's part.
+            const bool atOrigin = !g_strictOwnership && c.distance < 0.5f;
             const float score = c.owns == 1 ? (any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance) :
-                staticInWorld || (c.owns == 0 && !(inBox < margin) && !atOrigin) || (g_strictOwnership && !(inBox < 0.8f) && !atOrigin) ? 1e8f :
-                any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) :
-                (atOrigin || (c.distance < 3.0f && inBox < margin) ? 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance : 1e8f);
+                staticInWorld || !atOrigin ? 1e8f :
+                any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance;
             if (score < chosenScore)
             {
                 chosenScore = score;

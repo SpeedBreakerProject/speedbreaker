@@ -12514,6 +12514,11 @@ void main()
             // while the draws keep the velocity variant and pipelines of the running game.
             color[3] = velocityFrozen ? HeldSceneVelocityTarget(depth->wide) : SceneVelocityTarget(depth->wide);
             const bool opaqueDraw = depthControl.z_write_enable && (s_regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) == 0x00010001;
+            // A smackable draw (a barrel, fence section, lightpost) is the one inside the ownership
+            // scope game/hfr.cpp's sorted-playback hook brackets around its draw packets.
+            const bool smackable = initiator.source_select == xenos::SourceSelect::kDMA &&
+                initiator.index_size == xenos::IndexFormat::kInt16 &&
+                motionvectors::SmackableScopeMatches(gpu::FrameCount(), dmaBase & 0x1FFFFFFF, count);
             if ((writeMask & 0xF) && color[0] && !(adoptedColor & 1) && (s_vs->info.constUsed[0] & 0xF) == 0xF)
             {
                 motionvectors::Matrix drawClip;
@@ -12531,9 +12536,11 @@ void main()
                     }
                 motionvectors::Matrix reprojection;
                 // The vertex shaders of a car's parts (the first 8 digits of their hash), and of what is drawn with
-                // them: the wheel shaders (580d1cb7, 4ad5b44a, abfb2daf) also draw trees and props, so they only
-                // get a car's vector inside the car's box. A draw whose buffers are in a listed car's part models
-                // is a car's whatever its shader; any other draw of another shader is not followed.
+                // them: the wheel shaders (580d1cb7, 4ad5b44a, abfb2daf) also draw smackables, trees and props, so
+                // their draws are a car's only when the car's part-table buffers own them (g_strictOwnership: no
+                // box or origin fallback), and a smackable's own scope is matched before the vehicle test anyway.
+                // A draw whose buffers are in a listed car's part models is a car's whatever its shader; any other
+                // draw of another shader is not followed.
                 constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d,
                     // The police helicopter's own parts (HeliRenderConn, drawn from per-picture vertex data so
                     // no car's model block holds them): seen only at its origin, which the ownership accepts.
@@ -12571,6 +12578,8 @@ void main()
                 // test: its own turn and pulse, not the camera's.
                 if (motionvectors::ArrowMotion(gpu::FrameCount(), drawClip, reprojection, pictures))
                     motion = motionvectors::DrawMotion::Moving;
+                else if (smackable)
+                    motion = motionvectors::NoteSmackableDraw(gpu::FrameCount(), s_vs->hash, dmaBase & 0x1FFFFFFF, count, drawClip, reprojection, pictures);
                 else if (vehiclePart && !skeletalDraw)
                     motion = motionvectors::NoteDraw(gpu::FrameCount(), meshKey, drawClip, reprojection, pictures);
                 if (skeletalDraw)
