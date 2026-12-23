@@ -49,6 +49,8 @@ it's built into the game).
 - Windows: an install into a folder you choose now puts a SpeedBreaker shortcut to SpeedBreaker.exe
   in it, and the last installer page says where SpeedBreaker.exe is, with a button for a desktop
   shortcut (#141).
+- Mac: Cmd+, opens and closes the settings again. Since v0.2.0 one press did both at once, so
+  nothing seemed to happen.
 - A game copy set up by hand (game/files, or Documents/game/files on iPhone and iPad) with files
   missing or cut short is no longer started, where it crashed: the game says the copy is incomplete
   and the log names the files.

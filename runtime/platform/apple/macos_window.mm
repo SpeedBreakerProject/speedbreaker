@@ -20,15 +20,27 @@
 - (void)openSettings:(id)sender;
 @end
 
+// Whether the game has the Cmd+, press itself (ui.cpp's ProcessEvent).
+static bool GameHasCmdComma()
+{
+    SDL_Event events[64];
+    int count = SDL_PeepEvents(events, 64, SDL_PEEKEVENT, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_DOWN);
+    for (int i = 0; i < count; i++)
+        if (events[i].key.key == SDLK_COMMA && (events[i].key.mod & SDL_KMOD_GUI))
+            return true;
+    return false;
+}
+
 @implementation SpeedBreakerMenuHandler
 - (void)openSettings:(id)sender
 {
-    // Cmd+, is the item's key equivalent: with an action, AppKit takes the
-    // key for the item and the game no longer sees it (ui.cpp's own Cmd+,
-    // stays for when the item isn't found). Held down, the key repeats, and
-    // AppKit sends this for each repeat: only the press toggles, as in ui.cpp.
+    // For a click on the item. Cmd+, is its key equivalent, so AppKit sends
+    // this for the key too, but SDL has put the key in the game's queue by
+    // then: acting on both opened the settings and closed them again at once.
+    // The item takes the key only when the game doesn't have it as Cmd+, (a
+    // keyboard layout SDL reads differently), and not for its repeats.
     NSEvent* event = NSApp.currentEvent;
-    if (event.type == NSEventTypeKeyDown && event.isARepeat)
+    if (event.type == NSEventTypeKeyDown && (event.isARepeat || GameHasCmdComma()))
         return;
     ui::ToggleSettings();
 }
