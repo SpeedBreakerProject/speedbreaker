@@ -1,0 +1,1483 @@
+// SpeedBreaker tests. GPL-3.0-or-later (see COPYING).
+#include <gpu/motion_vectors.h>
+#include <gpu/motion_blur_pause.h>
+#include <game/pause_menu_signal.h>
+#include <game/skeletal_motion.h>
+#include <gpu/skeletal_vectors.h>
+#include <cassert>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+
+static void CheckSkeletalHistory()
+{
+    using namespace skeletal_vectors;
+    History history;
+    Sample sample;
+    sample.id = { 1, 0x2000, 0x3000, 0x4000, 0x5000, 48, {} };
+    sample.palette[0] = 123;
+    uint32_t constants[256 * 4]{};
+    constants[9 * 4] = 123;
+    Constants previous;
+    ViewState view{};
+    auto draw = [&](uint64_t picture, bool cut = false) {
+        return history.DrawPrevious(picture, 0x5000, 48, constants, view, cut, previous);
+    };
+    history.Submit(10, sample);
+    assert(draw(10) == MatchResult::NoHistory);
+    constants[0] = 42;
+    history.Submit(11, sample);
+    assert(draw(11) == MatchResult::Matched && previous[0] == 0);
+    assert(draw(11, true) == MatchResult::Cut);
+    auto other = sample;
+    other.id.lifetime = 2;
+    history.Submit(11, other);
+    assert(draw(11) == MatchResult::Ambiguous);
+    history.Submit(12, sample);
+    assert(draw(12) == MatchResult::Ambiguous);
+    history.Submit(13, sample);
+    assert(draw(13) == MatchResult::Matched);
+    history.Submit(14, sample);
+    view[0] = 1;
+    assert(draw(14) == MatchResult::ViewChanged);
+    history.Submit(16, sample);
+    assert(draw(16) == MatchResult::NoHistory);
+
+    skeletal_motion::Lifetimes lifetimes;
+    const uint64_t first = lifetimes.Begin(0x2000);
+    assert(first && !lifetimes.Find(0x2000));
+    assert(lifetimes.Commit(0x2000, first));
+    assert(lifetimes.Retire(0x2000) == first);
+    const uint64_t second = lifetimes.Begin(0x2000);
+    assert(second != first && !lifetimes.Commit(0x2000, first));
+    assert(lifetimes.Commit(0x2000, second));
+    assert(skeletal_motion::QueueMatch(12, 13, 4000, 0x2000, 0x3000, 0x2000, 0x3000, 0x4000));
+    assert(!skeletal_motion::QueueMatch(12, 14, 4000, 0x2000, 0x3000, 0x2000, 0x3000, 0x4000));
+}
+
+static void CheckPauseMenuSignals()
+{
+    game::PauseMenuSignal signal;
+    assert(!signal.Enabled());
+    assert(!signal.Apply(true, 0, 1));
+    assert(signal.Snapshot() == game::PauseMenuState{});
+    signal.SetEnabled(true);
+    const uint64_t enabledEvent = signal.Snapshot().event;
+    assert(!signal.Apply(false, 0, 1));  // a loading/error pause is not a pause-menu request
+    assert(!signal.Snapshot().paused);
+    assert(!signal.Apply(true, 0, 0));  // suppressed/out-of-game package operations do not pause
+    assert(!signal.Apply(true, 1, 1));  // an existing pause request is not a new menu pause
+    assert(!signal.Snapshot().paused);
+    assert(!signal.Apply(false, 1, 0));
+    assert(signal.Apply(true, 0, 1));
+    assert(signal.Snapshot().paused && signal.Snapshot().event == enabledEvent + 1);
+    assert(!signal.Apply(true, 1, 1));  // switching nested menus must not signal twice
+    assert(!signal.Apply(false, 1, 2));  // nested frontend requests prolong the pause
+    assert(!signal.Apply(false, 2, 1));
+    assert(signal.Snapshot().paused && signal.Snapshot().event == enabledEvent + 1);
+    assert(signal.Apply(false, 1, 0));
+    assert(!signal.Snapshot().paused && signal.Snapshot().event == enabledEvent + 2);
+    assert(!signal.Apply(false, 0, 0));
+    assert(signal.Apply(true, 0, 1));
+    assert(!signal.Apply(false, 1, 2));
+    assert(signal.Apply(false, 2, 0));  // frontend reset, including restart/quit paths
+    assert(!signal.Snapshot().paused && signal.Snapshot().event == enabledEvent + 4);
+    assert(signal.Apply(true, 0, 1));
+    const uint64_t pausedEvent = signal.Snapshot().event;
+    signal.SetEnabled(false);
+    assert(!signal.Enabled());
+    assert(signal.Snapshot() == game::PauseMenuState{});
+    assert(!signal.Apply(false, 1, 0));
+    assert(!signal.Apply(true, 0, 1));
+    signal.SetEnabled(true);
+    assert(!signal.Snapshot().paused && signal.Snapshot().event > pausedEvent);
+    const auto reenabled = signal.Snapshot();
+    signal.SetEnabled(true);
+    assert(signal.Snapshot() == reenabled);
+    assert(!signal.Apply(true, 0, 1, pausedEvent));  // a hook straddling a mode change cannot apply its old request
+    assert(signal.Snapshot() == reenabled);
+    assert(signal.Apply(true, 0, 1, reenabled.event));
+}
+
+static void CheckPausePictureSnapshots()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    game::PauseMenuSignal signal;
+    signal.SetEnabled(true);
+    game::PauseMenuState state;
+    g_guestPictures.store(300);
+    assert(!LookupPauseMenu(300, state));
+    Publish(identity, identity, {}, false, signal.Snapshot());
+    const auto unpaused = signal.Snapshot();
+    assert(signal.Apply(true, 0, 1));
+    const auto paused = signal.Snapshot();
+
+    // A newer event must not relabel an already prepared picture, even on republish.
+    Publish(identity, identity, {}, false, paused);
+    assert(LookupPauseMenu(300, state) && state == unpaused);
+    for (int i = 0; i < 9; ++i)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, {}, false, signal.Snapshot());
+    }
+    assert(signal.Apply(false, 1, 0));
+    const auto resumed = signal.Snapshot();
+    Publish(identity, identity, {}, false, resumed);
+    assert(LookupPauseMenu(309, state) && state == paused);
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, resumed);
+
+    // Simulate delayed command processing after the frontend has already resumed.
+    assert(LookupPauseMenu(300, state) && state == unpaused);
+    for (uint64_t picture = 301; picture <= 309; ++picture)
+        assert(LookupPauseMenu(picture, state) && state == paused);
+    assert(LookupPauseMenu(310, state) && state == resumed);
+    Entry entry;
+    assert(LookupEntry(301, entry) && entry.pauseMenu == paused);
+    assert(LookupEntry(310, entry) && entry.pauseMenu == resumed);
+
+    assert(signal.Apply(true, 0, 1));
+    const auto longPause = signal.Snapshot();
+    for (size_t i = 0; i < g_entries.size() * 2; ++i)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, {}, false, signal.Snapshot());
+        assert(LookupPauseMenu(g_guestPictures.load(), state) && state == longPause);
+    }
+    assert(!LookupPauseMenu(310, state));
+    assert(state == game::PauseMenuState{});  // an overwritten record is unknown, not newer pause data
+}
+
+static void CheckPausedBlur()
+{
+    using namespace motionvectors;
+    BlurPause hold;
+    assert(!hold.CanSampleImage(50, ~0ull));
+    assert(!hold.CanSampleImage(~0ull, ~0ull));
+    assert(!hold.CanSampleImage(50, 49));
+    assert(!hold.CanSampleImage(50, 51));
+    assert(hold.CanSampleImage(50, 50));
+    BlurMotion source;
+    source.picture = 50;
+    source.cut = false;
+    source.pauseMenu = { false, 1 };
+    source.reprojection[12] = 0.0125f;
+    source.nitrous = true;
+    source.carSpeed = 42.0f;
+    // Running pictures are never held and never captured: the pause is taken on its first paused picture.
+    assert(!hold.BeginPicture(50, &source, 49, false));
+    hold.Capture(source, 49);
+    assert(hold.Snapshot().picture == ~0ull);  // camera and image must belong to the same picture
+    hold.Capture(source, 50);
+    assert(hold.Snapshot().picture == ~0ull);
+    // First paused picture (51): frozen geometry, its own motion and its own velocity image (written
+    // during this picture). It is not held yet; that motion and image are kept as the pause candidate.
+    BlurMotion paused = source;
+    paused.picture = 51;
+    paused.pauseMenu = { true, 2 };
+    paused.reprojection[12] = 0.02f;
+    hold.BeginPicture(51, &paused, 50, false);  // not held: this picture writes its own vectors
+    assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
+    hold.Capture(paused, 50);  // its image is 51, not 50: not a candidate
+    assert(hold.Snapshot().picture == ~0ull);
+    hold.Capture(paused, 51);
+    assert(hold.Snapshot().picture == 51);
+    assert(hold.CanSampleImage(51, 51));  // first paused picture still samples its own vectors
+    // Second paused picture (52): held on picture 51's motion and image, not on the last running one.
+    paused.picture = 52;
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    assert(hold.Holding() && hold.Snapshot().picture == 51);
+    float constants[kSlots * 4];
+    VelocityConstants(hold.Snapshot(), constants);
+    assert(constants[12] == 0.02f && constants[16] == 1.0f && constants[18] == 42.0f);
+    assert(hold.CanSampleImage(52, 51) && !hold.CanSampleImage(52, 50));
+    for (uint64_t picture = 53; picture < 200; ++picture)
+    {
+        paused.picture = picture;
+        assert(!hold.BeginPicture(picture, &paused, 51, false));
+        hold.Capture(paused, 51);
+        assert(hold.Holding() && hold.Snapshot().picture == 51);
+        assert(hold.CanSampleImage(picture, 51));
+    }
+    // Resume (200): the hold ends; the running picture samples its own vectors again.
+    paused.picture = 200;
+    paused.pauseMenu = { false, 3 };
+    assert(hold.BeginPicture(200, &paused, 51, false));
+    assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
+    hold.Capture(paused, 200);
+    assert(hold.Snapshot().picture == ~0ull);
+    // Pause again (201): the candidate is the new first paused picture's motion (here stationary,
+    // reprojection 0, nitrous off), replacing the old pause, and is held from picture 202.
+    paused.picture = 201;
+    paused.pauseMenu = { true, 4 };
+    paused.reprojection[12] = 0.0f;
+    paused.nitrous = false;
+    hold.BeginPicture(201, &paused, 200, false);
+    assert(!hold.Holding());
+    hold.Capture(paused, 201);
+    paused.picture = 202;
+    assert(hold.BeginPicture(202, &paused, 201, false));
+    assert(hold.Holding() && hold.Snapshot().picture == 201);
+    VelocityConstants(hold.Snapshot(), constants);
+    assert(constants[12] == 0.0f && constants[16] == 0.0f);
+
+    auto seed = [&] {
+        hold.Reset();
+        paused = source;
+        paused.picture = 51;
+        paused.pauseMenu = { true, 2 };
+        hold.BeginPicture(51, &paused, 50, false);
+        hold.Capture(paused, 51);
+        assert(hold.Snapshot().picture == 51 && !hold.Holding());
+        paused.picture = 52;
+    };
+    // The hold begins on picture 52 from picture 51's snapshot and image; every rejection resets it.
+    seed();
+    hold.BeginPicture(52, nullptr, 51, false);
+    assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
+    paused.picture = 53;
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(!hold.Holding());  // metadata returning cannot resurrect an old field mid-pause
+    seed();
+    hold.BeginPicture(52, &paused, 51, true);
+    assert(!hold.Holding());  // raw consumers must receive current-picture vectors
+    seed();
+    hold.BeginPicture(52, &paused, 50, false);
+    assert(!hold.Holding());  // the held image must be the candidate's picture
+    seed();
+    paused.cut = true;
+    hold.BeginPicture(52, &paused, 51, false);
+    assert(!hold.Holding());
+    seed();
+    paused.view[12] = 20.0f;
+    hold.BeginPicture(52, &paused, 51, false);
+    assert(!hold.Holding());  // a camera change between the paused pictures invalidates the hold
+    seed();
+    paused.pauseMenu.event = 4;
+    hold.BeginPicture(52, &paused, 51, false);
+    assert(!hold.Holding());  // off/on or missed pause transitions cannot reuse a candidate
+    seed();
+    paused.picture = 53;
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(!hold.Holding());  // a gap between the candidate picture and this one
+    seed();
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    paused.picture = 53;
+    paused.pauseMenu.event += 2;
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(!hold.Holding());
+    seed();
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    assert(hold.CanSampleImage(52, 51));
+    assert(!hold.CanSampleImage(52, 50));
+    assert(!hold.CanSampleImage(53, 51));  // a hold must be validated for each new picture
+    paused.picture = 53;
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(hold.CanSampleImage(53, 51));
+    paused.picture = 54;
+    paused.pauseMenu = { false, 3 };
+    hold.BeginPicture(54, &paused, 51, false);
+    assert(!hold.CanSampleImage(54, 51));
+    assert(hold.CanSampleImage(54, 54));  // current vectors recover immediately after resume
+    seed();
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    hold.Reset();  // render-scale/mode reset
+    assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
+    assert(!hold.CanSampleImage(52, 51));
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(!hold.Holding());
+    seed();
+    hold.NoteWrite();  // a scene draw after the blur invalidates that image/constant pairing
+    hold.BeginPicture(52, &paused, 51, false);
+    assert(!hold.Holding());
+}
+
+static void CheckVehicleSnapshots()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    Vehicle vehicle;
+    vehicle.id = 42;
+    vehicle.world[0] = 2.0f;
+    vehicle.world[5] = 1.5f;
+    vehicle.world[10] = 0.75f;
+    vehicle.world[12] = 10.0f;
+    vehicle.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x1000, 0x2000 });
+    const Matrix before = vehicle.world;
+    g_guestPictures.store(200);
+    Publish(identity, identity, { vehicle }, false, {});
+    LookupPictures(200);
+
+    NoteGuestSwap();
+    vehicle.world[12] = 11.0f;
+    Publish(identity, identity, { vehicle }, false, {});
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x1008;
+    Matrix reprojection, inverseClip;
+    const PictureCache& pictures = LookupPictures(201);
+    assert(AnyCarOwnsDraw(201, pictures));
+    assert(NoteDraw(201, 123, vehicle.world, reprojection, pictures) == DrawMotion::Moving);
+    assert(Inverse(vehicle.world, inverseClip));
+    assert(reprojection == Multiply(inverseClip, before));
+    const uint64_t serial = pictures.Find(201)->entry.serial;
+    assert(LookupPictures(201).Find(201)->entry.serial == serial);
+
+    // A repeated view setup must refresh both the vehicle inverse and the VP inverse,
+    // as well as ownership; the previous picture must keep its original matrices.
+    // (The car's step and the projection change stay plausible: a reprojection that moves a
+    // part across the picture is not a car's motion and is refused.)
+    Matrix vp = identity;
+    vp[0] = vp[5] = 1.02f;
+    vehicle.world[12] = 10.05f;
+    vehicle.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x3000, 0x4000 });
+    Publish(identity, vp, { vehicle }, false, {});
+    const Matrix clip = Multiply(vehicle.world, vp);
+    LookupPictures(201);
+    assert(pictures.Find(201)->entry.serial != serial);
+    assert(!AnyCarOwnsDraw(201, pictures));
+    g_drawBuffers[0] = 0x3008;
+    assert(AnyCarOwnsDraw(201, pictures));
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Moving);
+    assert(Inverse(clip, inverseClip));
+    const Matrix expected = Multiply(inverseClip, before);
+    assert(reprojection == expected);
+
+    const Matrix world = vehicle.world;
+    vehicle.world = {};
+    Publish(identity, vp, { vehicle }, false, {});
+    LookupPictures(201);
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Static);
+    vehicle.world = world;
+    Publish(identity, {}, { vehicle }, false, {});
+    LookupPictures(201);
+    assert(!pictures.Find(201)->valid);
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Static);
+    Publish(identity, vp, { vehicle }, false, {});
+    LookupPictures(201);
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::Moving);
+    assert(reprojection == expected);
+
+    // Reusing the guest's ring slots must invalidate cached snapshots, including
+    // the previous picture used to reproject a matched part.
+    g_guestPictures.store(216);
+    Publish(identity, identity, {}, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    LookupPictures(201);
+    assert(!pictures.Find(200) && !pictures.Find(201));
+    assert(!AnyCarOwnsDraw(201, pictures));
+    assert(NoteDraw(201, 123, clip, reprojection, pictures) == DrawMotion::NotClip);
+
+    // A match that would displace the picture across the screen is not a part of the car: scenery that a
+    // car's block was taken to own must keep the camera's motion, not the car's.
+    Vehicle fast;
+    fast.id = 99;
+    fast.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x7000, 0x8000 });
+    fast.world[12] = -30.0f;
+    g_guestPictures.store(500);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x7008;
+    Publish(identity, identity, { fast }, false, {});
+    NoteGuestSwap();
+    fast.world[12] = 30.0f;  // 60 m in one picture
+    Publish(identity, identity, { fast }, false, {});
+    Matrix drawn;
+    assert(NoteDraw(501, 9, fast.world, drawn, LookupPictures(501)) == DrawMotion::Static);
+    fast.world[12] = 0.0f;
+    NoteGuestSwap();
+    Publish(identity, identity, { fast }, false, {});
+    fast.world[12] = 0.5f;
+    NoteGuestSwap();
+    Publish(identity, identity, { fast }, false, {});
+    assert(NoteDraw(503, 9, fast.world, drawn, LookupPictures(503)) == DrawMotion::Moving);
+
+    // A wheel's local matrix turns about its hub from picture to picture. At the far corner of the clip
+    // volume that turn alone would move the picture across the screen, so the gate must judge the car's
+    // step (which here is 10 cm), not the wheel's own turn: the wheel keeps the car's motion.
+    Vehicle car;
+    car.id = 77;
+    car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x9000, 0xA000 });
+    car.world[12] = 5.0f;
+    auto wheel = [](float degrees) {
+        Matrix l = Identity();
+        l[12] = 1.2f;  // the hub
+        l[13] = 0.3f;
+        const float a = degrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+        l[0] = c; l[1] = s;
+        l[4] = -s; l[5] = c;
+        return l;
+    };
+    g_guestPictures.store(600);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x9008;
+    Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
+    NoteGuestSwap();
+    Publish(identity, identity, { car }, false, {});
+    assert(NoteDraw(601, 9, Multiply(wheel(0.0f), car.world), drawn, LookupPictures(601)) == DrawMotion::Moving);
+    NoteGuestSwap();
+    car.world[12] = 5.1f;  // 10 cm step
+    Publish(identity, identity, { car }, false, {});
+    assert(NoteDraw(602, 9, Multiply(wheel(20.0f), car.world), drawn, LookupPictures(602)) == DrawMotion::Moving);
+
+    // A cutscene's camera stands still while its cars drive through the shot: about a metre a picture
+    // (200 km/h at 60 Hz) with a couple of degrees of yaw. The gate is in metres and degrees, so such a
+    // car keeps its own motion. A picture corner is a point a metre in front of the camera, where that
+    // same step reads 1.5-4 NDC: the corner test of 1 NDC refused the two driving cars of the opening
+    // career cutscene's sixth shot on most pictures, and they flickered between their own vector and
+    // the camera's until the next shot cut the camera.
+    {
+        Matrix vp{};
+        vp[0] = vp[5] = 1.7f;  // the picture's scale: a view of about sixty degrees
+        vp[11] = 1.0f;         // clip w = depth
+        vp[14] = 1.0f;         // clip z = near plane: ndc z = 1 / depth
+        auto carAt = [](float x, float z, float yawDegrees) {
+            const float a = yawDegrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+            Matrix m = Identity();
+            m[0] = c; m[2] = s;
+            m[8] = -s; m[10] = c;
+            m[12] = x; m[14] = z;
+            return m;
+        };
+        // Also a kilometre out from the map origin, where the car's yaw turns its position around the
+        // origin too: the translation of inverse(now) * before read 15 m for that 0.8 degree turn and
+        // refused every turning car.
+        Vehicle driving;
+        driving.id = 55;
+        driving.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xB000, 0xC000 });
+        driving.world = carAt(1076.0f, 30.0f, 170.0f);
+        g_guestPictures.store(700);
+        g_drawBufferCount = 1;
+        g_drawBuffers[0] = 0xB008;
+        Publish(identity, vp, { driving }, false, {});  // the ring's first picture is a cut: nothing is recorded
+        NoteGuestSwap();
+        for (int i = 0; i < 4; i++)
+        {
+            driving.world = carAt(1076.0f + 0.93f * float(i + 1), 30.0f - 0.15f * float(i + 1), 170.0f + 2.0f * float(i + 1));
+            Publish(identity, vp, { driving }, false, {});
+            const uint64_t picture = g_guestPictures.load();
+            assert(NoteDraw(picture, 9, Multiply(driving.world, vp), drawn, LookupPictures(picture)) == DrawMotion::Moving);
+            NoteGuestSwap();
+        }
+        // A scripted placement (a 318 m step) is still refused.
+        driving.world = carAt(1076.0f + 0.93f * 5.0f + 318.0f, 30.0f - 0.15f * 5.0f, 180.0f);
+        Publish(identity, vp, { driving }, false, {});
+        assert(NoteDraw(g_guestPictures.load(), 9, Multiply(driving.world, vp), drawn, LookupPictures(g_guestPictures.load())) == DrawMotion::Static);
+        // A slow picture covering fifteen simulation steps, in which a car at road speed crosses 10 m
+        // (a cutscene picture did, and the fixed 6 m a picture refused it for six pictures). The limit
+        // scales with the steps; the same 10 m over one step is still a placement.
+        NoteGuestSwap();
+        double worldStep = 100.0;
+        Publish(identity, vp, { driving }, false, {}, 0, worldStep);
+        NoteGuestSwap();
+        worldStep += 15.0;
+        driving.world = carAt(1076.0f + 0.93f * 5.0f + 318.0f + 10.0f, 30.0f - 0.15f * 5.0f, 186.0f);
+        Publish(identity, vp, { driving }, false, {}, 0, worldStep);
+        assert(NoteDraw(g_guestPictures.load(), 9, Multiply(driving.world, vp), drawn, LookupPictures(g_guestPictures.load())) == DrawMotion::Moving);
+        NoteGuestSwap();
+        worldStep += 1.0;
+        driving.world = carAt(1076.0f + 0.93f * 5.0f + 318.0f + 20.0f, 30.0f - 0.15f * 5.0f, 192.0f);
+        Publish(identity, vp, { driving }, false, {}, 0, worldStep);
+        assert(NoteDraw(g_guestPictures.load(), 9, Multiply(driving.world, vp), drawn, LookupPictures(g_guestPictures.load())) == DrawMotion::Static);
+    }
+}
+
+static void CheckIndependentViews()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    Matrix top = identity, bottom = identity;
+    g_guestPictures.store(400);
+    Publish(identity, top, {}, false, {}, 0);
+    Publish(identity, bottom, {}, true, {}, 1);
+    NoteGuestSwap();
+    top[12] = 0.01f;
+    bottom[13] = -0.02f;
+    Publish(identity, top, {}, false, {}, 0);
+    Publish(identity, bottom, {}, true, {}, 1);
+    CameraMotion first, second;
+    assert(LookupCameraMotion(401, first, 0) && !first.cut);
+    assert(LookupCameraMotion(401, second, 1) && !second.cut);
+    assert(first.reprojection == Reprojection(top, identity));
+    assert(second.reprojection == Reprojection(bottom, identity));
+    BlurMotion blur;
+    assert(LookupBlurMotion(401, blur, 1) && blur.nitrous);
+    assert(LookupPictures(401, 0).Find(401)->entry.viewProjection == top);
+    assert(LookupPictures(401, 1).Find(401)->entry.viewProjection == bottom);
+
+    // A view absent for a picture must not acquire either stale or other-view motion.
+    NoteGuestSwap();
+    Publish(identity, top, {}, false, {}, 0);
+    assert(!LookupCameraMotion(402, second, 1));
+    NoteGuestSwap();
+    Publish(identity, bottom, {}, false, {}, 1);
+    assert(LookupCameraMotion(403, second, 1) && second.cut);
+    assert(second.reprojection == identity);
+    assert(!LookupCameraMotion(403, second, 2));
+
+    Vehicle car;
+    car.id = 73;
+    car.world[12] = 10.0f;
+    car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x1000, 0x2000 });
+    const Matrix before = car.world;
+    g_guestPictures.store(410);
+    Publish(identity, identity, { car }, false, {}, 0);
+    Publish(identity, bottom, { car }, false, {}, 1);
+    NoteGuestSwap();
+    car.world[12] = 11.0f;
+    Publish(identity, identity, { car }, false, {}, 0);
+    Publish(identity, bottom, { car }, false, {}, 1);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x1008;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        const Matrix vp = i == 0 ? identity : bottom;
+        const Matrix clip = Multiply(car.world, vp);
+        Matrix inverseClip, result;
+        assert(Inverse(clip, inverseClip));
+        assert(NoteDraw(411, 456, clip, result, LookupPictures(411, i)) == DrawMotion::Moving);
+        assert(result == Multiply(inverseClip, Multiply(before, vp)));
+    }
+}
+
+static void CheckUnevenPacing()
+{
+    using namespace motionvectors;
+    // How many simulation steps a picture covers: unknown (-1) is one, and a counter that restarted
+    // (a race, a load) or a stall is one too; two pictures of one step are half each.
+    assert(StepCount(-1.0, 5.0) == 1.0f && StepCount(5.0, -1.0) == 1.0f);
+    assert(StepCount(5.0, 4.0) == 1.0f);
+    assert(StepCount(8.0, 5.0) == 3.0f);
+    assert(StepCount(5.0, 5.0) == 0.5f);
+    assert(StepCount(4.0, 5.0) == 1.0f);   // the counter restarted
+    assert(StepCount(100.0, 5.0) == 1.0f);  // a stall, not a picture
+    // A car's motion limit scales by the raw steps between its two pictures, slow pictures past eight
+    // included, bounded so a stall cannot pass any placement.
+    assert(PictureSteps(10.0, 5.0) == 5.0f);
+    assert(PictureSteps(115.0, 100.0) == 15.0f);
+    assert(PictureSteps(5.0, 5.0) == 1.0f);  // frozen counter (a cutscene) with no time: one step
+    assert(PictureSteps(4.0, 5.0) == 1.0f);
+    assert(PictureSteps(-1.0, 5.0) == 1.0f);
+    assert(PictureSteps(1000.0, 5.0) == 32.0f);
+    // A cutscene freezes the step counter, so the time between pictures gives the steps (a 30 fps
+    // picture covers 2 steps; the gate then allows 12 m / 120 deg there instead of 3 m / 30 deg).
+    assert(std::fabs(PictureSteps(0.0, 0.0, 10.0 / 30.0, 10.0 / 30.0 - 1.0 / 30.0) - 2.0f) < 0.01f);
+    assert(std::fabs(PictureSteps(0.0, 0.0, 10.0 + 1.0 / 60.0, 10.0) - 1.0f) < 0.01f);
+    assert(PictureSteps(0.0, 0.0, 10.0 + 0.007, 10.0) == 1.0f);  // jitter never shrinks below one step
+    assert(PictureSteps(0.0, 0.0, 33.0, 1.0) == 32.0f);
+
+    // A camera moving at a steady 1 m a step, its pictures drawn every step or with steps skipped
+    // (the game raises its render skip under load, so a picture then covers three steps and three
+    // metres) and at a tenth of that (so the spike rule is quiet): neither is a cut, and the raw
+    // step is the picture's own, because the intervals differ but the speed does not. The reprojection
+    // the blur uses is the temporal blend of the last pictures' steps (Publish): it moves partway to
+    // each picture's step and settles on the average speed instead of following the three-times swing.
+    g_guestPictures.store(1000);
+    {
+        const Matrix view = Identity();
+        Publish(view, view, {}, false, {}, 0, 0.0);
+    }
+    double worldStep = 0.0;
+    float metres = 0.0f;
+    float previousSmoothed = 0.0f;
+    float rawSum = 0.0f, smoothedSum = 0.0f;
+    for (int i = 1; i <= 10; i++)
+    {
+        const float steps = (i % 2) ? 3.0f : 1.0f;  // 3,1,3,1...: 30 and 60 pictures a second
+        metres += 0.01f * steps;
+        worldStep += double(steps);
+        Matrix view = Identity();
+        view[12] = metres;
+        NoteGuestSwap();
+        Publish(view, view, {}, false, {}, 0, worldStep);
+        const uint64_t picture = g_guestPictures.load();
+        CameraMotion camera;
+        assert(LookupCameraMotion(picture, camera));
+        assert(!camera.cut);  // the same speed in more steps is not a jump
+        const float actual = camera.reprojection[12];
+        assert(std::fabs(std::fabs(actual) - 0.01f * steps) < 1e-5f);
+        const float smoothed = LookupSmoothed(picture)[12];
+        // The blend moves from the previous smoothed value towards this picture's actual step, by
+        // a fraction of the distance.
+        assert((smoothed - previousSmoothed) * (actual - previousSmoothed) >= 0.0f);
+        assert(std::fabs(smoothed - previousSmoothed) <= std::fabs(actual - previousSmoothed) + 1e-6f);
+        previousSmoothed = smoothed;
+        rawSum += actual;
+        smoothedSum += smoothed;
+    }
+    // Over the ten pictures the blend keeps the average speed, not the alternating 3x steps.
+    assert(std::fabs(smoothedSum - rawSum) / 10.0f < 5e-3f);
+
+    // The same distance declared as one step is a jump: the scaling is what tells them apart.
+    // (The view-projection stays put here, so only the physical jump can cut: 12 m in three steps
+    // is 4 m a step and passes, 12 m in one step is over the 8 m a picture limt.)
+    g_guestPictures.store(2000);
+    worldStep = 100.0;
+    {
+        Matrix view = Identity();
+        Publish(view, view, {}, false, {}, 0, worldStep);
+    }
+    NoteGuestSwap();
+    worldStep += 3.0;
+    {
+        Matrix view = Identity();
+        view[12] = 12.0f;  // 12 m over three steps
+        Publish(view, Identity(), {}, false, {}, 0, worldStep);
+        CameraMotion camera;
+        assert(LookupCameraMotion(g_guestPictures.load(), camera));
+        assert(!camera.cut);
+    }
+    NoteGuestSwap();
+    worldStep += 1.0;
+    {
+        Matrix view = Identity();
+        view[12] = 24.0f;  // 12 m over one step
+        Publish(view, Identity(), {}, false, {}, 0, worldStep);
+        CameraMotion camera;
+        assert(LookupCameraMotion(g_guestPictures.load(), camera));
+        assert(camera.cut);
+    }
+}
+
+// A camera change is a new camera, whose motion the old baseline knows nothing about. A cutscene
+// shot tracks at 1.5 m a picture after a near-static shot: that is far more than ten times the old
+// baseline, and while a picture the spike rule refuses does not update the baseline, every picture
+// of the shot was refused and the shot stayed a cut for its whole length. Its first picture sets
+// the new baseline (the picture of the camera change is the cut) and the rest is the shot's motion.
+static void CheckNewCameraBaseline()
+{
+    using namespace motionvectors;
+    g_guestPictures.store(5000);
+    double worldStep = 1000.0;
+    auto publish = [&](float x) {
+        Matrix view = Identity();
+        view[12] = x;
+        Publish(view, view, {}, false, {}, 0, worldStep);
+        const uint64_t picture = g_guestPictures.load();
+        NoteGuestSwap();
+        worldStep += 1.0;
+        return picture;
+    };
+    CameraMotion camera;
+    publish(0.0f);  // the ring's first picture: nothing before it
+    uint64_t still = 0;
+    for (int i = 0; i < 30; i++)
+        still = publish(0.0f);  // a still camera: the baseline settles to its floor
+    assert(LookupCameraMotion(still, camera) && !camera.cut);
+
+    const uint64_t changed = publish(60.0f);  // the camera is 60 m away: a cut
+    assert(LookupCameraMotion(changed, camera) && camera.cut);
+
+    float x = 60.0f;
+    for (int i = 0; i < 10; i++)
+    {
+        x += 1.5f;  // the new camera tracks at 1.5 m a picture
+        const uint64_t picture = publish(x);
+        assert(LookupCameraMotion(picture, camera));
+        assert(!camera.cut);  // the shot's own motion, not a spike
+    }
+}
+
+// Which car a part of a car belongs to, when the cars of its model are within reach of it. The
+// engine's list is in the order the cars were made, so a part's place in it says nothing about which
+// of them it is drawn at, and twelve of a jam's cars of one model (which owns the same buffers) are
+// enough to fill a list taken in that order: the part must still find its own car.
+static void CheckVehiclePartOwnership()
+{
+    using namespace motionvectors;
+    auto at = [](float x, float y, float z) {
+        Matrix m = Identity();
+        m[12] = x;
+        m[13] = y;
+        m[14] = z;
+        return m;
+    };
+    const auto model = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x800, 0x2000 });
+    auto addCar = [](PictureCache& cache, uint64_t frame, uint32_t id, const Matrix& world, std::shared_ptr<const std::vector<uint32_t>> buffers) {
+        PictureSnapshot& p = cache.pictures[frame % cache.pictures.size()];
+        if (p.entry.picture != frame)
+        {
+            p = PictureSnapshot{};
+            p.entry.picture = frame;
+            p.valid = true;
+        }
+        Vehicle v;
+        v.id = id;
+        v.world = world;
+        v.buffers = std::move(buffers);
+        p.entry.vehicles.push_back(v);
+        VehicleTransform transform{};
+        assert(Inverse(world, transform.inverseWorld));
+        transform.axisLengths[0] = transform.axisLengths[1] = transform.axisLengths[2] = 1.0f;
+        transform.valid = true;
+        p.vehicles.push_back(transform);
+    };
+    auto still = [](const Matrix& reprojection) {
+        return std::fabs(reprojection[12]) < 1e-3f && std::fabs(reprojection[13]) < 1e-3f && std::fabs(reprojection[14]) < 1e-3f;
+    };
+    g_drawBuffers[0] = 0x1000;
+    g_drawBufferCount = 1;
+
+    // Fourteen cars of one model around the part (two rows of seven, all inside the eight metres a
+    // part of a car can be from it), all of them moving, listed before the car the part is drawn at.
+    // Nothing but the part's distance to each of them says which is its own, and its own is still.
+    {
+        PictureCache cache;
+        cache.viewIndex = 0;
+        for (const uint64_t frame : { 99ull, 100ull })
+        {
+            const float moved = frame == 99 ? 0.0f : 0.5f;
+            for (int i = 0; i < 14; i++)
+                addCar(cache, frame, uint32_t(100 + i), at(1.0f + float(i % 7) + moved, i < 7 ? 2.0f : -2.0f, 0.0f), model);
+            addCar(cache, frame, 50, at(0.0f, 0.0f, 0.0f), model);
+        }
+        Matrix reprojection;
+        assert(VehicleLocalMotion(100, 0x5000, at(0.4f, 0.0f, 0.0f), reprojection, cache));
+        assert(still(reprojection));
+    }
+    g_drawBufferCount = 0;
+}
+
+// A car owns only the draws that use its part-table buffers: a prop or a smackable inside a passing
+// car's box (or even at its origin) is not a part of the car, whatever its shader. A vehicle with no
+// part table (the police helicopter: per-picture vertex data outside its model block) still owns a
+// draw at its own origin, but only with a non-strict shader.
+static void CheckVehicleOwnershipIsBuffersOnly()
+{
+    using namespace motionvectors;
+    auto at = [](float x, float y, float z) {
+        Matrix m = Identity();
+        m[12] = x;
+        m[13] = y;
+        m[14] = z;
+        return m;
+    };
+    const auto table = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x800, 0x2000 });
+    auto add = [](PictureCache& cache, uint64_t frame, uint32_t id, const Matrix& world, std::shared_ptr<const std::vector<uint32_t>> buffers) {
+        PictureSnapshot& p = cache.pictures[frame % cache.pictures.size()];
+        Vehicle car;
+        car.id = id;
+        car.world = world;
+        car.buffers = std::move(buffers);
+        p.entry.vehicles.push_back(car);
+        VehicleTransform transform{};
+        assert(Inverse(world, transform.inverseWorld));
+        transform.axisLengths[0] = transform.axisLengths[1] = transform.axisLengths[2] = 1.0f;
+        transform.valid = true;
+        p.vehicles.push_back(transform);
+    };
+    PictureCache cache;
+    cache.viewIndex = 0;
+    for (const uint64_t frame : { 100ull, 101ull })
+    {
+        PictureSnapshot& p = cache.pictures[frame % cache.pictures.size()];
+        p = PictureSnapshot{};
+        p.entry.picture = frame;
+        p.valid = true;
+        const float moved = frame == 100 ? 0.0f : 0.5f;
+        add(cache, frame, 7, at(moved, 0.0f, 0.0f), table);             // a car with a part table
+        add(cache, frame, 8, at(10.0f + moved, 0.0f, 0.0f), nullptr);   // the helicopter (no part table)
+    }
+    for (auto& cars : g_localCars)
+        cars.clear();
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x9000;  // in neither table
+    Matrix reprojection;
+    // Inside the moving car's box (1.1 m from its origin): neither an ordinary nor a strict (wheel/prop)
+    // shader may claim it.
+    for (const bool strict : { false, true })
+    {
+        g_strictOwnership = strict;
+        assert(!VehicleLocalMotion(101, 0x5000, at(1.5f, 0.0f, 0.5f), reprojection, cache));
+    }
+    // At the car's own origin: the origin exception is the helicopter's, not a strict shader's.
+    g_strictOwnership = false;
+    assert(VehicleLocalMotion(101, 0x5000, at(0.5f, 0.0f, 0.0f), reprojection, cache));
+    g_strictOwnership = true;
+    assert(!VehicleLocalMotion(101, 0x5000, at(0.5f, 0.0f, 0.0f), reprojection, cache));
+    // The helicopter (non-strict shader, no part table): owned at its origin, not from its box.
+    g_strictOwnership = false;
+    assert(VehicleLocalMotion(101, 0x5000, at(10.5f, 0.0f, 0.0f), reprojection, cache));
+    assert(!VehicleLocalMotion(101, 0x5000, at(11.5f, 0.0f, 0.5f), reprojection, cache));
+    g_strictOwnership = false;
+    // The arrest cutscene's police car (a8d94fb0, 2026-12-22 17:20 run): its part table is known but does
+    // not cover its wheels' vertex buffers. A wheel-like draw sitting on one of the car's own wheel hubs
+    // (from the game's car object) is still its wheel; a prop in the car's box is not, whatever its hub.
+    {
+        Vehicle car;
+        car.id = 9;
+        car.world = Identity();
+        car.buffers = table;
+        car.tailLow = 0x9000;  // its highest solid has no known end; the wheels' buffer lies in its block
+        car.tailLimit = car.tailLow + Vehicle::kTailSpan;
+        // The car object's wheel positions: x/y at the wheels, z 0 (as the game reports them); the wheel
+        // draws' local origins sit at the hubs below that (z -0.55 here).
+        const float hubs[4][3] = { { -1.3f, 0.95f, 0.0f }, { -1.3f, -0.95f, 0.0f }, { 1.8f, 0.95f, 0.0f }, { 1.8f, -0.95f, 0.0f } };
+        assert(BoxFromWheels(hubs, 0.35f, car));
+        PictureCache hubCache;
+        hubCache.viewIndex = 0;
+        for (const uint64_t frame : { 200ull, 201ull })
+        {
+            PictureSnapshot& p = hubCache.pictures[frame % hubCache.pictures.size()];
+            p = PictureSnapshot{};
+            p.entry.picture = frame;
+            p.valid = true;
+            p.entry.vehicles.push_back(car);
+            VehicleTransform t{};
+            assert(Inverse(car.world, t.inverseWorld));
+            t.axisLengths[0] = t.axisLengths[1] = t.axisLengths[2] = 1.0f;
+            t.valid = true;
+            p.vehicles.push_back(t);
+        }
+        for (auto& cars : g_localCars)
+            cars.clear();
+        g_drawBufferCount = 1;
+        g_drawBuffers[0] = 0x9000;  // in neither table
+        g_strictOwnership = false;
+        assert(VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));   // right front wheel hub
+        assert(VehicleLocalMotion(201, 0x5000, at(-1.3f, -0.95f, -0.55f), reprojection, hubCache));  // left rear wheel hub
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.0f, 0.5f, 0.0f), reprojection, hubCache));      // wheel-like hub, not a wheel of the car
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 1.5f, -0.55f), reprojection, hubCache));    // 0.55 m off the hub
+        assert(!VehicleLocalMotion(201, 0x5000, at(-0.5f, 0.95f, -0.55f), reprojection, hubCache));  // 0.8 m off the hub
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, 0.5f), reprojection, hubCache));     // above the wheel, not at it
+        g_strictOwnership = true;
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));   // strict (scenery-drawing) shader: never
+        g_strictOwnership = false;
+        // A prop or smackable at the very same wheel hub, but its vertex buffer is in its own block (not
+        // in the car's unbounded tail solid): never claimed.
+        g_drawBuffers[0] = 0x30000;
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));
+        // A car without an unbounded tail solid (every solid bounded, tailLow 0) gets nothing from the hub
+        // rule: the wheels were either owned by its ranges or are not its business.
+        for (uint64_t frame : { 200ull, 201ull })
+            hubCache.pictures[frame % hubCache.pictures.size()].entry.vehicles[0].tailLow = 0;
+        g_drawBuffers[0] = 0x9000;
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));
+        for (auto& cars : g_localCars)
+            cars.clear();
+    }
+    g_drawBufferCount = 0;
+    for (auto& cars : g_localCars)
+        cars.clear();
+}
+
+// renderer.cpp's Draw, comments left out (as depth_only_test).
+static std::string RendererDrawBody(const std::string& source)
+{
+    std::string code;
+    std::istringstream in(source);
+    for (std::string line; std::getline(in, line);)
+    {
+        size_t c = line.find("//");
+        code += (c == std::string::npos ? line : line.substr(0, c)) + "\n";
+    }
+    size_t start = code.find("void Draw(uint32_t initiatorValue");
+    if (start == std::string::npos)
+        return {};
+    size_t end = code.find("void Submit()", start);
+    return code.substr(start, end == std::string::npos ? std::string::npos : end - start);
+}
+
+static std::string SquashCode(const std::string& s)
+{
+    std::string r;
+    for (char c : s)
+        if (c != ' ' && c != '\n' && c != '\t' && c != '\r')
+            r += c;
+    return r;
+}
+
+// A paused picture holds the velocity image the blur reads (BlurPause): its scene draws still attach
+// a velocity target, of the same format, and keep the velocity shader variant, so they use the
+// pipelines the running game already compiled instead of new plain ones skipped while they compile.
+static void CheckRendererPausedVelocity(const char* path)
+{
+    std::ifstream f(path);
+    assert(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string source = ss.str();
+    const std::string draw = SquashCode(RendererDrawBody(source));
+    assert(!draw.empty());
+    std::string code;
+    {
+        std::istringstream in(source);
+        for (std::string line; std::getline(in, line);)
+        {
+            size_t c = line.find("//");
+            code += (c == std::string::npos ? line : line.substr(0, c)) + "\n";
+        }
+    }
+    assert(draw.find("color[3]=velocityFrozen?HeldSceneVelocityTarget(depth->wide):SceneVelocityTarget(depth->wide);") !=
+        std::string::npos);
+    assert(draw.find("color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()") != std::string::npos);
+    assert(draw.find("if(color[3]&&(color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()))key.blend[3]=~0u;") !=
+        std::string::npos);
+    // The combine (plain in Original too) and the full-screen passes wait for their pipeline instead
+    // of being skipped: a skipped combine or bloom pass blacked the frame. A Motion Blur mode change
+    // waits in full for a moment, since the other mode's scene pipelines are all new.
+    assert(draw.find("constboolpicturePass=FindShaderOverride(s_ps->hash)||s_ps->hash==gpu::bloom::kShotCombinePs||!depth||!depthControl.z_enable;") !=
+        std::string::npos);
+    assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0||picturePass;") != std::string::npos);
+    const std::string all = SquashCode(code);
+    assert(all.find("if(blurSetting!=s_motionBlurSetting){s_motionBlurSetting=blurSetting;s_waitPipelinesUntil=s_frame+120;}") !=
+        std::string::npos);
+    const size_t held = all.find("RenderTarget*HeldSceneVelocityTarget(boolwide)");
+    assert(held != std::string::npos);
+    const std::string heldBody = all.substr(held, all.find("returnrt;", held) - held);
+    assert(heldBody.find("CreateTarget(0,0,false,1280,wide,VK_FORMAT_R16G16_SFLOAT,720)") != std::string::npos);
+    assert(heldBody.find("NoteWrite") == std::string::npos);  // the held image stays as the blur reads it
+    // The camera's low-speed strength: only the static-scenery blur (not cutscene shots), applied
+    // to the camera's translation only; its rotation (the far-plane flow) is not scaled by speed
+    // but halved by a fixed factor (0.5), and above the threshold the blur is the motion alone.
+    assert(all.find("sbVelocity=%ROT_STRENGTH%*sbRotation+sbStrength*(sbVelocity-sbRotation);") != std::string::npos);
+    assert(all.find("vec2sbRotation=sbReprojectVelocity(sbNdc,1.0,sbSplit,sbBase);") != std::string::npos);
+    assert(all.find("floatsbStrength=sbSpeed<0.0?1.0:mix(%SPEED_WEAK%,1.0,smoothstep(0.0,%SPEED_FULL%,sbSpeed));") != std::string::npos);
+    assert(all.find("sbVelocityAt(sbUv,sbDepth0,sbIsObject,true)") != std::string::npos);
+    assert(all.find("s=PutSpeedStrength(PutCameraKnee(std::move(s)));") != std::string::npos);
+    assert(all.find("constexprfloatspeedFull=100.0f/3.6f;") != std::string::npos);
+    assert(all.find("constexprfloatspeedWeak=0.35f;") != std::string::npos);
+    assert(all.find("constexprfloatrotationStrength=0.5f;") != std::string::npos);
+    assert(all.find("PutAll(s,\"%ROT_STRENGTH%\",rotationStrength);") != std::string::npos);
+    // A placeholder key is replaced wherever it appears, a GLSL comment as much as the code: one
+    // left in the text is a syntax error when the shader compile runs (it blacked the composite).
+    assert(all.find("pos=s.find(key,pos+text.size())") != std::string::npos);
+    assert(all.find("PutAll(s,\"%SPEED_WEAK%\",speedWeak);") != std::string::npos);
+    const size_t shotBlur = all.find("vec4sbShotBlur(");
+    assert(shotBlur != std::string::npos);
+    const std::string shotBlurBody = all.substr(shotBlur, all.find("returnsbWeight", shotBlur) - shotBlur);
+    assert(shotBlurBody.find("sbStrength") == std::string::npos);
+    assert(shotBlurBody.find("sbVelocityAt(sbUv,sbDepth0,sbIsObject,false)") != std::string::npos);
+    // Shutters: Short 0.4 (0.6 nitrous), Long 0.6 (1.0 nitrous), in both the per-object blur and shot blur.
+    assert(all.find("constfloatshutter=longShutter?0.6f:0.4f;") != std::string::npos);
+    assert(all.find("constfloatnitrousShutter=longShutter?1.0f:0.6f;") != std::string::npos);
+    assert(all.find("longShutter?\"0.6\":\"0.4\"") != std::string::npos);
+    assert(all.find("longShutter?\"1.0\":\"0.6\"") != std::string::npos);
+    // The marker is the integer bit pattern 1, a subnormal float once bit-cast: compare the bits
+    // (a float compare flushes it to zero on devices that flush subnormals: RADV lost every marker).
+    assert(all.find("if(sbVehicleInfoBits(5u).x!=0u)") != std::string::npos);
+    // The GPS direction arrow is drawn with a car wheel/prop shader (580d1cb7): its clip-matrix test
+    // must come before the vehicle test, or the arrow is taken for a car part (NoteDraw) and falls
+    // back to the camera's motion.
+    const size_t arrowTest = draw.find("if(motionvectors::ArrowMotion(gpu::FrameCount(),drawClip,reprojection,pictures))");
+    const size_t vehicleTest = draw.find("if(vehiclePart&&!skeletalDraw)");
+    assert(arrowTest != std::string::npos && vehicleTest != std::string::npos && arrowTest < vehicleTest);
+    // Smackable props (barrels, fences, lightposts): a draw inside the ownership scope game/hfr.cpp's
+    // sorted-playback hook brackets it with gets its own motion from NoteSmackableDraw, before the
+    // vehicle path (the wheel shaders draw props and cars alike; the arrow test still comes first).
+    const size_t smackableTest = draw.find("constboolsmackable=initiator.source_select==xenos::SourceSelect::kDMA&&"
+        "initiator.index_size==xenos::IndexFormat::kInt16&&"
+        "motionvectors::SmackableScopeMatches(gpu::FrameCount(),dmaBase&0x1FFFFFFF,count);");
+    const size_t smackableMotion = draw.find("elseif(smackable)motion=motionvectors::NoteSmackableDraw(gpu::FrameCount(),"
+        "s_vs->hash,dmaBase&0x1FFFFFFF,count,drawClip,reprojection,pictures);");
+    assert(smackableTest != std::string::npos && smackableMotion != std::string::npos);
+    assert(arrowTest < smackableMotion && smackableMotion < vehicleTest);
+}
+
+// The GPS direction arrow (Gps::Render's own model): its draws are recognised by their clip matrix
+// being the arrow matrix recorded for the picture times the picture's view-projection, and their
+// motion is the arrow's own turn and pulse with the camera's: inverse(clip_now) * arrow_before * VP_before.
+static void CheckArrowMotion()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    auto translate = [](float x, float y, float z) {
+        Matrix m = Identity();
+        m[12] = x; m[13] = y; m[14] = z;
+        return m;
+    };
+    auto rotateZ = [](float degrees) {
+        const float a = degrees * 3.14159265f / 180.0f, c = std::cos(a), s = std::sin(a);
+        Matrix m = Identity();
+        m[0] = c; m[1] = s; m[4] = -s; m[5] = c;
+        return m;
+    };
+    auto scaleXY = [](float sx, float sy) {
+        Matrix m = Identity();
+        m[0] = sx; m[5] = sy;
+        return m;
+    };
+    NoteArrowModel(0x11223344u);
+    // The arrow's own matrix: a fixed camera-space placement that turns and pulses.
+    const Matrix arrow = translate(0.0f, 0.36f, 2.2f);
+    const Matrix vp0 = translate(0.0f, 0.0f, 5.0f), vp1 = translate(0.2f, 0.1f, 5.0f);
+    Matrix r;
+
+    // First picture with the arrow: the draw is the arrow, but there is no picture before it to
+    // compare with: anchored to the camera it has not moved on the screen (identity), and the
+    // picture is recorded for the next one.
+    g_guestPictures.store(900);
+    Publish(identity, vp0, {}, false, {});
+    NoteArrowRender(1, arrow);
+    const Matrix clip0 = Multiply(arrow, vp0);
+    assert(ArrowMotion(900, clip0, r, LookupPictures(900)) && r == identity);
+
+    // Next picture: the arrow turned 12 degrees and pulsed, the camera moved. The draw's clip
+    // matrix is its matrix times the picture's view-projection; its motion is its own and the
+    // camera's together: inverse(clip_now) * arrow_before * VP_before.
+    NoteGuestSwap();
+    Publish(identity, vp1, {}, false, {});
+    const Matrix turned = Multiply(Multiply(rotateZ(12.0f), scaleXY(1.15f, 0.85f)), arrow);
+    NoteArrowRender(1, turned);
+    const Matrix clip1 = Multiply(turned, vp1);
+    assert(ArrowMotion(901, clip1, r, LookupPictures(901)));
+    Matrix inverseClip1;
+    assert(Inverse(clip1, inverseClip1));
+    assert(r == Multiply(inverseClip1, Multiply(arrow, vp0)));
+
+    // A point on the arrow's rim: through r, where the draw puts it now comes to where the arrow
+    // put it in the picture before (the camera's motion included).
+    const auto pointNdc = [](const Matrix& clip, float x, float y) {
+        const float px = x * clip[0] + y * clip[4] + clip[12];
+        const float py = x * clip[1] + y * clip[5] + clip[13];
+        const float pw = x * clip[3] + y * clip[7] + clip[15];
+        return std::array<float, 2>{ px / pw, py / pw };
+    };
+    const std::array<float, 2> now = pointNdc(clip1, 0.2f, 0.0f), before = pointNdc(clip0, 0.2f, 0.0f);
+    const Matrix rim = Multiply(Matrix{ now[0], now[1], 0.0f, 1.0f }, r);
+    assert(std::fabs(rim[0] - before[0]) < 1e-4f && std::fabs(rim[1] - before[1]) < 1e-4f);
+
+    // Any other draw: a different matrix (the arrow's world matrix, but the camera's motion
+    // only) is not the arrow's clip; nor is the right clip scaled or moved past the tolerance.
+    assert(!ArrowMotion(901, Multiply(arrow, vp1), r, LookupPictures(901)));
+    assert(!ArrowMotion(901, Multiply(scaleXY(2.0f, 2.0f), clip1), r, LookupPictures(901)));
+
+    // The arrow not rendered in a picture (it is hidden): no record, so nothing is the arrow
+    // there; drawn again in the next picture it has nothing to compare with (identity).
+    NoteGuestSwap();
+    Publish(identity, vp0, {}, false, {});
+    const Matrix clip2 = Multiply(arrow, vp0);
+    assert(!ArrowMotion(902, clip2, r, LookupPictures(902)));
+    NoteGuestSwap();
+    Publish(identity, vp1, {}, false, {});
+    NoteArrowRender(1, turned);
+    assert(ArrowMotion(903, Multiply(turned, vp1), r, LookupPictures(903)) && r == identity);
+    NoteGuestSwap();
+    Publish(identity, vp0, {}, false, {});
+    NoteArrowRender(1, arrow);
+    assert(ArrowMotion(904, clip2, r, LookupPictures(904)));
+    Matrix inverseClip2;
+    assert(Inverse(clip2, inverseClip2));
+    assert(r == Multiply(inverseClip2, Multiply(turned, vp1)));
+
+    // Across a camera cut the blur is off: the reprojection is the identity.
+    NoteGuestSwap();
+    const Matrix viewFar = translate(1000.0f, 0.0f, 0.0f);
+    Publish(viewFar, vp1, {}, false, {});
+    NoteArrowRender(1, turned);
+    assert(ArrowMotion(905, Multiply(turned, vp1), r, LookupPictures(905)));
+    assert(r == identity);
+
+    // Split screen: a view's records are its own (the arrow renders only for view id 1, which is
+    // view 0; view 1 has none).
+    g_guestPictures.store(920);
+    NoteArrowRender(2, arrow);
+    Publish(identity, vp0, {}, false, {}, 1);
+    NoteGuestSwap();
+    NoteArrowRender(2, turned);
+    Publish(identity, vp1, {}, false, {}, 1);
+    assert(ArrowMotion(921, Multiply(turned, vp1), r, LookupPictures(921, 1)));
+    assert(!ArrowMotion(921, Multiply(turned, vp1), r, LookupPictures(921, 0)));
+}
+
+static motionvectors::SmackableScope MakeSmackable(uint64_t picture, uint64_t generation, uint32_t node, float x)
+{
+    motionvectors::SmackableScope scope;
+    scope.picture = picture;
+    scope.generation = generation;
+    scope.node = node;
+    scope.mesh = 0xA9CA1F80;
+    scope.view = 0x82800000;
+    scope.indices = 0x1000;
+    scope.count = 6;
+    scope.world[12] = x;
+    return scope;
+}
+
+// The metadata packet the guest render thread writes into the D3D command buffer between a smackable's
+// draw packets (game/hfr.cpp): past the soft flush trigger it asks for a new segment, and a packet
+// that does not fit before the real command limit is refused without writing anything.
+static void CheckSmackableCommandSpace()
+{
+    using namespace motionvectors;
+    constexpr uint32_t device = 0x100, trigger = 0x2000, limit = trigger + 160;
+    const auto packet = EncodeSmackableScope(MakeSmackable(10, 1, 0, 0.0f));
+    for (const uint32_t cursor : { trigger - 120, trigger - 4, trigger, trigger + 4 })
+    {
+        std::unordered_map<uint32_t, uint32_t> memory = {
+            { device, cursor }, { device + 4, limit }, { device + 8, trigger }, { cursor, 0xDEADBEEF }
+        };
+        uint32_t flushes = 0;
+        const auto flush = [&] {
+            ++flushes;
+            const uint32_t alignedNext = (cursor + 35) & ~31u;
+            const bool rollover = alignedNext > trigger;
+            memory[device] = rollover ? 0x3000 : alignedNext - 4;
+            memory[device + 4] = rollover ? 0x4000 : limit;
+            memory[device + 8] = memory[device + 4] - 160;
+        };
+        WriteSmackablePacket(device, packet,
+            [&](uint32_t address) { return memory.at(address); },
+            [&](uint32_t address, uint32_t word) { memory[address] = word; }, flush);
+        assert(flushes == (cursor > trigger ? 1u : 0u));
+        const uint32_t start = cursor > trigger ? 0x3000 : cursor;
+        assert(memory.at(cursor) == 0xDEADBEEF);
+        assert(memory.at(device) == start + sizeof(packet));
+        assert(memory.at(device) < memory.at(device + 4));
+        for (size_t i = 0; i < packet.size(); ++i)
+            assert(memory.at(start + uint32_t(i + 1) * 4) == packet[i]);
+    }
+
+    for (const uint32_t cursor : { 0u, trigger - 1, 0xFFFFFFFCu })
+    {
+        uint32_t stores = 0;
+        const auto load = [&](uint32_t address) { return address == device ? cursor : 0xFFFFFFFFu; };
+        bool rejected = false;
+        try
+        {
+            WriteSmackablePacket(device, packet, load, [&](uint32_t, uint32_t) { ++stores; }, [] {});
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        assert(rejected && !stores);
+    }
+    uint32_t stores = 0;
+    bool rejected = false;
+    try
+    {
+        WriteSmackablePacket(device, packet,
+            [&](uint32_t address) { return address == device ? trigger : trigger + uint32_t(sizeof(packet)); },
+            [&](uint32_t, uint32_t) { ++stores; }, [] {});
+    }
+    catch (const std::runtime_error&)
+    {
+        rejected = true;
+    }
+    assert(rejected && !stores);
+}
+
+// Encode/decode round trip and the scope match: a draw matches inside the bracketed index span of the
+// same picture only.
+static void CheckSmackablePackets()
+{
+    using namespace motionvectors;
+    const auto source = MakeSmackable(0x100000005ull, 0x200000007ull, 9, -12.5f);
+    auto packet = EncodeSmackableScope(source);
+    SmackableScope decoded;
+    assert(DecodeSmackableScope(std::span(packet).subspan(1), decoded));
+    assert(EncodeSmackableScope(decoded) == packet);
+    SetSmackableScope(decoded);
+    assert(SmackableScopeMatches(source.picture, 0x1002, 5));
+    assert(!SmackableScopeMatches(source.picture + 1, 0x1000, 6));
+    assert(!SmackableScopeMatches(source.picture, 0x1001, 1));
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 0));
+    assert(!SmackableScopeMatches(source.picture, 0x1002, 6));
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 0xFFFFFFFF));
+    packet[2] = 2;
+    assert(!DecodeSmackableScope(std::span(packet).subspan(1), decoded));
+    assert(!decoded.generation);
+    assert(!DecodeSmackableScope(std::span(packet).subspan(2), decoded));
+    packet = EncodeSmackableScope({});
+    assert(DecodeSmackableScope(std::span(packet).subspan(1), decoded));
+    SetSmackableScope(decoded);
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 6));
+    SetSmackableScope(source);
+    ClearSmackableScope();  // a swap clears the scope
+    assert(!SmackableScopeMatches(source.picture, 0x1000, 6));
+    assert(IndexPhysicalAddress(0x897CAC00) == 0x097CAC00);
+    assert(IndexPhysicalAddress(0xA97CAC00) == 0x097CAC00);
+    assert(IndexPhysicalAddress(0xE97CAC00) == 0x097CBC00);
+}
+
+static motionvectors::DrawMotion DrawSmackable(const motionvectors::SmackableScope& scope,
+    motionvectors::Matrix& reprojection, float cameraX = 0.0f, bool cut = false)
+{
+    using namespace motionvectors;
+    Entry& camera = g_entries[scope.picture % g_entries.size()];
+    camera = {};
+    camera.picture = scope.picture;
+    camera.serial = scope.picture;
+    camera.cut = cut;
+    camera.viewProjection[12] = cameraX;
+    SetSmackableScope(scope);
+    return NoteSmackableDraw(scope.picture, 0x580d1cb7, scope.indices, scope.count,
+        Multiply(scope.world, camera.viewProjection), reprojection, LookupPictures(scope.picture));
+}
+
+// Smackable motion history: keyed by the object (generation, hierarchy node, mesh, view, shader,
+// index span); its own motion is inverse(clip_now) * clip_before, an unchanged world matrix is
+// stationary, and a new key, an older one not drawn in the picture before, a skinned draw or a camera
+// cut falls back to the camera's motion.
+static void CheckSmackableHistory()
+{
+    using namespace motionvectors;
+    g_smackableHistory.clear();
+    Matrix reprojection;
+    assert(DrawSmackable(MakeSmackable(200, 1, 0, 0.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(200, 2, 0, 1.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(201, 2, 0, 0.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] - 1.0f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(201, 1, 0, 1.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 1.0f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(201, 1, 0, 1.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 1.0f) < 1e-5f);
+    // A new generation is a new object; a gap (not drawn in the picture before) has no history.
+    assert(DrawSmackable(MakeSmackable(202, 3, 0, 2.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(203, 1, 0, 2.0f), reprojection) == DrawMotion::NoPrevious);
+    // An unchanged world matrix is stationary; a camera cut has nothing to compare with.
+    assert(DrawSmackable(MakeSmackable(204, 1, 0, 2.0f), reprojection, 1.0f) == DrawMotion::Static);
+    assert(DrawSmackable(MakeSmackable(205, 1, 0, 3.0f), reprojection, 1.0f, true) == DrawMotion::NoPrevious);
+
+    // Identical props in a row: the hierarchy node tells them apart (same generation, same mesh).
+    assert(DrawSmackable(MakeSmackable(210, 4, 0, 0.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(210, 4, 1, 1.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(211, 4, 1, 0.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] - 1.0f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(211, 4, 0, 1.0f), reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 1.0f) < 1e-5f);
+    // Two different transforms for one key in one picture: ambiguous, never guessed.
+    assert(DrawSmackable(MakeSmackable(211, 4, 0, 2.0f), reprojection) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(212, 4, 0, 3.0f), reprojection) == DrawMotion::NoPrevious);
+
+    auto unsupported = MakeSmackable(213, 4, 0, 4.0f);
+    unsupported.blendMatrices = 0xB0000000;
+    assert(DrawSmackable(unsupported, reprojection) == DrawMotion::NoPrevious);
+    unsupported.blendMatrices = 0;
+    unsupported.world = {};
+    assert(DrawSmackable(unsupported, reprojection) == DrawMotion::NoPrevious);
+
+    // A turning prop: the rotation is in the clip matrices and comes through exactly.
+    assert(DrawSmackable(MakeSmackable(300, 5, 0, 0.0f), reprojection) == DrawMotion::NoPrevious);
+    auto rotating = MakeSmackable(301, 5, 0, 0.0f);
+    rotating.world[0] = rotating.world[5] = 0.0f;
+    rotating.world[1] = 1.0f;
+    rotating.world[4] = -1.0f;
+    assert(DrawSmackable(rotating, reprojection) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[1] + 1.0f) < 1e-5f && std::fabs(reprojection[4] - 1.0f) < 1e-5f);
+    SetSmackableScope({});
+}
+
+// A wheel's vector turns by its roll step between pictures (its local matrix's rotation about the car's
+// lateral axis). The game's rendered spin of AI wheels flips between the anti-strobe cap and rolling
+// every few pictures, so the vector step is averaged over pictures (kWheelSpinAlpha); a stopped wheel
+// (step 0) is taken as is. A matched part turning further than a wheel can is refused as a mismatch.
+static void CheckWheelSpinSmoothing()
+{
+    using namespace motionvectors;
+    g_strictOwnership = false;
+    constexpr float kDegrees = 3.14159265f / 180.0f;
+    const Matrix identity = Identity();
+    Vehicle car;
+    car.id = 78;
+    car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xB000, 0xC000 });
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0xB008;
+    auto wheelRoll = [](float degrees) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;  // hub: front, right, hub height
+        l[13] = 0.8f;
+        l[14] = 0.35f;
+        return l;
+    };
+    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 24 (the fastest genuine step seen),
+    // 0 (brake lock, the wheel is back where it was; resets the average), 24 again (restarts it),
+    // 35 (more than a wheel turns in a picture: not taken as the wheel), 35 held, 24.
+    const float roll[] = { 0.0f, 17.0f, 24.0f, 41.0f, 48.0f, 72.0f, 72.0f, 96.0f, 131.0f, 131.0f, 155.0f };
+    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 15.8203125f, 0.0f, 24.0f, 0.0f, 0.0f, 24.0f };
+    g_guestPictures.store(700);
+    Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
+    Matrix drawn;
+    for (int i = 0; i < int(sizeof(roll) / sizeof(roll[0])); i++)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, { car }, false, {});
+        const uint64_t frame = 701 + uint64_t(i);
+        assert(NoteDraw(frame, 9, Multiply(wheelRoll(roll[i]), car.world), drawn, LookupPictures(frame)) == DrawMotion::Moving);
+        const float angle = RotationDegreesBetween(drawn, identity);
+        assert(std::fabs(angle - effective[i]) < 0.15f);
+    }
+    // The measured rotation helper is checked against the vectors above.
+    const float turn = RotationDegreesBetween(Multiply(wheelRoll(17.0f), car.world), Multiply(wheelRoll(0.0f), car.world));
+    assert(std::fabs(turn - 17.0f) < 0.01f);
+    assert(std::fabs(RotationYRadiansBetween(wheelRoll(17.0f), wheelRoll(0.0f)) / kDegrees - 17.0f) < 0.01f);
+    assert(std::fabs(RotationYRadiansBetween(wheelRoll(0.0f), wheelRoll(17.0f)) / kDegrees + 17.0f) < 0.01f);
+
+    // A part that shares a wheel's mesh key and sits 0.10 m inboard (the caliper/brake part): it is
+    // not drawn on every picture. When it reappears, the only previous same-key part is the wheel
+    // 0.10 m away, whose roll differs from the part's pose by far more than a wheel can turn in one
+    // picture: the match is refused and the part keeps the car's rigid motion (no one-frame spin
+    // spike); from the next picture on it matches itself.
+    Vehicle car2;
+    car2.id = 79;
+    car2.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xD000, 0xE000 });
+    g_drawBuffers[0] = 0xD008;
+    auto hubPart = [](float degrees, float y) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = y;
+        l[14] = 0.35f;
+        return l;
+    };
+    g_guestPictures.store(710);
+    Publish(identity, identity, { car2 }, false, {});
+    Matrix part;
+    auto noteDraw = [&](uint64_t frame, float degrees, float y) {
+        assert(NoteDraw(frame, 0x4242, Multiply(hubPart(degrees, y), car2.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    assert(std::fabs(noteDraw(711, 0.0f, 0.8f) - 0.0f) < 0.15f);  // the wheel, first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    assert(std::fabs(noteDraw(712, 17.0f, 0.8f) - 17.0f) < 0.15f);  // wheel spins 17 deg
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    const float wheel713 = noteDraw(713, 34.0f, 0.8f);
+    const float inboard713 = noteDraw(713, 137.0f, 0.7f);  // the inboard part reappears 0.10 m inboard
+    assert(std::fabs(wheel713 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard713 - 0.0f) < 0.15f);  // refused wheel match: rigid motion, no ~120 deg spike
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    const float wheel714 = noteDraw(714, 51.0f, 0.8f);
+    const float inboard714 = noteDraw(714, 137.0f, 0.7f);
+    assert(std::fabs(wheel714 - 17.0f) < 0.15f);  // the wheel still spins its 17 deg
+    assert(std::fabs(inboard714 - 0.0f) < 0.15f);  // the inboard part now matches itself: static, no spin
+
+    // The inboard part is drawn only every few pictures. When it comes back its pose is close enough
+    // to the wheel's previous roll to pass the rotation test (30 deg here against a wheel at 17 deg),
+    // so only remembering where the part was when it was last drawn tells it apart: it is not the
+    // wheel, and keeps the car's rigid motion for that picture; the wheel is untouched.
+    Vehicle car3;
+    car3.id = 80;
+    car3.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xF000, 0xF800 });
+    g_drawBuffers[0] = 0xF008;
+    auto hubPart3 = [](float degrees, float y) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = y;
+        l[14] = 0.35f;
+        return l;
+    };
+    auto noteDraw3 = [&](uint64_t frame, float degrees, float y) {
+        assert(NoteDraw(frame, 0x4343, Multiply(hubPart3(degrees, y), car3.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(720);
+    Publish(identity, identity, { car3 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    assert(std::fabs(noteDraw3(721, 0.0f, 0.8f) - 0.0f) < 0.15f);    // wheel
+    assert(std::fabs(noteDraw3(721, 30.0f, 0.7f) - 0.0f) < 0.15f);   // inboard part drawn too
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    assert(std::fabs(noteDraw3(722, 17.0f, 0.8f) - 17.0f) < 0.15f);  // wheel only
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    const float wheel723 = noteDraw3(723, 34.0f, 0.8f);
+    const float inboard723 = noteDraw3(723, 30.0f, 0.7f);  // back after a picture it was not drawn in
+    assert(std::fabs(wheel723 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard723 - 0.0f) < 0.15f);  // recognised as the part itself, not the wheel 13 deg off
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    const float wheel724 = noteDraw3(724, 51.0f, 0.8f);
+    const float inboard724 = noteDraw3(724, 30.0f, 0.7f);
+    assert(std::fabs(wheel724 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard724 - 0.0f) < 0.15f);
+}
+
+int main(int argc, char** argv)
+{
+    using namespace motionvectors;
+    constexpr uint64_t picture = 7;
+    CameraMotion camera;
+    assert(!LookupCameraMotion(picture, camera));
+    assert(camera.cut && camera.serial == 0 && camera.reprojection == Identity());
+
+    Entry& entry = g_entries[picture % g_entries.size()];
+    entry.picture = picture;
+    entry.reprojection[12] = 0.25f;
+    entry.smoothedReprojection[12] = 0.0625f;
+    entry.serial = 3;
+    entry.cut = false;
+    entry.vehicles.resize(2);
+    assert(LookupCameraMotion(picture, camera));
+    assert(camera.reprojection[12] == 0.25f && camera.serial == 3 && !camera.cut);
+    assert(LookupSmoothed(picture)[12] == 0.0625f);
+    BlurMotion blur;
+    entry.view[12] = 12.0f;
+    assert(LookupBlurMotion(picture, blur));
+    assert(blur.picture == picture && blur.view[12] == 12.0f && blur.reprojection == entry.smoothedReprojection);
+    assert(camera.reprojection == entry.reprojection);  // blur inputs never replace raw temporal motion
+    float constants[kSlots * 4];
+    entry.nitrous = true;
+    VelocityConstants(picture, constants);
+    assert(constants[12] == 0.0625f && constants[16] == 1.0f);
+    assert(constants[17] == 0.0f && constants[18] == -1.0f && constants[19] == 0.0f);  // speed unknown: no gate
+    entry.nitrous = false;
+    VelocityConstants(picture, constants);
+    assert(constants[16] == 0.0f);
+
+    entry.reprojection[12] = 0.5f;
+    entry.serial = 4;
+    entry.cut = true;
+    assert(camera.reprojection[12] == 0.25f && camera.serial == 3 && !camera.cut);
+    assert(LookupCameraMotion(picture, camera));
+    assert(camera.reprojection[12] == 0.5f && camera.serial == 4 && camera.cut);
+
+    entry.picture += g_entries.size();
+    assert(!LookupCameraMotion(picture, camera));
+    assert(!LookupBlurMotion(picture, blur) && blur.picture == ~0ull);
+    assert(camera.cut && camera.serial == 0 && camera.reprojection == Identity());
+    assert(LookupCameraMotion(entry.picture, camera));
+    assert(camera.serial == 4 && camera.cut);
+    entry.nitrous = true;
+    VelocityConstants(picture, constants);
+    const Matrix identity = Identity();
+    for (size_t i = 0; i < identity.size(); ++i)
+        assert(constants[i] == identity[i]);
+    assert(constants[16] == 0.0f);  // an overwritten picture must not inherit newer nitrous
+
+    g_guestPictures.store(100);
+    Publish(identity, identity, {}, true, {});
+    VelocityConstants(100, constants);
+    assert(constants[16] == 1.0f);
+    NoteGuestSwap();
+    Publish(identity, identity, {}, false, {});
+    VelocityConstants(101, constants);
+    assert(constants[16] == 0.0f);
+    VelocityConstants(100, constants);
+    assert(constants[16] == 1.0f);  // newer guest input must not change an older GPU picture
+    Publish(identity, identity, {}, true, {});
+    VelocityConstants(101, constants);
+    assert(constants[16] == 1.0f);  // repeated view setups update that picture's state
+
+    // The followed car's speed travels in the free field after nitrous/split, for the blur's gate.
+    Publish(identity, identity, {}, false, {}, 0, -1.0, 31.5f);
+    assert(LookupBlurMotion(101, blur) && blur.carSpeed == 31.5f);
+    VelocityConstants(blur, constants);
+    assert(constants[18] == 31.5f && constants[17] == 0.0f && constants[19] == 0.0f);
+    VelocityConstants(101, constants);
+    assert(constants[18] == 31.5f);
+
+    CheckVehicleSnapshots();
+    CheckWheelSpinSmoothing();
+    CheckPauseMenuSignals();
+    CheckSkeletalHistory();
+    CheckPausePictureSnapshots();
+    CheckPausedBlur();
+    CheckIndependentViews();
+    CheckUnevenPacing();
+    CheckNewCameraBaseline();
+    CheckVehiclePartOwnership();
+    CheckVehicleOwnershipIsBuffersOnly();
+    CheckArrowMotion();
+    CheckSmackableCommandSpace();
+    CheckSmackablePackets();
+    CheckSmackableHistory();
+    if (argc > 1)
+        CheckRendererPausedVelocity(argv[1]);
+}

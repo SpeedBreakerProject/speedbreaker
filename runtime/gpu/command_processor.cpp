@@ -19,6 +19,7 @@
 #include <platform/thermal.h>
 #include <game/frame_time.h>
 #include "renderer.h"
+#include "motion_vectors.h"
 #include "gpu_clock.h"
 #include "zpd_report.h"
 #include <kernel/write_watch.h>
@@ -599,8 +600,34 @@ namespace gpu
 
             switch (opcode)
             {
-            case PM4_ME_INIT:
             case PM4_NOP:
+            {
+                // A smackable draw's ownership metadata (game/hfr.cpp, motion_vectors.h): a NOP whose first
+                // payload word is 'SBMV'. Anything else is an ordinary NOP. A malformed payload clears
+                // ownership rather than leaving the previous smackable's scope open.
+                const uint32_t magic = r.Read();
+                if (magic != motionvectors::kSmackablePacketMagic)
+                {
+                    r.Skip(count - 1);
+                    return true;
+                }
+                motionvectors::SmackableScope scope;
+                if (count == motionvectors::kSmackablePayloadWords)
+                {
+                    std::array<uint32_t, motionvectors::kSmackablePayloadWords> words;
+                    words[0] = magic;
+                    for (size_t i = 1; i < words.size(); ++i)
+                        words[i] = r.Read();
+                    if (!motionvectors::DecodeSmackableScope(words, scope))
+                        scope = {};
+                }
+                else
+                    r.Skip(count - 1);
+                motionvectors::SetSmackableScope(scope);
+                return true;
+            }
+
+            case PM4_ME_INIT:
             case PM4_INVALIDATE_STATE:
             case PM4_CONTEXT_UPDATE:
             case PM4_WAIT_FOR_IDLE:  // we execute in order; idle is implied
@@ -632,6 +659,7 @@ namespace gpu
 
             case PM4_XE_SWAP:
             {
+                motionvectors::ClearSmackableScope();
                 r.Read();  // 'SWAP'
                 r.Read();  // front buffer (physical); also in the fetch constant
                 uint32_t width = r.Read(), height = r.Read();

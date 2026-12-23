@@ -51,6 +51,18 @@ namespace hfr
     // draws and passes (the work since the last swap), for the [hfr] line
     // that compares in-between pictures' cost with real ones'.
     void NotePictureCost(bool between, double cpMs, uint64_t draws, uint64_t passes);
+
+    // Smackable prop motion vectors (game/hfr.cpp): which smackable's WorldModel is being rendered by
+    // WorldModel::RenderModel (sub_824F9970, hooked in game/skeletal_motion.cpp beside the skeletal
+    // tracking): its SmackableRenderConn (creation generation), hierarchy node and view. connection 0:
+    // not a smackable's render. EnterSmackableModel returns the previous origin to restore afterwards.
+    struct SmackableOrigin
+    {
+        uint32_t connection = 0, worldModel = 0, node = ~0u, view = 0;
+        uint64_t generation = 0, queuedPicture = 0;
+    };
+    SmackableOrigin EnterSmackableModel(uint32_t worldModel, uint32_t view);
+    void LeaveSmackableModel(const SmackableOrigin& previous);
 }
 
 namespace hfrdiag

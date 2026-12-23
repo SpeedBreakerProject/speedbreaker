@@ -272,7 +272,8 @@ int main(int argc, char** argv)
     CHECK(r.find("if (sharpMode != gpu::sharp_ui::Mode::Off && SharpUiOn())\n        {\n            key.pad = uint32_t(sharpMode);") != std::string::npos,
         "renderer: the setting (or the A/B) decides, per draw");
     CHECK(r.find("return settings::GetBool(settings::Id::SharpUi);") != std::string::npos, "renderer: reads Sharper UI live");
-    CHECK(r.find("if (pipelinePending && (key.pad & ~samplesBit))") != std::string::npos, "renderer: the plain pipeline while the variant compiles");
+    CHECK(r.find("if (pipelinePending && (key.pad & ~fallbackVariants))") != std::string::npos,
+        "renderer: the fallback pipeline preserves samples and motion while the UI variant compiles");
     CHECK(r.find("gpu::sharp_ui::Mode(key.pad & 3)") != std::string::npos, "renderer: BuildPipeline passes the mode");
     CHECK(r.find("| gpu::sharp_ui::VariantBits(sharp) |\n                ((uiMask & 3u) << 24) | (classicEdges ? 1u << 26 : 0);") != std::string::npos, "renderer: the variant key holds the mode");
     CHECK(r.find("const std::string* glsl = &ps.info.glsl;") != std::string::npos, "renderer: the plain GLSL is the default");

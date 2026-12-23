@@ -6,6 +6,7 @@
 // missing here is a build error: rerun survey/region_map.py table --region pal-de.
 #pragma once
 
+#define SB_PAL_DE_sub_8211D510 sub_8211D510
 #define SB_PAL_DE_sub_82134608 sub_82134608
 #define SB_PAL_DE_sub_82148818 sub_82148818
 #define SB_PAL_DE_sub_8214B758 sub_8214B758
@@ -28,10 +29,18 @@
 #define SB_PAL_DE_sub_8227FF60 sub_8227FF78
 #define SB_PAL_DE_sub_82282A58 sub_82282A70
 #define SB_PAL_DE_sub_82282F18 sub_82282F30
+#define SB_PAL_DE_sub_82284040 sub_82284058
+#define SB_PAL_DE_sub_822840D0 sub_822840E8
+#define SB_PAL_DE_sub_82284698 sub_822846B0
+#define SB_PAL_DE_sub_82284800 sub_82284818
+#define SB_PAL_DE_sub_82284910 sub_82284928
+#define SB_PAL_DE_sub_82285B90 sub_82285BA8
+#define SB_PAL_DE_sub_82285D50 sub_82285D68
 #define SB_PAL_DE_sub_822A6BF0 sub_822A6C08
 #define SB_PAL_DE_sub_822A9798 sub_822A97B0
 #define SB_PAL_DE_sub_822AA780 sub_822AA798
 #define SB_PAL_DE_sub_822AA818 sub_822AA830
+#define SB_PAL_DE_sub_822B1B58 sub_822B1B70
 #define SB_PAL_DE_sub_822B8458 sub_822B8480
 #define SB_PAL_DE_sub_822B8988 sub_822B8990
 #define SB_PAL_DE_sub_822B9980 sub_822B9988
@@ -40,11 +49,12 @@
 #define SB_PAL_DE_sub_822BCE58 sub_822BCE60
 #define SB_PAL_DE_sub_822C4FB8 sub_822C4FC0
 #define SB_PAL_DE_sub_8239D8F0 sub_8239D8C8
-// INFERRED (no German disc here): the Spanish disc's function, as pal_de_addresses.inc says.
 #define SB_PAL_DE_sub_8239DB08 sub_8239DAE0
 #define SB_PAL_DE_sub_823AFC68 sub_823AFDC8
+#define SB_PAL_DE_sub_823B5300 sub_823B5460
 #define SB_PAL_DE_sub_823BCA60 sub_823BCBC8
 #define SB_PAL_DE_sub_8243B0B0 sub_8243B218
+#define SB_PAL_DE_sub_8243E1F0 sub_8243E358
 #define SB_PAL_DE_sub_8243EAC0 sub_8243EC28
 #define SB_PAL_DE_sub_8243F1D8 sub_8243F340
 #define SB_PAL_DE_sub_82441050 sub_824411B8
@@ -55,10 +65,21 @@
 #define SB_PAL_DE_sub_82444520 sub_82444688
 #define SB_PAL_DE_sub_824454F8 sub_82445660
 #define SB_PAL_DE_sub_824457B0 sub_82445918
+#define SB_PAL_DE_sub_824525C8 sub_82452730
+#define SB_PAL_DE_sub_82452700 sub_82452868
 #define SB_PAL_DE_sub_82454DC8 sub_82454F30
 #define SB_PAL_DE_sub_82456030 sub_82456198
+#define SB_PAL_DE_sub_824D9680 sub_824D97E8
+#define SB_PAL_DE_sub_824D9860 sub_824D99C8
+#define SB_PAL_DE_sub_824D9908 sub_824D9A70
 #define SB_PAL_DE_sub_824E6220 sub_824E63D8
 #define SB_PAL_DE_sub_824E9C38 sub_824E9DF0
+#define SB_PAL_DE_sub_824F91F0 sub_824F93A8
+#define SB_PAL_DE_sub_824F92C8 sub_824F9480
+#define SB_PAL_DE_sub_824F9438 sub_824F95F0
+#define SB_PAL_DE_sub_824F9540 sub_824F96F8
+#define SB_PAL_DE_sub_824F9888 sub_824F9A40
+#define SB_PAL_DE_sub_824F9970 sub_824F9B28
 #define SB_PAL_DE_sub_825616E8 sub_825618E0
 #define SB_PAL_DE_sub_825617E8 sub_825619E0
 #define SB_PAL_DE_sub_82561F00 sub_825620F8
