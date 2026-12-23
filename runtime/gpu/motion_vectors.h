@@ -115,10 +115,23 @@ namespace motionvectors
         Matrix world = Identity();
         float center[3] = { 0.0f, 0.0f, 0.5f };  // its box, in its own space (metres): see BoxFromWheels
         float half[3] = { 2.4f, 1.0f, 0.8f };
+        // Its four wheel hubs in its own space (metres), as the game's car object gives them (z = 0 there),
+        // and whether they were usable (a vehicle without wheels keeps defaults). See WheelAtCarHub.
+        float wheels[4][3] = {};
+        bool hasWheels = false;
         // The address blocks (guest physical, sorted (low, high) pairs) of the models of the parts the car is built
         // from (its CarRenderInfo's part table): a draw whose vertex buffers are in them is a part of this car, and
         // nothing else (scenery, props) has them. Null when the table was not found.
         std::shared_ptr<const std::vector<uint32_t>> buffers;
+        // The car's highest-addressed solid: its list ends at a sentinel link (not a solid), so its block has
+        // no known end and CarPartBuffers leaves it out of `buffers` (the arrest cutscene car's wheel solid
+        // is this). Its block starts at tailLow (guest physical, masked); the cutscene car's wheel vertex
+        // buffer sits at tailLow + 0x3CFC, so kTailSpan = 0x4000 covers it. Only a narrow address hint used
+        // with the wheel-hub test below, never a general ownership range (a guessed 512 KiB range once
+        // reached a neighbouring model: roadside barriers took a car's motion). Zero when there is no such solid.
+        static constexpr uint32_t kTailSpan = 0x4000;
+        uint32_t tailLow = 0;
+        uint32_t tailLimit = 0;
     };
 
     // A vehicle's box from its wheels (four positions, x along the vehicle,
@@ -149,6 +162,10 @@ namespace motionvectors
         v.half[1] = side + 0.12f;
         v.center[2] = (height - 2.0f * radius) * 0.5f;
         v.half[2] = height * 0.5f;
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 3; j++)
+                v.wheels[i][j] = wheels[i][j];
+        v.hasWheels = true;
         return true;
     }
 
@@ -818,8 +835,67 @@ namespace motionvectors
     {
         uint64_t frame = ~0ull;
         std::vector<LocalPart> now, before;
+        // Last pose of parts that were drawn in the picture before `before` but not in `before` (up to 64).
+        std::vector<LocalPart> earlier;
     };
     inline std::array<std::unordered_map<uint32_t, LocalCar>, kViewCount> g_localCars;
+    // Moves a car's local draws to the next picture: `before` becomes the picture just drawn (`now`), parts
+    // of the picture before that which were not drawn in `now` move to `earlier`, and `earlier` drops parts
+    // that were drawn again. Consecutive pictures only; a gap clears the history.
+    inline void AdvanceLocalCar(LocalCar& car, uint64_t frame)
+    {
+        if (car.frame == frame)
+            return;
+        if (car.frame + 1 == frame)
+        {
+            auto samePart = [](const LocalPart& a, const LocalPart& b) {
+                return a.key == b.key && std::hypot(a.l[12] - b.l[12], a.l[13] - b.l[13], a.l[14] - b.l[14]) < 0.03f;
+            };
+            for (auto it = car.earlier.begin(); it != car.earlier.end();)
+            {
+                bool redrawn = false;
+                for (const LocalPart& q : car.now)
+                    if (samePart(*it, q))
+                    {
+                        redrawn = true;
+                        break;
+                    }
+                it = redrawn ? car.earlier.erase(it) : it + 1;
+            }
+            for (const LocalPart& p : car.before)
+            {
+                bool drawn = false, known = false;
+                for (const LocalPart& q : car.now)
+                    if (samePart(p, q))
+                    {
+                        drawn = true;
+                        break;
+                    }
+                if (!drawn)
+                    for (const LocalPart& e : car.earlier)
+                        if (samePart(p, e))
+                        {
+                            known = true;
+                            break;
+                        }
+                if (drawn || known)
+                    continue;
+                if (car.earlier.size() >= 64)
+                    car.earlier.erase(car.earlier.begin());
+                car.earlier.push_back(p);
+            }
+            car.before.swap(car.now);
+        }
+        else
+        {
+            car.before.clear();
+            car.earlier.clear();
+        }
+        car.now.clear();
+        if (car.now.capacity() < 64)
+            car.now.reserve(64);
+        car.frame = frame;
+    }
     // Set by the caller for a vertex shader that also draws scenery (trees, smackables, props): its draws
     // only belong to a car when the car's part-table buffers own them; no origin exception either.
     inline bool g_strictOwnership = false;
@@ -937,17 +1013,73 @@ namespace motionvectors
         return float(std::atan2(d[2][0] - d[0][2], d[0][0] + d[2][2]));
     }
 
+    // The rotation angle between two matrices' 3x3 blocks (normalised Frobenius inner product, any scale
+    // cancels), in degrees.
+    inline float RotationDegreesBetween(const Matrix& a, const Matrix& b)
+    {
+        double dot = 0.0, na = 0.0, nb = 0.0;
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+            {
+                const double x = a[r * 4 + c], y = b[r * 4 + c];
+                dot += x * y;
+                na += x * x;
+                nb += y * y;
+            }
+        const double norm = std::sqrt(na * nb);
+        const double cosine = norm > 1e-12 ? std::clamp(dot / norm, -1.0, 1.0) : 1.0;
+        return float(std::acos(std::clamp((3.0 * cosine - 1.0) * 0.5, -1.0, 1.0)) * 57.29577951308232);
+    }
+
+    // True when a draw's place on the car (the origin of its local matrix, in the car's space) is one of
+    // the car's own four wheels. The car object gives the wheel positions with z = 0 (traffic
+    // (1.55, +/-1.05, 0.00)), while a wheel's local matrix origin is at its hub below that (z -0.4..-0.7):
+    // compare x/y (within 0.2 m; observed 0.02-0.04 m) and require the draw below the wheel position
+    // (dz -1.0..+0.1), so a roof or body part above a wheel is not taken for it.
+    inline bool WheelAtCarHub(const Vehicle& v, const Matrix& l)
+    {
+        if (!v.hasWheels)
+            return false;
+        for (int i = 0; i < 4; i++)
+        {
+            const float dz = l[14] - v.wheels[i][2];
+            if (std::hypot(l[12] - v.wheels[i][0], l[13] - v.wheels[i][1]) < 0.2f && dz > -1.0f && dz < 0.1f)
+                return true;
+        }
+        return false;
+    }
+
+    // True when one of the draw's vertex buffers lies in the car's unbounded tail solid block (see
+    // Vehicle::tailLow). This address evidence is required together with the wheel-hub test below, so a
+    // prop or smackable (vertices in some other model's block) can never be claimed by it.
+    inline bool DrawInTailBlock(const Vehicle& v)
+    {
+        if (!v.tailLow || !v.tailLimit)
+            return false;
+        for (int i = 0; i < g_drawBufferCount; i++)
+            if (g_drawBuffers[i] >= v.tailLow && g_drawBuffers[i] < v.tailLimit)
+                return true;
+        return false;
+    }
+
     // A wheel's vector carries its roll between pictures (its local matrix's rotation about the car's
     // lateral axis). The rendered spin of the AI cars is erratic at crawling speed: their wheelspin
     // physics switches on and off with the throttle every few pictures, so the spin flips between the
     // anti-strobe cap (~17 deg) and the rolling step (2-9 deg) and the wheel's vector flickers with it.
     // Average the step over pictures: alpha = weight of the new picture (0.25: a ~4-picture time
-    // constant). A step of 0 (brake lock, stop), a direction reversal, a picture gap or an implausible
-    // step (over 70 deg: a mismatched part, or beyond any wheel's cap) is taken as is and restarts the
-    // average.
+    // constant). A step of 0 (brake lock, stop), a direction reversal or a picture gap is taken as is
+    // and restarts the average. A matched candidate that turns further than a wheel can between pictures
+    // is not the same part at all: it is refused before this filter (see kMaxWheelMatchDegrees).
     inline constexpr float kWheelSpinAlpha = 0.25f;
-    inline constexpr float kMaxWheelSpinRadians = 70.0f * 3.14159265f / 180.0f;
+    inline constexpr float kMaxWheelSpinRadians = 70.0f * 3.14159265f / 180.0f;  // >= kMaxWheelMatchDegrees: only a backstop
     inline constexpr float kMinWheelSpinRadians = 0.5f * 3.14159265f / 180.0f;
+    // A matched previous part that turns more than this between pictures is not the same part: a wheel's
+    // anti-strobe cap is at most 45 deg/picture. Observed genuine steps on self-matched wheel rows: vector
+    // rotation <= 22.11 deg, signed Y step <= 24.92 deg (the player's cap; traffic <= 17.7 / 17.0). A part
+    // that shares a wheel's mesh key but sits 0.10 m inboard (almost static) that reappears and has no
+    // `earlier` pose matched the wheel with a Y step of 43.3, 59.9, 84.5, 90.9, 158.7, 165.7 deg. 30 deg
+    // sits in the gap; it applies to both the rotation and the signed Y step.
+    inline constexpr float kMaxWheelMatchDegrees = 30.0f;
 
     inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
@@ -1042,16 +1174,7 @@ namespace motionvectors
             const Matrix l = Multiply(w0, transform.inverseWorld);
             LocalCar& other = g_localCars[pictures.viewIndex][vehicle.id];
             if (other.frame != frame)
-            {
-                if (other.frame + 1 == frame)
-                    other.before.swap(other.now);
-                else
-                    other.before.clear();
-                other.now.clear();
-                if (other.now.capacity() < 64)
-                    other.now.reserve(64);
-                other.frame = frame;
-            }
+                AdvanceLocalCar(other, frame);
             float nearestL = kPartMatch;
             bool any = false, staticInWorld = false;
             for (const LocalPart& p : other.before)
@@ -1086,8 +1209,16 @@ namespace motionvectors
             // that mean nothing for it) cannot hold its rotor. A wheel/prop shader (which also draws
             // smackables, trees and props) never claims a draw by its origin alone: a prop at a car's
             // origin in a collision is still not the car's part.
+            // A wheel-like draw sitting on one of the car's own wheel hubs can still be that car's wheel when
+            // its vertex buffers are not in the car's part table: the highest solid's block end is unknown
+            // (see Vehicle::tailLow), and the cutscene car draws its wheels there. Only a table that does not
+            // own the buffer, a non-strict shader, a draw not static in the world, one of the car's own wheel
+            // hubs (x/y, below the wheel) and a vertex buffer inside that tail block qualify; ordinary parts
+            // stay buffer-owned and a prop or smackable (vertices in another model's block) is never taken.
+            const bool hubOwned = c.owns == 0 && !g_strictOwnership && !staticInWorld && WheelLikeHub(l) && WheelAtCarHub(vehicle, l) && DrawInTailBlock(vehicle);
+            const bool owns = c.owns == 1 || hubOwned;
             const bool atOrigin = !g_strictOwnership && c.distance < 0.5f;
-            const float score = c.owns == 1 ? (any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance) :
+            const float score = owns ? (any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance) :
                 staticInWorld || !atOrigin ? 1e8f :
                 any ? nearestL + (c.k == 0 ? 0.0f : 0.001f) : 1000.0f + (c.k == 0 ? 0.0f : 10.0f) + c.distance;
             if (score < chosenScore)
@@ -1144,16 +1275,7 @@ namespace motionvectors
 
         LocalCar& car = g_localCars[pictures.viewIndex][bestId];
         if (car.frame != frame)
-        {
-            if (car.frame + 1 == frame)
-                car.before.swap(car.now);
-            else
-                car.before.clear();
-            car.now.clear();
-            if (car.now.capacity() < 64)
-                car.now.reserve(64);
-            car.frame = frame;
-        }
+            AdvanceLocalCar(car, frame);
         // The same part in the picture before: the same mesh at the same place on the car (a
         // car's four wheels are one mesh, a metre or more apart; a wheel's hop is centimetres).
         Matrix localBefore = local;
@@ -1170,11 +1292,39 @@ namespace motionvectors
                     matched = &p;
                 }
             }
+        // A part that shares its key with a wheel (an inboard brake/caliper part) that reappears after not
+        // being drawn for a few pictures would match the wheel 0.10 m away and take its roll as a one-frame
+        // bogus spin. If the part's last pose (in `earlier`) is where this draw is, it is that part coming
+        // back: like a first sighting it keeps the car's rigid motion for this picture and matches itself
+        // from the next one.
+        const bool wheel = WheelLikeHub(local);
+        if (wheel)
+            for (const LocalPart& p : car.earlier)
+                if (p.key == key)
+                {
+                    const float d = std::hypot(local[12] - p.l[12], local[13] - p.l[13], local[14] - p.l[14]);
+                    if (d < 0.04f && (matched == nullptr || d + 0.02f < nearest))
+                    {
+                        matched = nullptr;
+                        localBefore = local;
+                        break;
+                    }
+                }
+        // A first-sighting wheel-like draw (nothing in `earlier`) that would match the wheel: no wheel-like
+        // part turns further than a wheel can between pictures, so a matched candidate that far off in
+        // rotation is not the same part either, and the draw keeps the car's rigid motion like a first
+        // sighting. Both the total rotation and the signed Y step are tested.
+        if (wheel && matched != nullptr &&
+            (RotationDegreesBetween(local, matched->l) > kMaxWheelMatchDegrees ||
+                std::fabs(RotationYRadiansBetween(local, matched->l)) > kMaxWheelMatchDegrees * 3.14159265f / 180.0f))
+        {
+            matched = nullptr;
+            localBefore = local;
+        }
         // A wheel's vector carries its roll between pictures; average that step over pictures so the
         // game's spin flapping (kWheelSpinAlpha) does not flip the wheel's vector. Only the rotation
         // is replaced: the previous hub place (hop, compression) and steering stay. Several draws of
         // the same wheel in one picture share the state of the first.
-        const bool wheel = WheelLikeHub(local);
         float wheelSpin = 0.0f, wheelRawSpin = 0.0f;
         bool wheelSpinValid = false;
         if (wheel && matched != nullptr)

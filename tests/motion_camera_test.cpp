@@ -166,110 +166,131 @@ static void CheckPausedBlur()
     source.reprojection[12] = 0.0125f;
     source.nitrous = true;
     source.carSpeed = 42.0f;
+    // Running pictures are never held and never captured: the pause is taken on its first paused picture.
     assert(!hold.BeginPicture(50, &source, 49, false));
     hold.Capture(source, 49);
     assert(hold.Snapshot().picture == ~0ull);  // camera and image must belong to the same picture
     hold.Capture(source, 50);
+    assert(hold.Snapshot().picture == ~0ull);
+    // First paused picture (51): frozen geometry, its own motion and its own velocity image (written
+    // during this picture). It is not held yet; that motion and image are kept as the pause candidate.
     BlurMotion paused = source;
     paused.picture = 51;
-    paused.reprojection = Identity();
-    paused.nitrous = false;
     paused.pauseMenu = { true, 2 };
-    assert(hold.BeginPicture(51, &paused, 50, false));
-    assert(hold.Holding() && hold.Snapshot().picture == 50);
+    paused.reprojection[12] = 0.02f;
+    hold.BeginPicture(51, &paused, 50, false);  // not held: this picture writes its own vectors
+    assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
+    hold.Capture(paused, 50);  // its image is 51, not 50: not a candidate
+    assert(hold.Snapshot().picture == ~0ull);
+    hold.Capture(paused, 51);
+    assert(hold.Snapshot().picture == 51);
+    assert(hold.CanSampleImage(51, 51));  // first paused picture still samples its own vectors
+    // Second paused picture (52): held on picture 51's motion and image, not on the last running one.
+    paused.picture = 52;
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    assert(hold.Holding() && hold.Snapshot().picture == 51);
     float constants[kSlots * 4];
     VelocityConstants(hold.Snapshot(), constants);
-    assert(constants[12] == 0.0125f && constants[16] == 1.0f && constants[18] == 42.0f);
-    for (uint64_t picture = 52; picture < 200; ++picture)
+    assert(constants[12] == 0.02f && constants[16] == 1.0f && constants[18] == 42.0f);
+    assert(hold.CanSampleImage(52, 51) && !hold.CanSampleImage(52, 50));
+    for (uint64_t picture = 53; picture < 200; ++picture)
     {
         paused.picture = picture;
-        assert(!hold.BeginPicture(picture, &paused, 50, false));
-        hold.Capture(paused, 50);
-        assert(hold.Holding() && hold.Snapshot().picture == 50);
+        assert(!hold.BeginPicture(picture, &paused, 51, false));
+        hold.Capture(paused, 51);
+        assert(hold.Holding() && hold.Snapshot().picture == 51);
+        assert(hold.CanSampleImage(picture, 51));
     }
+    // Resume (200): the hold ends; the running picture samples its own vectors again.
     paused.picture = 200;
     paused.pauseMenu = { false, 3 };
-    assert(hold.BeginPicture(200, &paused, 50, false));
-    assert(!hold.Holding());
-    hold.NoteWrite();
+    assert(hold.BeginPicture(200, &paused, 51, false));
+    assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
     hold.Capture(paused, 200);
-    assert(hold.Snapshot().picture == 200);
-
-    // A stationary picture replaces old motion, including engaged nitrous.
+    assert(hold.Snapshot().picture == ~0ull);
+    // Pause again (201): the candidate is the new first paused picture's motion (here stationary,
+    // reprojection 0, nitrous off), replacing the old pause, and is held from picture 202.
     paused.picture = 201;
     paused.pauseMenu = { true, 4 };
+    paused.reprojection[12] = 0.0f;
+    paused.nitrous = false;
     hold.BeginPicture(201, &paused, 200, false);
-    assert(hold.Holding());
+    assert(!hold.Holding());
+    hold.Capture(paused, 201);
+    paused.picture = 202;
+    assert(hold.BeginPicture(202, &paused, 201, false));
+    assert(hold.Holding() && hold.Snapshot().picture == 201);
     VelocityConstants(hold.Snapshot(), constants);
     assert(constants[12] == 0.0f && constants[16] == 0.0f);
 
     auto seed = [&] {
         hold.Reset();
-        hold.BeginPicture(50, &source, 49, false);
-        hold.Capture(source, 50);
         paused = source;
         paused.picture = 51;
         paused.pauseMenu = { true, 2 };
+        hold.BeginPicture(51, &paused, 50, false);
+        hold.Capture(paused, 51);
+        assert(hold.Snapshot().picture == 51 && !hold.Holding());
+        paused.picture = 52;
     };
+    // The hold begins on picture 52 from picture 51's snapshot and image; every rejection resets it.
     seed();
-    hold.BeginPicture(51, nullptr, 50, false);
+    hold.BeginPicture(52, nullptr, 51, false);
     assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
-    paused.picture = 52;
-    hold.BeginPicture(52, &paused, 50, false);
+    paused.picture = 53;
+    hold.BeginPicture(53, &paused, 51, false);
     assert(!hold.Holding());  // metadata returning cannot resurrect an old field mid-pause
     seed();
-    hold.BeginPicture(51, &paused, 50, true);
+    hold.BeginPicture(52, &paused, 51, true);
     assert(!hold.Holding());  // raw consumers must receive current-picture vectors
     seed();
-    hold.BeginPicture(51, &paused, 49, false);
-    assert(!hold.Holding());
+    hold.BeginPicture(52, &paused, 50, false);
+    assert(!hold.Holding());  // the held image must be the candidate's picture
     seed();
     paused.cut = true;
-    hold.BeginPicture(51, &paused, 50, false);
+    hold.BeginPicture(52, &paused, 51, false);
     assert(!hold.Holding());
     seed();
-    hold.BeginPicture(51, &paused, 50, false);
-    paused.picture = 52;
     paused.view[12] = 20.0f;
-    hold.BeginPicture(52, &paused, 50, false);
-    assert(!hold.Holding());  // cumulative camera changes also invalidate a long hold
+    hold.BeginPicture(52, &paused, 51, false);
+    assert(!hold.Holding());  // a camera change between the paused pictures invalidates the hold
     seed();
     paused.pauseMenu.event = 4;
-    hold.BeginPicture(51, &paused, 50, false);
+    hold.BeginPicture(52, &paused, 51, false);
     assert(!hold.Holding());  // off/on or missed pause transitions cannot reuse a candidate
     seed();
-    paused.picture = 52;
-    hold.BeginPicture(52, &paused, 50, false);
-    assert(!hold.Holding());
-    seed();
-    hold.BeginPicture(51, &paused, 50, false);
-    paused.picture = 52;
-    paused.pauseMenu.event += 2;
-    hold.BeginPicture(52, &paused, 50, false);
-    assert(!hold.Holding());
-    seed();
-    hold.BeginPicture(51, &paused, 50, false);
-    assert(hold.CanSampleImage(51, 50));
-    assert(!hold.CanSampleImage(51, 49));
-    assert(!hold.CanSampleImage(52, 50));  // a hold must be validated for each new picture
-    paused.picture = 52;
-    hold.BeginPicture(52, &paused, 50, false);
-    assert(hold.CanSampleImage(52, 50));
     paused.picture = 53;
-    paused.pauseMenu = { false, 3 };
-    hold.BeginPicture(53, &paused, 50, false);
-    assert(!hold.CanSampleImage(53, 50));
-    assert(hold.CanSampleImage(53, 53));  // current vectors recover immediately after resume
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(!hold.Holding());  // a gap between the candidate picture and this one
     seed();
-    hold.BeginPicture(51, &paused, 50, false);
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    paused.picture = 53;
+    paused.pauseMenu.event += 2;
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(!hold.Holding());
+    seed();
+    assert(hold.BeginPicture(52, &paused, 51, false));
+    assert(hold.CanSampleImage(52, 51));
+    assert(!hold.CanSampleImage(52, 50));
+    assert(!hold.CanSampleImage(53, 51));  // a hold must be validated for each new picture
+    paused.picture = 53;
+    hold.BeginPicture(53, &paused, 51, false);
+    assert(hold.CanSampleImage(53, 51));
+    paused.picture = 54;
+    paused.pauseMenu = { false, 3 };
+    hold.BeginPicture(54, &paused, 51, false);
+    assert(!hold.CanSampleImage(54, 51));
+    assert(hold.CanSampleImage(54, 54));  // current vectors recover immediately after resume
+    seed();
+    assert(hold.BeginPicture(52, &paused, 51, false));
     hold.Reset();  // render-scale/mode reset
     assert(!hold.Holding() && hold.Snapshot().picture == ~0ull);
-    assert(!hold.CanSampleImage(51, 50));
-    hold.BeginPicture(51, &paused, 50, false);
+    assert(!hold.CanSampleImage(52, 51));
+    hold.BeginPicture(53, &paused, 51, false);
     assert(!hold.Holding());
     seed();
     hold.NoteWrite();  // a scene draw after the blur invalidates that image/constant pairing
-    hold.BeginPicture(51, &paused, 50, false);
+    hold.BeginPicture(52, &paused, 51, false);
     assert(!hold.Holding());
 }
 
@@ -780,6 +801,62 @@ static void CheckVehicleOwnershipIsBuffersOnly()
     assert(VehicleLocalMotion(101, 0x5000, at(10.5f, 0.0f, 0.0f), reprojection, cache));
     assert(!VehicleLocalMotion(101, 0x5000, at(11.5f, 0.0f, 0.5f), reprojection, cache));
     g_strictOwnership = false;
+    // The arrest cutscene's police car (a8d94fb0, 2026-12-22 17:20 run): its part table is known but does
+    // not cover its wheels' vertex buffers. A wheel-like draw sitting on one of the car's own wheel hubs
+    // (from the game's car object) is still its wheel; a prop in the car's box is not, whatever its hub.
+    {
+        Vehicle car;
+        car.id = 9;
+        car.world = Identity();
+        car.buffers = table;
+        car.tailLow = 0x9000;  // its highest solid has no known end; the wheels' buffer lies in its block
+        car.tailLimit = car.tailLow + Vehicle::kTailSpan;
+        // The car object's wheel positions: x/y at the wheels, z 0 (as the game reports them); the wheel
+        // draws' local origins sit at the hubs below that (z -0.55 here).
+        const float hubs[4][3] = { { -1.3f, 0.95f, 0.0f }, { -1.3f, -0.95f, 0.0f }, { 1.8f, 0.95f, 0.0f }, { 1.8f, -0.95f, 0.0f } };
+        assert(BoxFromWheels(hubs, 0.35f, car));
+        PictureCache hubCache;
+        hubCache.viewIndex = 0;
+        for (const uint64_t frame : { 200ull, 201ull })
+        {
+            PictureSnapshot& p = hubCache.pictures[frame % hubCache.pictures.size()];
+            p = PictureSnapshot{};
+            p.entry.picture = frame;
+            p.valid = true;
+            p.entry.vehicles.push_back(car);
+            VehicleTransform t{};
+            assert(Inverse(car.world, t.inverseWorld));
+            t.axisLengths[0] = t.axisLengths[1] = t.axisLengths[2] = 1.0f;
+            t.valid = true;
+            p.vehicles.push_back(t);
+        }
+        for (auto& cars : g_localCars)
+            cars.clear();
+        g_drawBufferCount = 1;
+        g_drawBuffers[0] = 0x9000;  // in neither table
+        g_strictOwnership = false;
+        assert(VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));   // right front wheel hub
+        assert(VehicleLocalMotion(201, 0x5000, at(-1.3f, -0.95f, -0.55f), reprojection, hubCache));  // left rear wheel hub
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.0f, 0.5f, 0.0f), reprojection, hubCache));      // wheel-like hub, not a wheel of the car
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 1.5f, -0.55f), reprojection, hubCache));    // 0.55 m off the hub
+        assert(!VehicleLocalMotion(201, 0x5000, at(-0.5f, 0.95f, -0.55f), reprojection, hubCache));  // 0.8 m off the hub
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, 0.5f), reprojection, hubCache));     // above the wheel, not at it
+        g_strictOwnership = true;
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));   // strict (scenery-drawing) shader: never
+        g_strictOwnership = false;
+        // A prop or smackable at the very same wheel hub, but its vertex buffer is in its own block (not
+        // in the car's unbounded tail solid): never claimed.
+        g_drawBuffers[0] = 0x30000;
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));
+        // A car without an unbounded tail solid (every solid bounded, tailLow 0) gets nothing from the hub
+        // rule: the wheels were either owned by its ranges or are not its business.
+        for (uint64_t frame : { 200ull, 201ull })
+            hubCache.pictures[frame % hubCache.pictures.size()].entry.vehicles[0].tailLow = 0;
+        g_drawBuffers[0] = 0x9000;
+        assert(!VehicleLocalMotion(201, 0x5000, at(1.8f, 0.95f, -0.55f), reprojection, hubCache));
+        for (auto& cars : g_localCars)
+            cars.clear();
+    }
     g_drawBufferCount = 0;
     for (auto& cars : g_localCars)
         cars.clear();
@@ -1186,17 +1263,13 @@ static void CheckSmackableHistory()
 // A wheel's vector turns by its roll step between pictures (its local matrix's rotation about the car's
 // lateral axis). The game's rendered spin of AI wheels flips between the anti-strobe cap and rolling
 // every few pictures, so the vector step is averaged over pictures (kWheelSpinAlpha); a stopped wheel
-// (step 0) or an implausible jump (mismatched part) is taken as is.
+// (step 0) is taken as is. A matched part turning further than a wheel can is refused as a mismatch.
 static void CheckWheelSpinSmoothing()
 {
     using namespace motionvectors;
     g_strictOwnership = false;
     constexpr float kDegrees = 3.14159265f / 180.0f;
     const Matrix identity = Identity();
-    auto rotationDegrees = [](const Matrix& m) {
-        const double trace = double(m[0]) + double(m[5]) + double(m[10]);
-        return float(std::acos(std::clamp((trace - 1.0) * 0.5, -1.0, 1.0)) * 57.29577951308232);
-    };
     Vehicle car;
     car.id = 78;
     car.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xB000, 0xC000 });
@@ -1209,22 +1282,111 @@ static void CheckWheelSpinSmoothing()
         l[14] = 0.35f;
         return l;
     };
-    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 75 (implausible), 0 (brake lock).
-    const float roll[] = { 0.0f, 17.0f, 24.0f, 41.0f, 48.0f, 123.0f, 123.0f };
-    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 75.0f, 0.0f };
+    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 24 (the fastest genuine step seen),
+    // 0 (brake lock, the wheel is back where it was; resets the average), 24 again (restarts it),
+    // 35 (more than a wheel turns in a picture: not taken as the wheel), 35 held, 24.
+    const float roll[] = { 0.0f, 17.0f, 24.0f, 41.0f, 48.0f, 72.0f, 72.0f, 96.0f, 131.0f, 131.0f, 155.0f };
+    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 15.8203125f, 0.0f, 24.0f, 0.0f, 0.0f, 24.0f };
     g_guestPictures.store(700);
     Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
     Matrix drawn;
-    for (int i = 0; i < 7; i++)
+    for (int i = 0; i < int(sizeof(roll) / sizeof(roll[0])); i++)
     {
         NoteGuestSwap();
         Publish(identity, identity, { car }, false, {});
         const uint64_t frame = 701 + uint64_t(i);
         assert(NoteDraw(frame, 9, Multiply(wheelRoll(roll[i]), car.world), drawn, LookupPictures(frame)) == DrawMotion::Moving);
-        assert(std::fabs(rotationDegrees(drawn) - effective[i]) < 0.15f);
+        const float angle = RotationDegreesBetween(drawn, identity);
+        assert(std::fabs(angle - effective[i]) < 0.15f);
     }
+    // The measured rotation helper is checked against the vectors above.
+    const float turn = RotationDegreesBetween(Multiply(wheelRoll(17.0f), car.world), Multiply(wheelRoll(0.0f), car.world));
+    assert(std::fabs(turn - 17.0f) < 0.01f);
     assert(std::fabs(RotationYRadiansBetween(wheelRoll(17.0f), wheelRoll(0.0f)) / kDegrees - 17.0f) < 0.01f);
     assert(std::fabs(RotationYRadiansBetween(wheelRoll(0.0f), wheelRoll(17.0f)) / kDegrees + 17.0f) < 0.01f);
+
+    // A part that shares a wheel's mesh key and sits 0.10 m inboard (the caliper/brake part): it is
+    // not drawn on every picture. When it reappears, the only previous same-key part is the wheel
+    // 0.10 m away, whose roll differs from the part's pose by far more than a wheel can turn in one
+    // picture: the match is refused and the part keeps the car's rigid motion (no one-frame spin
+    // spike); from the next picture on it matches itself.
+    Vehicle car2;
+    car2.id = 79;
+    car2.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xD000, 0xE000 });
+    g_drawBuffers[0] = 0xD008;
+    auto hubPart = [](float degrees, float y) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = y;
+        l[14] = 0.35f;
+        return l;
+    };
+    g_guestPictures.store(710);
+    Publish(identity, identity, { car2 }, false, {});
+    Matrix part;
+    auto noteDraw = [&](uint64_t frame, float degrees, float y) {
+        assert(NoteDraw(frame, 0x4242, Multiply(hubPart(degrees, y), car2.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    assert(std::fabs(noteDraw(711, 0.0f, 0.8f) - 0.0f) < 0.15f);  // the wheel, first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    assert(std::fabs(noteDraw(712, 17.0f, 0.8f) - 17.0f) < 0.15f);  // wheel spins 17 deg
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    const float wheel713 = noteDraw(713, 34.0f, 0.8f);
+    const float inboard713 = noteDraw(713, 137.0f, 0.7f);  // the inboard part reappears 0.10 m inboard
+    assert(std::fabs(wheel713 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard713 - 0.0f) < 0.15f);  // refused wheel match: rigid motion, no ~120 deg spike
+    NoteGuestSwap();
+    Publish(identity, identity, { car2 }, false, {});
+    const float wheel714 = noteDraw(714, 51.0f, 0.8f);
+    const float inboard714 = noteDraw(714, 137.0f, 0.7f);
+    assert(std::fabs(wheel714 - 17.0f) < 0.15f);  // the wheel still spins its 17 deg
+    assert(std::fabs(inboard714 - 0.0f) < 0.15f);  // the inboard part now matches itself: static, no spin
+
+    // The inboard part is drawn only every few pictures. When it comes back its pose is close enough
+    // to the wheel's previous roll to pass the rotation test (30 deg here against a wheel at 17 deg),
+    // so only remembering where the part was when it was last drawn tells it apart: it is not the
+    // wheel, and keeps the car's rigid motion for that picture; the wheel is untouched.
+    Vehicle car3;
+    car3.id = 80;
+    car3.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xF000, 0xF800 });
+    g_drawBuffers[0] = 0xF008;
+    auto hubPart3 = [](float degrees, float y) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = y;
+        l[14] = 0.35f;
+        return l;
+    };
+    auto noteDraw3 = [&](uint64_t frame, float degrees, float y) {
+        assert(NoteDraw(frame, 0x4343, Multiply(hubPart3(degrees, y), car3.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(720);
+    Publish(identity, identity, { car3 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    assert(std::fabs(noteDraw3(721, 0.0f, 0.8f) - 0.0f) < 0.15f);    // wheel
+    assert(std::fabs(noteDraw3(721, 30.0f, 0.7f) - 0.0f) < 0.15f);   // inboard part drawn too
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    assert(std::fabs(noteDraw3(722, 17.0f, 0.8f) - 17.0f) < 0.15f);  // wheel only
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    const float wheel723 = noteDraw3(723, 34.0f, 0.8f);
+    const float inboard723 = noteDraw3(723, 30.0f, 0.7f);  // back after a picture it was not drawn in
+    assert(std::fabs(wheel723 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard723 - 0.0f) < 0.15f);  // recognised as the part itself, not the wheel 13 deg off
+    NoteGuestSwap();
+    Publish(identity, identity, { car3 }, false, {});
+    const float wheel724 = noteDraw3(724, 51.0f, 0.8f);
+    const float inboard724 = noteDraw3(724, 30.0f, 0.7f);
+    assert(std::fabs(wheel724 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard724 - 0.0f) < 0.15f);
 }
 
 int main(int argc, char** argv)

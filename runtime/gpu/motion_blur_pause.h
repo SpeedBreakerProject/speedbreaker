@@ -32,6 +32,13 @@ namespace motionvectors
             m_holding = false;
         }
 
+        // A pause is held on the FIRST PAUSED picture: its own motion metadata and its own velocity
+        // image. The pause signal arrives after the game has stepped once past the last running picture
+        // (the paused picture's depth is one running step ahead of the last unpaused one, then static).
+        // Holding the last RUNNING picture put its vectors and reprojection one frame of motion behind
+        // the paused geometry (the object vectors trailed the car by its per-frame displacement). From
+        // the second paused picture on the scene's velocity draws go to the held-target scratch image
+        // (HeldSceneVelocityTarget) so the first paused picture's image stays as the blur reads it.
         const char* BeginPicture(uint64_t picture, const BlurMotion* motion, uint64_t targetPicture, bool rawRequired)
         {
             const bool wasHolding = m_holding;
@@ -44,15 +51,18 @@ namespace motionvectors
             else if (!motion->pauseMenu.paused)
             {
                 if (!wasHolding)
+                {
+                    m_snapshot = {};
                     return nullptr;
+                }
                 reason = "resume";
             }
             else if (m_snapshot.picture == ~0ull || targetPicture != m_snapshot.picture)
                 reason = "no-matching-image";
             else if (motion->cut || hfr::blend::ViewCut(m_snapshot.view.data(), motion->view.data(), 8.0f, 30.0f))
                 reason = "camera-cut";
-            else if (wasHolding ? motion->pauseMenu.event != m_pauseEvent :
-                (m_snapshot.picture + 1 != picture || motion->pauseMenu.event != m_snapshot.pauseMenu.event + 1))
+            else if (!m_snapshot.pauseMenu.paused || (wasHolding ? motion->pauseMenu.event != m_pauseEvent :
+                (m_snapshot.picture + 1 != picture || motion->pauseMenu.event != m_snapshot.pauseMenu.event)))
                 reason = "picture-or-event-gap";
             if (reason)
             {
@@ -71,9 +81,11 @@ namespace motionvectors
                 m_snapshot = {};
         }
 
+        // The pause candidate: only a paused picture (never a running one) whose velocity image is the
+        // one it just wrote. Called from the blur/view draw constants before the combine.
         void Capture(const BlurMotion& motion, uint64_t targetPicture)
         {
-            if (!m_holding && motion.pauseMenu.event && !motion.pauseMenu.paused && targetPicture == motion.picture)
+            if (!m_holding && motion.pauseMenu.event && motion.pauseMenu.paused && targetPicture == motion.picture)
                 m_snapshot = motion;
         }
     };

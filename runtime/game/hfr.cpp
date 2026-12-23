@@ -1523,12 +1523,18 @@ SB_HOOK(sub_824E9C38)
 // occupy (a solid's block runs to the next solid in its list). A draw whose vertex buffers fall in a car's blocks
 // is a part of that car. The result is rebuilt only when the car's set of solids changes (the player's
 // customization, a level of detail the game loads): sorted, merged (low, high) pairs of guest physical addresses.
-static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base, uint32_t object)
+struct CarPartTable
 {
-    static std::unordered_map<uint32_t, std::pair<uint64_t, std::shared_ptr<const std::vector<uint32_t>>>> cars;
+    std::shared_ptr<const std::vector<uint32_t>> ranges;
+    uint32_t tailLow = 0;  // start of the highest-addressed solid when its block end is unknown (Vehicle::tailLow)
+};
+static CarPartTable CarPartBuffers(uint8_t* base, uint32_t object)
+{
+    static std::unordered_map<uint32_t, std::pair<uint64_t, CarPartTable>> cars;
+    const CarPartTable none;
     const uint32_t info = PPC_LOAD_U32(object + 68);
     if (!info)
-        return nullptr;
+        return none;
     auto plausible = [](uint32_t p) { return p >= 0x10000000 && p < 0xC0000000 && (p & 3) == 0; };
     std::vector<uint32_t> solids;
     uint64_t hash = 1469598103934665603ull;
@@ -1546,14 +1552,15 @@ static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base
         hash = (hash ^ PPC_LOAD_U32(solid + 4)) * 1099511628211ull;
     }
     if (solids.empty())
-        return nullptr;
+        return none;
     auto& cached = cars[object];
-    if (cached.second && cached.first == hash)
+    if (cached.second.ranges && cached.first == hash)
         return cached.second;
     std::sort(solids.begin(), solids.end());
     solids.erase(std::unique(solids.begin(), solids.end()), solids.end());
     auto all = std::make_shared<std::vector<uint32_t>>();
     std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    uint32_t tailLow = 0;
     for (size_t i = 0; i < solids.size(); i++)
     {
         // A solid owns its block: up to the next solid in its list (they are laid out one after the other).
@@ -1571,6 +1578,8 @@ static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base
             end = std::min(solids[i + 1] & 0x1FFFFFFF, low + 0x100000);
         if (end > low)
             ranges.emplace_back(low, end);
+        else if (i + 1 == solids.size())
+            tailLow = low;  // the highest solid with no known end; not added to the ranges (no guessed span)
     }
     std::sort(ranges.begin(), ranges.end());
     for (const auto& r : ranges)
@@ -1583,8 +1592,8 @@ static std::shared_ptr<const std::vector<uint32_t>> CarPartBuffers(uint8_t* base
             all->push_back(r.second);
         }
     }
-    cached = { hash, all };
-    return all;
+    cached = { hash, CarPartTable{ all, tailLow } };
+    return cached.second;
 }
 
 // The followed car's speed (m/s): how far its body placement (row 3 of its world matrix) moves
@@ -1711,7 +1720,10 @@ SB_HOOK(sub_8243EAC0)
                         radius = std::max(radius, r);
                     }
                     motionvectors::BoxFromWheels(wheels, radius, car);
-                    car.buffers = CarPartBuffers(base, object);
+                    const CarPartTable partTable = CarPartBuffers(base, object);
+                    car.buffers = partTable.ranges;
+                    car.tailLow = partTable.tailLow;
+                    car.tailLimit = partTable.tailLow ? partTable.tailLow + motionvectors::Vehicle::kTailSpan : 0;
                     if (anchor && PPC_LOAD_U32(object + 48) == anchorId)
                     {
                         anchorWorld = car.world;
