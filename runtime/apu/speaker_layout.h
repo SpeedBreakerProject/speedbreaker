@@ -24,8 +24,18 @@
 //
 // Off, or on an output that isn't 7.1, the frame is written as 5.1 by the
 // same loop as before (Game51): the same bits, and SDL converts for the device
-// (to stereo, or 5.1 to 7.1 as above) exactly as it did.
+// (5.1 to 7.1 as above, or to another layout but stereo) exactly as it did.
+//
+// A 1- or 2-channel output, whatever the setting says (Stereo): the frame is
+// written as 5.1 by the same loop, then mixed down to stereo here at the
+// game's own level, with a peak limiter (apu/stereo_downmix.h): SDL's own
+// 5.1 -> stereo conversion is normalized and played the game about 10 dB
+// quieter than macOS's mixdown (Carbon's GitHub issue #15). Stereo is never
+// a choice in the menu and never saved: the device's channels decide it, as
+// 7.1 Speakers' 8-channel rule does (a stereo device can't be the 8-channel
+// one 7.1 needs, so the two never meet).
 #pragma once
+#include "stereo_downmix.h"
 #include <cstdint>
 #include <cstring>
 
@@ -35,6 +45,7 @@ namespace apu
     {
         Game51,  // the game's six channels as SDL's 5.1: FL FR FC LFE BL BR
         Wide71,  // SDL's 7.1, the surrounds on both pairs: FL FR FC LFE BL BR SL SR
+        Stereo,  // a 1- or 2-channel device: the 5.1 mixed down here (apu/stereo_downmix.h): L R
     };
 
     inline constexpr uint32_t kGameChannels = 6;  // FL FR FC LFE SL SR, the game's mix
@@ -43,26 +54,38 @@ namespace apu
     inline constexpr float kSurroundShare = 0.70710678f;
 
     // The layout for this output: Wide71 only with the setting on and an
-    // 8-channel (7.1) device; 5.1 as before otherwise (stereo, 5.1, 6.1, no
-    // device, or a device whose format isn't known: 0).
+    // 8-channel (7.1) device; Stereo for a 1- or 2-channel device, on or off
+    // (apu::MixDownHere); 5.1 as before otherwise (5.1, 6.1, quad, 7.1 with
+    // the setting off, no device, or a device whose format isn't known: 0).
     constexpr SpeakerLayout SpeakerLayoutFor(bool speakers71, int deviceChannels)
     {
-        return speakers71 && deviceChannels == 8 ? SpeakerLayout::Wide71 : SpeakerLayout::Game51;
+        if (speakers71 && deviceChannels == 8)
+            return SpeakerLayout::Wide71;
+        return MixDownHere(deviceChannels) ? SpeakerLayout::Stereo : SpeakerLayout::Game51;
     }
 
+    // The stream's channels in `layout`.
     constexpr uint32_t ChannelsOf(SpeakerLayout layout)
     {
-        return layout == SpeakerLayout::Wide71 ? 8u : kGameChannels;
+        return layout == SpeakerLayout::Wide71 ? 8u : layout == SpeakerLayout::Stereo ? 2u : kGameChannels;
     }
 
     constexpr const char* SpeakerLayoutName(SpeakerLayout layout)
     {
-        return layout == SpeakerLayout::Wide71 ? "7.1" : "5.1";
+        return layout == SpeakerLayout::Wide71 ? "7.1" : layout == SpeakerLayout::Stereo ? "stereo" : "5.1";
+    }
+
+    // What InterleaveFrame writes for `layout`: Stereo starts from the
+    // game's 5.1 (mixed down after it: apu/stereo_downmix.h, in audio.cpp).
+    constexpr SpeakerLayout InterleavedLayout(SpeakerLayout layout)
+    {
+        return layout == SpeakerLayout::Stereo ? SpeakerLayout::Game51 : layout;
     }
 
     // One of the game's frames (`samples` samples x 6 channels, planar,
-    // big-endian float) as interleaved host floats for SDL in `layout`:
-    // samples x ChannelsOf(layout) floats in `out`.
+    // big-endian float) as interleaved host floats for SDL in `layout`
+    // (Game51 or Wide71; given Stereo, it writes Game51's: InterleavedLayout):
+    // samples x ChannelsOf(InterleavedLayout(layout)) floats in `out`.
     inline void InterleaveFrame(const uint32_t* planarBigEndian, uint32_t samples, SpeakerLayout layout, float* out)
     {
         auto sample = [&](uint32_t c, uint32_t i)
@@ -73,7 +96,7 @@ namespace apu
             std::memcpy(&v, &bits, 4);
             return v;
         };
-        if (layout == SpeakerLayout::Game51)
+        if (layout != SpeakerLayout::Wide71)
         {
             for (uint32_t c = 0; c < kGameChannels; c++)
                 for (uint32_t i = 0; i < samples; i++)

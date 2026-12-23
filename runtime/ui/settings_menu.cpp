@@ -1,17 +1,19 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
 // The settings menu, built from settings::Options(): one page per category,
-// one row per option. Made for a controller first: the D-pad picks a row,
-// left/right changes it, A toggles, LB/RB turn pages, B closes. The mouse
-// works too (a click selects a row, its arrows change it, the tabs turn
-// pages), and touch as the mouse (on iOS a drag scrolls the rows: ui.cpp).
+// one row per option, in settings::MenuOrder()'s order. Made for a
+// controller first: the D-pad picks a row, left/right changes it, A
+// toggles, LB/RB turn pages, B closes. The mouse works too (a click
+// selects a row, its arrows change it, the tabs turn pages), and touch as
+// the mouse (on iOS a drag scrolls the rows: ui.cpp).
 // Advanced also has Save Bug Report (report/bug_report.cpp), Check for
-// Updates (update_dialog.cpp) with Check for Updates at Startup under it,
-// the build's identity (version and commit) and the legal notice. The
-// footer's last button is Quit Game, which asks first (quit_game.h; not on
-// iPhone or iPad); while a check (at startup or pressed) has found a newer
-// version, its first is "Update to v0.2.5", on every page, which opens the
-// update dialog with it.
+// Updates (update_dialog.cpp) with Check for Updates at Startup under it
+// (neither on Android's beta: update/check.h CheckOffered), the build's
+// identity (version and commit) and the legal notice. The footer's last
+// button is Quit Game, which asks first (quit_game.h; not on iPhone or
+// iPad); while a check (at startup or pressed) has found a newer version,
+// its first is "Update to v0.2.5", on every page, which opens the update
+// dialog with it.
 #include <stdafx.h>
 #include "ui.h"
 #include "controls_legend.h"
@@ -23,7 +25,7 @@
 #include <region/region.h>   // the ESRB row: USA only
 #include <report/report.h>
 #include <mods/mods.h>  // mod rows on the Mods page: downloaded or not
-#include <update/updater.h>  // the footer's "Update to v0.2.5"
+#include <update/updater.h>  // the footer's "Update to v0.2.5"; CheckOffered: whether the rows are there
 #include <user/settings.h>
 #include <hid/key_map.h>     // the Controls page: one row per control, two keys each
 #include <hid/input.h>       // the Controller rows: player 1's controller, for the button pressed
@@ -449,6 +451,8 @@ namespace ui
         {
             if (o.hidden || !mods::RowOffered(o.id))
                 return false;
+            if (o.id == Id::UpdateCheck)  // with Check for Updates, where there is one (not Android's beta)
+                return update::CheckOffered(update::ThisDevice());
             if (o.id == Id::SmoothMotion)
                 return video::HfrOffered() || settings::GetStoredValue(o.id) != 0.0 || settings::GetBool(o.id);
             if (o.id == Id::HideEsrbDisclaimer)  // the non-US builds have no such notice
@@ -1043,6 +1047,9 @@ namespace ui
 #if defined(__APPLE__) && TARGET_OS_IOS
                 ImGui::TextWrapped("Saves the recent logs, crash and hang reports, your settings, a system summary and a screenshot "
                                    "in one .zip in the Files app (SpeedBreaker folder). Nothing is uploaded: send the file yourself.");
+#elif defined(__ANDROID__)
+                ImGui::TextWrapped("Saves the recent logs, crash and hang reports, your settings, a system summary and a screenshot "
+                                   "in one .zip in your Downloads folder (the Files app shows it). Nothing is uploaded: send the file yourself.");
 #else
                 ImGui::TextWrapped("Saves the recent logs, crash and hang reports, your settings, a system summary and a screenshot "
                                    "in one .zip on the Desktop (or the game's data folder). Nothing is uploaded: send the file yourself.");
@@ -1359,6 +1366,10 @@ namespace ui
         TitleText("Settings", "View + Menu on a controller, or tap with three fingers");
 #elif defined(__APPLE__)
         TitleText("Settings", "F1 or Cmd+, / Back + Start");
+#elif defined(__ANDROID__)
+        // A phone: touch, or the controller's chord (as ui/menu_hint.h words
+        // it there). F1 works too, but a phone rarely has a keyboard.
+        TitleText("Settings", "Tap with three fingers, or Back + Start on a controller");
 #else
         TitleText("Settings", "F1 / Back + Start");
 #endif
@@ -1531,8 +1542,8 @@ namespace ui
                             }
                         }
                         else
-                            for (const auto& o : settings::Options())
-                                if (o.category == category && Shown(o) && o.id != Id::UpdateCheck)
+                            for (Id id : settings::MenuOrder())
+                                if (const auto& o = settings::Info(id); o.category == category && Shown(o) && o.id != Id::UpdateCheck)
                                 {
                                     OptionRow(o, valueWidth, focusFirst);
                                     focusFirst = false;
@@ -1542,9 +1553,13 @@ namespace ui
                         if (category == Category::Advanced)
                         {
                             BugReportRow(valueWidth);
-                            UpdateRow(valueWidth);
-                            // The startup check's switch, under the button it adds to.
-                            OptionRow(settings::Info(Id::UpdateCheck), valueWidth, false);
+                            // Check for Updates and the startup check's switch under
+                            // it, where there is one (not Android's beta).
+                            if (Shown(settings::Info(Id::UpdateCheck)))
+                            {
+                                UpdateRow(valueWidth);
+                                OptionRow(settings::Info(Id::UpdateCheck), valueWidth, false);
+                            }
                         }
                         ImGui::EndTable();
                     }

@@ -10,7 +10,8 @@
 // some threads to ~10 ms: an app in the background, App Nap) would turn a poll
 // into a hitch, so each sleep is timed: one that ends 2 ms or more late makes
 // that thread yield again, as before, for the next second (with
-// cpu/efficiency.h's kLateGuard: two late sleeps of its last 8).
+// cpu/efficiency.h's kLateGuard: two late sleeps of its last 8; not on
+// Android, where a late sleep is a preempted one: see backoff.cpp).
 //
 // Linux and Apple. Windows, whose sleeps end on its 1 ms timer at the
 // earliest, always yields. NFSMW_SLEEP0_BACKOFF=0 and NFSMW_GPU_WAIT_BACKOFF=0

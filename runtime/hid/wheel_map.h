@@ -787,7 +787,7 @@ namespace hid::wheelmap
     // The game's own steering deadzone. The game was made for a pad, and the
     // player's car ignores the left stick within 20% of its centre, then
     // steers (|x| - 0.2) / 0.8 of full lock: measured in a race (round 2 of
-    // the G29 test, NOTES.md), the stick swept in 1% steps and the car's
+    // the G29 test), the stick swept in 1% steps and the car's
     // steering input read back each frame. Steering follows the stick at
     // once (no ramp in between); its arithmetic on the way:
     //   - XInput's -32768..32767 becomes an int, -1000..1000 (sub_8261BBA0:

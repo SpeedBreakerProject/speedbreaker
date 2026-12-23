@@ -138,6 +138,20 @@ namespace backoff
         lateBits = uint8_t((lateBits << 1) | (late ? 1 : 0));
         if (late && (!efficiency::On(efficiency::kLateGuard) || std::popcount(lateBits) >= 2))
             yieldUntil = end + kYieldAfterLate;
+#if defined(__ANDROID__)
+        // Android: a late sleep starts no second of yields (v0.1.9 had none).
+        // The guard is for macOS's stretched timers; on Android a late sleep
+        // is a preempted one (Pixel 7 Pro: 7-9 of 12-19 thousand 100 us sleeps
+        // every 10 s ended 2-6 ms late), and each made the thread yield for
+        // the next second: the frame hand-over's player (the guest main
+        // thread, in the menus) and D3D's GPU waits (in races) polled with
+        // back-to-back yields, the main thread took 77-97% of an X1 core and
+        // held the X1 cluster at ~2.1 GHz in the menus.
+        // NFSMW_LATE_YIELD=1 brings the second of yields back (to measure).
+        static const bool lateYield = [] { const char* v = std::getenv("NFSMW_LATE_YIELD"); return v && v[0] == '1'; }();
+        if (!lateYield)
+            yieldUntil = {};
+#endif
         if (log)
         {
             NoteThread();

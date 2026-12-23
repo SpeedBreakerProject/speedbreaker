@@ -98,12 +98,20 @@ namespace settings
         // the Fullscreen row would change nothing there.
 #if defined(__APPLE__) && TARGET_OS_IOS
         constexpr bool kFullscreenHidden = true;
+#elif defined(__ANDROID__)
+        // An Android app too: SDL's fullscreen window is immersive there (no
+        // status or navigation bar).
+        constexpr bool kFullscreenHidden = true;
 #else
         constexpr bool kFullscreenHidden = false;
 #endif
         // Screen Resolution scales an iOS view (Core Animation scales it up
         // to the screen); elsewhere the window's size is the player's.
+#ifdef __ANDROID__
+        constexpr bool kPresentScaleHidden = true;
+#else
         constexpr bool kPresentScaleHidden = !kFullscreenHidden;
+#endif
 
         // Smooth Motion's description: the screens it draws for (video::HfrOffered).
 #if defined(__APPLE__)
@@ -238,6 +246,11 @@ namespace settings
             { 2, "1x", "1x (1600x1600)" },
             { 3, "1.5x", "1.5x (2400x2400)" },
             { 4, "2x", "2x (3200x3200)" },
+        };
+
+        constexpr EnumEntry kMotionBlurEntries[] = {
+            { kMotionBlurOriginal, "original", "Original" },
+            { kMotionBlurOff, "off", "Off" },
         };
 
         constexpr EnumEntry kShadowEdgesEntries[] = {
@@ -440,6 +453,10 @@ namespace settings
                   ? "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, FSR 1's edge-aware upscale where it reaches the screen at 1x, for cleaner edges and text. Original: as before."
                   : "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, a Lanczos filter where it reaches the screen at 1x. Original: as before.",
               .env = "NFSMW_MOVIE_UPSCALE", .defaultValue = double(MovieUpscalingMode::Sharper), .entries = kMovieUpscalingEntries },
+            { .id = Id::MotionBlur, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
+              .table = "video", .key = "motion_blur", .label = "Motion Blur",
+              .description = "The game's screen-wide blur at speed and while boosting. Off removes it and keeps the rest of the picture.",
+              .env = "NFSMW_MOTION_BLUR", .defaultValue = kMotionBlurOriginal, .entries = kMotionBlurEntries },
             { .id = Id::WindowWidth, .category = Category::Display, .type = Type::Int, .apply = Apply::Restart, .hidden = true,
               .table = "video", .key = "window_width", .label = "Window Width",
               .description = "The window's width when the game starts.",
@@ -713,6 +730,19 @@ namespace settings
               .table = "game", .key = "black_edition", .label = "Black Edition",
               .description = "The Black Edition's extra content, which the original disc already holds: ten more bonus cars, a circuit and two sprints in Quick Race, and the Black Edition Challenge in the Challenge Series. A save made with it on still loads with it off; that content is hidden again.",
               .env = "NFSMW_BLACK_EDITION", .defaultValue = 0 },
+            // The AI's catch-up (game/catch_up.cpp): the rubber band. The game
+            // picks a weight from { 0, 0.5, 1 } for each opponent, and the
+            // weight says how far along the blend between two curve sets that
+            // opponent sits, lifting a car that falls behind and holding back
+            // one that leads; this keeps the middle row and scales the
+            // deviations from it. Two choices: 100%, the game as it is, and
+            // 50%, the catch-up the race applies at half (a file or the
+            // environment may still hold anything from 0.5 to 1: 0 is in the
+            // formula but is not offered, and was never raced).
+            { .id = Id::CatchUp, .category = Category::Game, .type = Type::Float, .apply = Apply::Live,
+              .table = "game", .key = "catch_up", .label = "Catch Up",
+              .description = "How much the AI catches up. 100% is the game's own; 50% weakens it.",
+              .env = "NFSMW_CATCHUP", .defaultValue = 1.0, .min = 0.5, .max = 1.0, .step = 0.5, .unit = "%" },
         };
         static_assert(std::size(kOptions) == kCount, "one row per settings::Id");
 
@@ -750,6 +780,35 @@ namespace settings
             return true;
         }
         static_assert(TableIsConsistent());
+
+        // MenuOrder(): these head their page, in this order; every other
+        // row keeps its place in Id order.
+        constexpr Id kPageFirst[] = { Id::InternalResolution };
+
+        consteval std::array<Id, kCount> MakeMenuOrder()
+        {
+            std::array<Id, kCount> order{};
+            bool placed[kCount]{};
+            size_t n = 0;
+            for (size_t i = 0; i < kCount; i++)
+            {
+                // At a page's first row in Id order, the rows that head the
+                // page go first.
+                for (Id first : kPageFirst)
+                    if (!placed[size_t(first)] && kOptions[size_t(first)].category == kOptions[i].category)
+                    {
+                        order[n++] = first;
+                        placed[size_t(first)] = true;
+                    }
+                if (!placed[i])
+                {
+                    order[n++] = Id(i);
+                    placed[i] = true;
+                }
+            }
+            return order;
+        }
+        constexpr std::array<Id, kCount> kMenuOrder = MakeMenuOrder();
 
         // Writers (Set, Load, the first early read) hold s_mutex; the values
         // themselves are atomics, so readers never lock.
@@ -811,6 +870,11 @@ namespace settings
         constexpr const char* kRumbleNoteKey = "xbox_usb_rumble_note";
         std::atomic<bool> s_rumbleNoteShown{ false };
 
+        // menu_hint: the hint for opening the settings (ui/menu_hint.h) was
+        // closed, or the settings were opened: it isn't shown (again).
+        constexpr const char* kMenuHintKey = "menu_hint";
+        std::atomic<bool> s_menuHintRecorded{ false };
+
         std::vector<int> ParseRates(std::string_view text)
         {
             std::vector<int> out;
@@ -846,9 +910,13 @@ namespace settings
             if (s_rumbleNoteShown.load(std::memory_order_relaxed))
                 rumble = std::format("# The \"no rumble over USB\" note for an Xbox controller on a Mac was closed: it isn't shown again.\n"
                     "{} = true\n", kRumbleNoteKey);
-            if (version.empty() && rates.empty() && rumble.empty())
+            std::string hint;
+            if (s_menuHintRecorded.load(std::memory_order_relaxed))
+                hint = std::format("# The hint for opening the settings was closed, or the settings were opened: it isn't shown again.\n"
+                    "{} = true\n", kMenuHintKey);
+            if (version.empty() && rates.empty() && rumble.empty() && hint.empty())
                 return "";
-            return std::format("\n[{}]\n{}{}{}", kAppTable, version, rates, rumble);
+            return std::format("\n[{}]\n{}{}{}{}", kAppTable, version, rates, rumble, hint);
         }
 
         // `text` (a settings.toml) without its [app] table: from a line that
@@ -1497,6 +1565,11 @@ namespace settings
         return kOptions;
     }
 
+    std::span<const Id> MenuOrder()
+    {
+        return kMenuOrder;
+    }
+
     const Option& Info(Id id)
     {
         return kOptions[size_t(id)];
@@ -1780,7 +1853,7 @@ namespace settings
         std::array<std::optional<double>, kCount> fileValues;
         std::string text, readError, lastError, lastVersion;
         std::vector<int> notices;
-        bool rumbleNote = false;
+        bool rumbleNote = false, menuHint = false;
         size_t fromFile = 0;
         ReadStatus status = ReadFile(path, text, readError);
         if (status == ReadStatus::Missing)
@@ -1858,6 +1931,15 @@ namespace settings
                                 NodeText(node).c_str());
                         continue;
                     }
+                    if (tableKey.str() == kAppTable && key.str() == kMenuHintKey)
+                    {
+                        if (auto v = node.as_boolean())
+                            menuHint = v->get();
+                        else
+                            fprintf(stderr, "[settings] %s: %s = %s isn't true or false; ignored\n", path.filename().string().c_str(), name.c_str(),
+                                NodeText(node).c_str());
+                        continue;
+                    }
                     if (tableKey.str() == kAppTable && key.str() == kLastVersionKey)
                     {
                         if (auto v = node.as_string())
@@ -1904,6 +1986,7 @@ namespace settings
             LastVersionText() = lastVersion;
             RefreshNoticesList() = notices;
             s_rumbleNoteShown.store(rumbleNote, std::memory_order_relaxed);
+            s_menuHintRecorded.store(menuHint, std::memory_order_relaxed);
             s_fileFound = status != ReadStatus::Missing;
             s_fileLoaded = status == ReadStatus::Ok && lastError.empty();
             detail::g_generation.fetch_add(1, std::memory_order_release);
@@ -2131,6 +2214,53 @@ namespace settings
         if (std::string failed = WriteAtomically(path, WithoutAppTable(text) + AppTable(lastVersion, notices)); !failed.empty())
         {
             fprintf(stderr, "[settings] the rumble note isn't recorded: %s\n", failed.c_str());
+            return false;
+        }
+        std::lock_guard lock(s_mutex);
+        s_fileFound = s_fileLoaded = true;
+        if (LoadedPath().empty())
+            LoadedPath() = path;
+        return true;
+    }
+
+    bool MenuHintRecorded()
+    {
+        return s_menuHintRecorded.load(std::memory_order_relaxed);
+    }
+
+    bool RecordMenuHint()
+    {
+        std::lock_guard saveLock(s_saveMutex);
+        std::filesystem::path path;
+        std::string lastVersion;
+        std::vector<int> notices;
+        {
+            std::lock_guard lock(s_mutex);
+            if (s_menuHintRecorded.exchange(true, std::memory_order_relaxed))
+                return true;  // this run doesn't show it again, saved or not
+            if (s_fileFound && !s_fileLoaded)
+            {
+                fprintf(stderr, "[settings] the menu hint isn't recorded: settings.toml didn't load\n");
+                return false;
+            }
+            path = LoadedPath().empty() ? DefaultPath() : LoadedPath();
+            lastVersion = LastVersionText();
+            notices = RefreshNoticesList();
+        }
+        // Only the [app] table changes, as for RecordVersion.
+        std::string text, error;
+        ReadStatus status = ReadFile(path, text, error);
+        if (status == ReadStatus::Failed)
+        {
+            fprintf(stderr, "[settings] the menu hint isn't recorded: can't read %s: %s\n", path.string().c_str(), error.c_str());
+            return false;
+        }
+        if (status == ReadStatus::Missing)
+            text = "# SpeedBreaker settings. The settings menu writes every option here when one\n"
+                   "# changes; until then each one keeps its default.\n";
+        if (std::string failed = WriteAtomically(path, WithoutAppTable(text) + AppTable(lastVersion, notices)); !failed.empty())
+        {
+            fprintf(stderr, "[settings] the menu hint isn't recorded: %s\n", failed.c_str());
             return false;
         }
         std::lock_guard lock(s_mutex);

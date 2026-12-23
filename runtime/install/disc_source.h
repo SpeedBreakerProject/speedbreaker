@@ -91,6 +91,21 @@ namespace install
     // OpenOptions::allowTruncated describes.
     Result OpenDiscSource(const std::filesystem::path& path, std::unique_ptr<DiscSource>& source, const OpenOptions& options = {});
 
+#if defined(__ANDROID__) || defined(SB_DISC_FD_TEST)
+    // A disc image already open for reading, as `fd`: Android's file picker
+    // hands over a file as a descriptor (platform/android.h), not a path.
+    // Read as OpenDiscSource reads an image file (pread, 64-bit offsets),
+    // with `shownPath` (the file's name) standing for it in Path() and in
+    // every message. Takes `fd`: it is closed with the source and its
+    // readers, or here if the open fails. Only a plain file can be read in
+    // place: a pipe or socket (how a cloud drive may hand over a file it
+    // streams) is refused, saying to copy the image onto the device first.
+    // Android only (tests/disc_fd_test.cpp builds it on the Mac with
+    // SB_DISC_FD_TEST).
+    Result OpenDiscImage(int fd, const std::filesystem::path& shownPath, std::unique_ptr<DiscSource>& source,
+        const OpenOptions& options = {});
+#endif
+
     // Streams a file through SHA-256 in fixed-size chunks.
     Result HashFile(const DiscSource& source, const DiscFile& file, Sha256Digest& digest, const std::atomic<bool>* cancel = nullptr);
 

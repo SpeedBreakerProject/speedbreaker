@@ -23,6 +23,8 @@
 #               library as new runs the game on its own.
 # The arm64 game (the Steam Frame's) is built on SteamOS itself, against its
 # own C and C++ runtimes: its bundle has lib/ only, and runs on the system's.
+# On a system older than that, the launcher says so on screen and doesn't
+# start the game (runtime_check, below).
 # The Vulkan loader and GPU drivers always come from the system. The loader
 # is given the library path as an option, not LD_LIBRARY_PATH, so programs the
 # game starts (a file dialog) never see these libraries.
@@ -80,6 +82,67 @@ if [ ! -f "$BIN" ]; then
     say "no lib/SpeedBreaker in $HERE: unpack the whole download again"
     exit 1
 fi
+
+# The same way, libraries an earlier release had and this one doesn't stay
+# in lib/ (the Steam Frame's glslang went from .so.14 to .so.16: the old
+# files stayed beside the new ones). Unused while the game names what it
+# needs by version, but the loader looks in lib/ first, so a library a later
+# release takes from the system instead would still be found here. SHA256SUMS
+# lists every file of this release: a library (a file named *.so or *.so.*,
+# not a link) directly in lib/, lib/cxx/ or lib/glibc/ that it doesn't list
+# goes, and the log names it. Nothing else in this folder (portable mode's
+# data/ and cache/, anything of the player's), nothing below those three
+# folders, and nothing at all unless SHA256SUMS is this release's whole list:
+# every line a checksum and a name, lib/SpeedBreaker among them, and every
+# lib/ file it names here (otherwise one line, and the folder is left as it
+# is). tests/launcher_leftovers_test.sh runs this function alone.
+old_libraries() {
+    local dir=$1 nl=$'\n' cr=$'\r' line listed rest name f rel
+    listed=$nl  # the names SHA256SUMS lists, one a line
+    if [ ! -f "$dir/SHA256SUMS" ]; then
+        say "no SHA256SUMS in this folder: libraries of earlier releases not looked for"
+        return 0
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$cr"}
+        [ -n "$line" ] || continue
+        case "${line:0:64}" in *[!0123456789abcdefABCDEF]*) line="" ;; esac
+        case "${line:64:2}" in "  " | " *") ;; *) line="" ;; esac
+        if [ "${#line}" -le 66 ]; then
+            say "SHA256SUMS has a line that isn't a checksum and a file name: libraries of earlier releases not looked for"
+            return 0
+        fi
+        listed="$listed${line:66}$nl"
+    done < "$dir/SHA256SUMS"
+    case "$listed" in
+        *"${nl}lib/SpeedBreaker$nl"*) ;;
+        *) say "SHA256SUMS doesn't list lib/SpeedBreaker: libraries of earlier releases not looked for"; return 0 ;;
+    esac
+    rest=${listed#"$nl"}
+    while [ -n "$rest" ]; do
+        name=${rest%%"$nl"*}
+        rest=${rest#*"$nl"}
+        case "$name" in
+            lib/*) if [ ! -f "$dir/$name" ]; then
+                       say "SHA256SUMS lists $name, which isn't here: libraries of earlier releases not looked for (unpack the whole download again)"
+                       return 0
+                   fi ;;
+        esac
+    done
+    for f in "$dir"/lib/* "$dir"/lib/cxx/* "$dir"/lib/glibc/*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        rel=${f#"$dir"/}
+        case "${rel##*/}" in *.so | *.so.*) ;; *) continue ;; esac
+        case "$listed" in *"$nl$rel$nl"*) continue ;; esac
+        if rm -f "$f" 2>/dev/null && [ ! -e "$f" ]; then
+            say "removed $rel: a library this release doesn't have (not in its SHA256SUMS), left by unpacking it over an earlier one"
+        else
+            say "warning: can't remove $rel, a library this release doesn't have (not in its SHA256SUMS)"
+        fi
+    done
+    return 0
+}
+old_libraries "$HERE"
 say "system: $(. /etc/os-release 2>/dev/null; echo "${NAME:-unknown} ${VERSION_ID:-}${BUILD_ID:+ build $BUILD_ID}${VARIANT_ID:+ ($VARIANT_ID)}"), kernel $(uname -r)," \
     "CPU$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2-), $(nproc) threads, $(awk '/^MemTotal/ { printf "%.1f GB", $2 / 1048576 }' /proc/meminfo)"
 
@@ -156,6 +219,108 @@ if [ "$use_glibc" = 1 ]; then
 fi
 say "C library: $([ "$use_glibc" = 1 ] && echo bundled || echo "the system's") (system ${host_glibc:-none}, bundled ${bundled_glibc:-none});" \
     "C++ library: $([ "$use_cxx" = 1 ] && echo bundled || echo "the system's") (system ${host_cxx:-none}, bundled ${bundled_cxx:-none})"
+
+# What the game needs, from bundle-info.txt's "Needs:" line (make_bundle.sh
+# writes it: "Needs: GLIBC_2.43 and GLIBCXX_3.4.34 (...)"), against the C and
+# C++ runtimes chosen above. When either is older, the loader would refuse
+# the game ("GLIBC_2.43 not found", in this log only) and from Steam the game
+# would just close: instead, one line here, a message on screen, and no start.
+# That is the arm64 bundle on a SteamOS older than the one it was built on;
+# the x86-64 bundle carries its runtimes and uses them whenever the system's
+# are older, so it stops only if NFSMW_BUNDLED_GLIBC=0 or NFSMW_BUNDLED_CXX=0
+# forces an older system's. No bundle-info.txt, no "Needs:" line in it, or a
+# version that can't be read: no check (a missing file never stops a game
+# that runs). tests/launcher_glibc_test.sh runs these functions alone.
+
+# bundle_needs <bundle-info.txt>: sets need_glibc and need_cxx (e.g. 2.43 and
+# 3.4.34) from its "Needs:" line; fails if it has neither.
+bundle_needs() {
+    local line
+    line="$(sed -n 's/^Needs: //p' "$1" 2>/dev/null | head -1 | tr -d '\r')"
+    line="${line%% (*}"  # the runtimes it was bundled with, in (), aren't the need
+    need_glibc="$(printf '%s\n' "$line" | sed -n 's/.*GLIBC_\([0-9][0-9.]*[0-9]\).*/\1/p')"
+    need_cxx="$(printf '%s\n' "$line" | sed -n 's/.*GLIBCXX_\([0-9][0-9.]*[0-9]\).*/\1/p')"
+    [ -n "$need_glibc$need_cxx" ]
+}
+
+# runtime_dialog <seconds> <title> <text>: the text in a window with one
+# button, from zenity or kdialog (whichever this system has; SteamOS has
+# both), closed by that button or after <seconds>, so Steam is never left
+# waiting on it. It runs on the system's own libraries (the bundle's are only
+# ever given to the game's loader; an LD_LIBRARY_PATH from elsewhere is
+# dropped) and, where there is an X display, on X11, as the game does
+# (gamescope matches X11 windows to the Steam entry that started them). No
+# display, or neither program: the log line alone.
+runtime_dialog() {
+    local secs=$1 title=$2 text=$3 prog x11="" pid n=0 how=closed rc
+    if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        say "no display: the message isn't shown"
+        return 1
+    fi
+    if prog="$(command -v zenity)"; then
+        set -- "$prog" --error --title="$title" --text="$text"
+    elif prog="$(command -v kdialog)"; then
+        set -- "$prog" --title "$title" --error "$text"
+    else
+        say "no zenity or kdialog here: the message isn't shown"
+        return 1
+    fi
+    [ -n "${DISPLAY:-}" ] && x11="GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb"
+    env -u LD_LIBRARY_PATH $x11 "$@" &
+    pid=$!
+    {  # (bash's own "Terminated" notice for one it closes kept out of the log)
+        while kill -0 "$pid"; do
+            if [ "$n" -ge $((secs * 5)) ]; then
+                how="unanswered, closed after $secs s"
+                kill "$pid"
+                sleep 1
+                kill -0 "$pid" && kill -9 "$pid"
+                break
+            fi
+            sleep 0.2
+            n=$((n + 1))
+        done
+        wait "$pid"
+    } 2>/dev/null
+    rc=$?
+    say "the message: ${prog##*/}, $how (exit $rc)"
+}
+
+# runtime_check: the above for the runtimes chosen (use_glibc, use_cxx and
+# the versions found); fails, after the log line and the message, if the
+# game needs more than they give.
+runtime_check() {
+    local glibc cxx from_glibc from_cxx what="" need="" have="" forced
+    if ! bundle_needs "$HERE/bundle-info.txt"; then
+        say "no \"Needs:\" line to read in bundle-info.txt: the C and C++ runtimes not checked"
+        return 0
+    fi
+    if [ "$use_glibc" = 1 ]; then glibc=$bundled_glibc from_glibc="the bundled"; else glibc=$host_glibc from_glibc="the system's"; fi
+    if [ "$use_cxx" = 1 ]; then cxx=$bundled_cxx from_cxx="the bundled"; else cxx=$host_cxx from_cxx="the system's"; fi
+    cxx=${cxx#GLIBCXX_}
+    if [ -n "$need_glibc" ]; then
+        need="glibc $need_glibc" have="$from_glibc glibc ${glibc:-?}"
+        [ -n "$glibc" ] && older "$glibc" "$need_glibc" && what="the C library is"
+    fi
+    if [ -n "$need_cxx" ]; then
+        need="$need${need:+ and }GLIBCXX_$need_cxx" have="$have${have:+ and }$from_cxx GLIBCXX_${cxx:-?}"
+        if [ -n "$cxx" ] && older "$cxx" "$need_cxx"; then
+            if [ -n "$what" ]; then what="the C and C++ libraries are"; else what="the C++ library is"; fi
+        fi
+    fi
+    [ -n "$what" ] || return 0
+    forced="${NFSMW_BUNDLED_GLIBC:+, NFSMW_BUNDLED_GLIBC=$NFSMW_BUNDLED_GLIBC}${NFSMW_BUNDLED_CXX:+, NFSMW_BUNDLED_CXX=$NFSMW_BUNDLED_CXX}"
+    say "$what older than the game needs: it needs $need (bundle-info.txt), and here it would run on $have${forced:+ (${forced#, })}: not started"
+    # The bundle's own C library is here but can't run from this folder (the
+    # line above about a card formatted for Windows): moving the folder is
+    # the fix, not a newer system, so no message that says otherwise.
+    case "$what" in
+        "the C "*) [ "$use_glibc" = 0 ] && [ -e "$BUNDLED_LOADER" ] && [ -z "$bundled_glibc" ] && return 1 ;;
+    esac
+    runtime_dialog 30 "SpeedBreaker" "SpeedBreaker needs a newer SteamOS. Update SteamOS, then start the game again."
+    return 1
+}
+runtime_check || exit 1
 
 # Laptops with two GPUs: an Intel or AMD one in the processor, beside an
 # NVIDIA graphics card. The game itself draws with the discrete GPU (its
@@ -270,8 +435,21 @@ GAME_MODE=0
 if [ -n "$GAMESCOPE_WAYLAND_DISPLAY" ] || [ "$XDG_CURRENT_DESKTOP" = gamescope ]; then GAME_MODE=1; fi
 export NFSMW_GAME_MODE="${NFSMW_GAME_MODE:-$GAME_MODE}"
 export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
-# Stick readings once a second (drift reports) and the [latency] lines.
-export NFSMW_INPUT_LOG="${NFSMW_INPUT_LOG:-1}" NFSMW_LOG_LATENCY="${NFSMW_LOG_LATENCY:-1}"
+
+# What the log gets for bug reports beyond the game's own lines: the left
+# stick and the triggers once a second, raw and as the game gets them
+# (NFSMW_INPUT_LOG: a drifting stick or a worn trigger shows there). The
+# renderer's [latency] line (NFSMW_LOG_LATENCY: submissions by call site,
+# submit to completion, time with no GPU work queued) is not turned on: once
+# a second it filled about a fifth of a player's log and a quarter of a crash
+# report's last lines, and the [perf] line already has the GPU's busy time
+# and the submissions a frame. NFSMW_LOG_LATENCY=1 in Steam's launch options
+# adds it; a value set there is kept. tests/launcher_logs_test.sh runs this
+# function alone.
+game_logs() {
+    export NFSMW_INPUT_LOG="${NFSMW_INPUT_LOG:-1}"
+}
+game_logs
 say "Game Mode $NFSMW_GAME_MODE, video $SDL_VIDEODRIVER, display ${DISPLAY:-none}${GAMESCOPE_WAYLAND_DISPLAY:+, gamescope $GAMESCOPE_WAYLAND_DISPLAY}"
 
 # exec: Steam's Exit Game stops the game itself (no lifeline needed).

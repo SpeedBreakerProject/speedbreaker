@@ -1,6 +1,6 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// SPIKE (v017-hfr-spike, path A of the 120 fps study): blending two poses of
+// SPIKE (path A of the 120 fps study): blending two poses of
 // the game's 4x4 matrices for an in-between picture. Apart from game/hfr.cpp
 // so tests/hfr_blend_test.cpp can check it.
 //

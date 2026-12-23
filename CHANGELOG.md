@@ -4,6 +4,58 @@ What changed in each SpeedBreaker release, newest first. Each release's notes on
 its entry here, and the game shows the entry once, the first time a new version starts (offline:
 it's built into the game).
 
+## v0.2.9
+
+### What's new
+
+- **Android (beta)** (GitHub issue #7, asked for by abhayap): SpeedBreaker for Android 10 or later,
+  on 64-bit phones and tablets with Vulkan 1.2 graphics, as `SpeedBreaker-android-arm64.apk`. You
+  install the game from your own disc image, picked in Android's file picker, and play with a
+  controller. It aims for 60 fps; a phone that can't keep up runs it at a lower frame rate, at the
+  game's normal speed. It's a beta, tested on one phone so far: a Pixel 7 Pro, at about 45 fps
+  at first and about 30 once the phone is hot. Newer phones are expected to get closer to 60.
+- **Catch Up** (PR #122 by Bl4ckH4nd-87): Settings > Game > Catch Up sets how much the AI catches
+  up. 100%, the default, is the game's own; 50% weakens it. It changes at once.
+- **Motion Blur Off** (GitHub issue #110, asked for by Billabong1985; from krittinen's PR #128):
+  Settings > Graphics > Motion Blur has Original, the default, and Off. Off removes the game's
+  screen-wide blur at speed and while boosting, and keeps the rest of the picture.
+- **Intel integrated graphics on Linux run lighter** (#121, reported by YALdysse): they now get the
+  fewer render passes and lighter shadow work Windows already uses there. In a race on the laptop
+  in #121, about 51 fps instead of 46.
+- Settings > Graphics: Internal Resolution is now the first row.
+- A one-time note says how to open the settings, until you've opened them yourself.
+
+### Fixed
+
+- **The sound on Windows with stereo speakers or headphones** (reported by RoberMC in GitHub
+  issue #117): the game played about 10 dB quieter than it should, so it needed the Windows
+  volume turned up well past other games'. The game mixes its sound in 5.1, and the stereo
+  mixdown SpeedBreaker left to its audio library turned it down to about a third. SpeedBreaker
+  now mixes it down itself, at the game's own level, the way macOS does, with a limiter that
+  keeps the loudest moments from distorting. If you turned the Windows volume up for
+  SpeedBreaker, you can turn it back down. On a Mac, iPhone, iPad, Steam Deck or other SteamOS
+  device, and with 5.1 or 7.1 speakers (7.1 Speakers on or off), the sound is unchanged.
+- **Black pictures at the start of the first race after installing**: a Quick Race could begin with
+  several seconds of black or incomplete pictures while its shaders were built (4 to 6 seconds on a
+  Mac). The game now waits for them instead, once: under a second on that Mac, about 25 seconds on a
+  slow Windows laptop.
+- **Zstandard 1.6.0, for texture mods** (from feelbadinc's PR #109): the decoder that unpacks
+  texture mods' `.zst` files is updated from 1.5.7 to 1.6.0, which fixes CVE-2026-124851 (streaming
+  decompression of a malformed file could expose uninitialized memory). Texture mods are its only
+  use, so nothing else in the game changes.
+- A single picture could come out black, with only the dials on it, the first time in a session the
+  game changed how it draws a race. It showed on a phone; on other systems it mostly fell into the
+  race's opening fade. Windows had most of this fix already.
+- Windows: an install into a folder you choose now puts a SpeedBreaker shortcut to SpeedBreaker.exe
+  in it, and the last installer page says where SpeedBreaker.exe is, with a button for a desktop
+  shortcut (#141).
+- A game copy set up by hand (game/files, or Documents/game/files on iPhone and iPad) with files
+  missing or cut short is no longer started, where it crashed: the game says the copy is incomplete
+  and the log names the files.
+- SteamOS: the launcher deletes the libraries an update unpacked over the old folder left in `lib/`.
+- SteamOS: if the system is too old for the download, the launcher now says so ("SpeedBreaker needs
+  a newer SteamOS.") instead of closing with no message.
+
 ## v0.2.8
 
 ### What's new

@@ -30,6 +30,10 @@ if(WIN32)
 else()
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/platform/win32/")
 endif()
+# Android's own (platform/android.cpp) only in the Android build.
+if(NOT ANDROID)
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/platform/android\\.cpp$")
+endif()
 # Nayuki's QR Code generator (thirdparty/qrcodegen, vendored, C): the
 # download page's code in Check for Updates. Part of the runtime itself, not
 # a library of its own, so the iOS app (scripts/ios/build.sh) links it too.
@@ -65,6 +69,12 @@ if(IOS)
     # On iOS the app is linked and signed by Xcode (scripts/ios): the runtime
     # is a static library there, and the app links it with the rest.
     add_library(SpeedBreaker STATIC ${RUNTIME_SOURCES})
+elseif(ANDROID)
+    # On Android the game is libmain.so, which SDL's Java activity
+    # (scripts/android/app) loads and starts at SDL_main (main.cpp includes
+    # SDL_main.h there). scripts/android/build_apk.sh packages it.
+    add_library(SpeedBreaker SHARED ${RUNTIME_SOURCES})
+    set_target_properties(SpeedBreaker PROPERTIES OUTPUT_NAME main)
 else()
     add_executable(SpeedBreaker ${RUNTIME_SOURCES})
 endif()
@@ -206,6 +216,10 @@ if(SB_HAVE_PAL_DE)
     target_link_libraries(SpeedBreaker PRIVATE NfsmwRecompPalDeLib)
     target_compile_definitions(SpeedBreaker PRIVATE SB_PAL_DE=1)
 endif()
+if(SB_HAVE_PAL_UK)
+    target_link_libraries(SpeedBreaker PRIVATE NfsmwRecompPalUkLib)
+    target_compile_definitions(SpeedBreaker PRIVATE SB_PAL_UK=1)
+endif()
 target_link_libraries(SpeedBreaker PRIVATE NfsmwRecompLib XenonUtilsLite o1heap imgui SDL3::SDL3 Vulkan::Vulkan glslang::glslang glslang::glslang-default-resource-limits ${AVCODEC_LIBRARY} ${AVUTIL_LIBRARY})
 # glslang before 15 (the Steam Frame's 14) keeps the C API's SPIR-V
 # generation in its own library.
@@ -218,6 +232,15 @@ endif()
 # layer's EDRMetadata).
 if(APPLE AND NOT IOS)
     target_link_libraries(SpeedBreaker PRIVATE "-framework Foundation" "-framework AppKit" "-framework CoreFoundation" "-framework QuartzCore")
+endif()
+# Android: logcat (the stderr sink, platform/android.cpp) and the native
+# window and asset APIs.
+# The static libraries' symbols stay inside libmain.so (only SDL_main and
+# JNI need exporting), which is also what lets FFmpeg's aarch64 assembly
+# reach its tables with PC-relative addressing in a shared library.
+if(ANDROID)
+    target_link_libraries(SpeedBreaker PRIVATE log android)
+    target_link_options(SpeedBreaker PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-Bsymbolic")
 endif()
 target_include_directories(SpeedBreaker SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIR} ${XR}/thirdparty/tomlplusplus/include)
 # Assertions stay on in every build type: ported code marks its unhandled
@@ -273,7 +296,8 @@ if(WIN32)
     # (synchronization), and the shell's known folders (shell32, ole32);
     # FFmpeg's own (avcodec: ole32, user32; avutil: user32, bcrypt).
     # winhttp: the update check's transport (update/fetch_windows.cpp).
-    target_link_libraries(SpeedBreaker PRIVATE winmm dbghelp synchronization bcrypt user32 shell32 ole32 advapi32 winhttp)
+    # uuid: the shell link's class and interface IDs (platform/win32/shortcut.cpp).
+    target_link_libraries(SpeedBreaker PRIVATE winmm dbghelp synchronization bcrypt user32 shell32 ole32 advapi32 winhttp uuid)
 endif()
 if(IOS)
     # The CPU level both the iPad Pro (M2) and the iPhone 15 Pro (A17 Pro)

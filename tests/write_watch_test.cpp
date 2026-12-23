@@ -42,6 +42,10 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <linux/memfd.h>
+#include <sys/syscall.h>
+#endif
 
 extern char** environ;
 #endif
@@ -141,12 +145,19 @@ static bool MapMemory()
     if (reserved == MAP_FAILED)
         return false;
     g_memory.base = static_cast<uint8_t*>(reserved);
+#ifdef __ANDROID__
+    // Bionic has no shm_open: an anonymous memfd, as memory.cpp makes there.
+    int fd = int(syscall(__NR_memfd_create, "ww-test", MFD_CLOEXEC));
+    if (fd < 0)
+        return false;
+#else
     char name[64];
     snprintf(name, sizeof(name), "/ww-test-%d", int(getpid()));
     int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
     if (fd < 0)
         return false;
     shm_unlink(name);
+#endif
     if (ftruncate(fd, off_t(kPhysicalSize)) != 0)
         return false;
     for (uint32_t window : { 0xA0000000u, 0xC0000000u, 0xE0000000u })

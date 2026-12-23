@@ -1,0 +1,43 @@
+SpeedBreaker's change to SDL 3.4.16's Android Java (android-project/app/src/main/java,
+compiled into the APK's classes.dex by scripts/android/build_apk.sh).
+
+SDL's HIDDeviceManager registers its USB receiver (USB_DEVICE_ATTACHED, USB_DEVICE_DETACHED
+and SDL's own org.libsdl.app.USB_PERMISSION) with Context.RECEIVER_EXPORTED on Android 13
+and later, so any app on the phone could send it a USB permission result. Here it is
+registered RECEIVER_NOT_EXPORTED, and USB controllers keep working:
+- USB_DEVICE_ATTACHED/DETACHED are protected broadcasts sent by the system, which still
+  reach a non-exported receiver.
+- The permission result comes through the app's own PendingIntent (openDevice, unchanged):
+  its intent is explicit by package (SDL's setPackage), and the system sends it as the
+  app, so it reaches a non-exported receiver too. The PendingIntent stays FLAG_MUTABLE:
+  UsbManager fills in EXTRA_DEVICE and EXTRA_PERMISSION_GRANTED, which an immutable one
+  would drop (SDL would then never open the device).
+Not changed: Android 10 to 12L (API 29-32) keep SDL's two-argument registerReceiver (the
+flag only exists from API 33). SDL's Bluetooth receiver (Steam Controllers over BLE) is
+registered only with SDL_HINT_JOYSTICK_HIDAPI_STEAM and the BLUETOOTH_CONNECT permission,
+neither of which SpeedBreaker sets or asks for.
+
+build_apk.sh applies patches/sdl/*.patch (patch -p1, from the SDL source root) to a copy of
+SDL_SRC's Java in the APK's stage; SDL_SRC itself is never changed. A patch that doesn't
+apply stops the build.
+When updating SDL: if upstream registers mUsbBroadcast RECEIVER_NOT_EXPORTED itself, delete
+this patch; if the code moved, make it again against the new release (diff -u from the
+SDL source root, a/ and b/ prefixes) and check the receiver on a phone (adb shell dumpsys
+activity broadcasts: the receiver's filter for org.libsdl.app.USB_PERMISSION, not exported)
+with a USB controller plugged in.
+
+--- a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceManager.java
++++ b/android-project/app/src/main/java/org/libsdl/app/HIDDeviceManager.java
+@@ -194,7 +194,11 @@
+         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+         filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
+         if (Build.VERSION.SDK_INT >= 33) { /* Android 13.0 (TIRAMISU) */
+-            mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_EXPORTED);
++            // SpeedBreaker (patches/sdl): not exported, so no other app can send it a fake
++            // USB_PERMISSION result. USB_DEVICE_ATTACHED/DETACHED come from the system, which
++            // reaches a non-exported receiver; USB_PERMISSION comes through this app's own
++            // PendingIntent (openDevice: explicit by package, sent as this app).
++            mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_NOT_EXPORTED);
+         } else {
+             mContext.registerReceiver(mUsbBroadcast, filter);
+         }

@@ -311,6 +311,191 @@ int main()
     CHECK(version::WrapNote("aaa" + nb + "bbb" + nb + "ccc ddd", 7, chars) == "aaa bbb\nccc ddd",
         "a held run wider than the line breaks at its own spaces: '%s'", version::WrapNote("aaa" + nb + "bbb" + nb + "ccc ddd", 7, chars).c_str());
     CHECK(version::WrapNote("abcdefghij", 4, chars) == "abcd\nefgh\nij", "a word wider than the line: cut, nothing lost");
+
+    // A menu path and a name with its number (v0.2.8's What's new broke
+    // "Settings" / "> Controls > Controller" at 1280x800 and "Frame Rate" /
+    // "60" at 1920x1080): held through, and only those.
+    lines = version::ParseNote(
+        "- Settings > Controls >\n  Controller has a row, and in Options > Controls, show your buttons (Quick Race > Split Screen).\n"
+        "- In races at Frame Rate 60 on the charger; Xbox 360 set, PlayStation 3, PlayStation 4 and a ThinkPad T14 (UHD 620).\n"
+        "- Not these: an M1 Pro Mac 4 to 12 %, an iPhone 18, heat levels 2 and 3, the Steam Frame, about 0.6 ms, Pro, 5 of them, C# 7,\n"
+        "  > a quote, 2 > 1 is, Settings > the end, a Steam Deck (2 of 3 runs), Most Wanted (2005), ends >\n");
+    CHECK(lines.size() == 3, "%zu lines", lines.size());
+    if (lines.size() == 3)
+    {
+        CHECK(lines[0].text == "Settings" + nb + ">" + nb + "Controls" + nb + ">" + nb + "Controller has a row, and in Options" + nb + ">" + nb +
+                                   "Controls, show your buttons (Quick Race" + nb + ">" + nb + "Split Screen).",
+            "menu paths, across a line's end: '%s'", lines[0].text.c_str());
+        CHECK(lines[1].text == "In races at Frame" + nb + "Rate" + nb + "60 on the charger; Xbox" + nb + "360 set, PlayStation" + nb + "3, PlayStation" + nb +
+                                   "4 and a ThinkPad T14 (UHD" + nb + "620).",
+            "a setting and its value, products and their numbers: '%s'", lines[1].text.c_str());
+        // A range keeps its own rule ("4 to 12 %", not "Mac 4"); a
+        // lowercase, digit or punctuated word isn't a name; a ">" needs a
+        // capitalised word on each side; a parenthesis keeps its own rule
+        // (held when it closes in its word, "Wanted (2005),", not when it
+        // goes on).
+        CHECK(lines[2].text == "Not these: an M1 Pro Mac 4" + nb + "to" + nb + "12" + nb + "%, an iPhone 18, heat levels 2 and 3, the Steam Frame, about 0.6" +
+                                   nb + "ms, Pro, 5 of them, C# 7, > a quote, 2 > 1 is, Settings > the end, a Steam Deck (2 of 3 runs), Most Wanted" + nb +
+                                   "(2005), ends >",
+            "no other space held: '%s'", lines[2].text.c_str());
+    }
+    CHECK(version::IsNameWord("Frame") && version::IsNameWord("UHD") && version::IsNameWord("(UHD") && version::IsNameWord("PlayStation") &&
+            !version::IsNameWord("M1") && !version::IsNameWord("C#") && !version::IsNameWord("iPhone") && !version::IsNameWord("Pro,") &&
+            !version::IsNameWord("") && !version::IsNameWord("(") && !version::IsNameWord("Trax\xE2\x84\xA2"),
+        "name words");
+    CHECK(version::IsCapitalised("Settings") && version::IsCapitalised("Controls,") && version::IsCapitalised("(Options") &&
+            !version::IsCapitalised("the") && !version::IsCapitalised("2") && !version::IsCapitalised(">") && !version::IsCapitalised("(") &&
+            !version::IsCapitalised(""),
+        "capitalised words");
+
+    // A group wider than the line still breaks, at its own spaces: a path
+    // after a ">" when it can (no row starts with one), and nothing is lost.
+    {
+        const std::string path = "Settings" + nb + ">" + nb + "Controls" + nb + ">" + nb + "Controller has a row";
+        for (int width = 10; width <= 40; width++)
+        {
+            const std::string wrapped = version::WrapNote(path, float(width), chars);
+            const std::vector<std::string> rows = split(wrapped);
+            std::string joined;
+            bool fit = true, arrowFirst = false;
+            for (const std::string& row : rows)
+            {
+                joined += (joined.empty() ? "" : " ") + row;
+                fit = fit && chars(row) <= float(width) && !row.empty();
+                arrowFirst = arrowFirst || row.front() == '>';
+            }
+            CHECK(fit && joined == plain(path), "width %d: a row too wide, or text lost:\n%s", width, wrapped.c_str());
+            CHECK(!arrowFirst, "width %d: a row starts with '>':\n%s", width, wrapped.c_str());
+            const char* first = width < 21 ? "Settings >" : width < 32 ? "Settings > Controls >" : "Settings > Controls > Controller";
+            CHECK(rows[0] == first || (width >= 36 && rows[0].starts_with(first)), "width %d: the first row is '%s'", width, rows[0].c_str());
+        }
+        CHECK(version::WrapNote("at Frame" + nb + "Rate" + nb + "60 on", 11, chars) == "at\nFrame Rate\n60 on", "a setting wider than the row: '%s'",
+            version::WrapNote("at Frame" + nb + "Rate" + nb + "60 on", 11, chars).c_str());
+        CHECK(version::WrapNote("at Frame" + nb + "Rate" + nb + "60 on", 13, chars) == "at\nFrame Rate 60\non", "a setting on a row of its own: '%s'",
+            version::WrapNote("at Frame" + nb + "Rate" + nb + "60 on", 13, chars).c_str());
+    }
+
+    // v0.2.8's own entry, as its What's new shows it: at every width every
+    // row fits and nothing is lost; at the widths the note takes, the
+    // phrases v0.2.8's release checks looked at stay whole (that list,
+    // and the two those checks found broken), and no row starts with ">".
+    lines = version::ParseNote(
+        "### What's new\n"
+        "\n"
+        "- **Controller remapping** (GitHub issue #27, asked for by m9cy884mv6-a11y): Settings > Controls >\n"
+        "  Controller has a row for each driving action, under the keyboard's rows. Press A on a row, then\n"
+        "  the button you want for it: any button, a trigger, a stick click, a push of the right stick or\n"
+        "  the D-pad. The action that had that button takes the row's old one. Start cancels, X puts a row\n"
+        "  back, and Reset to Default puts them all back to the game's own controls. A change applies at\n"
+        "  once, even in a race, and the game's own controls pictures, on the loading screens and in\n"
+        "  Options > Controls, show your buttons. Steering stays on the left stick, the menus keep A and B,\n"
+        "  and the keyboard and a racing wheel keep the game's own bindings. It builds on feelbadinc's work\n"
+        "  in PR #109.\n"
+        "- **Settings > Fixes** (from feelbadinc's PR #109): fifteen rows for bugs in the original game and\n"
+        "  for choices it never offered. Each starts at what the original game does, so nothing changes\n"
+        "  until you change one. To fit the new pages, the Settings tabs are a little wider and each page\n"
+        "  shows one row fewer.\n"
+        "- **The bug fixes there**: Fix Timebug (the race clock drifts over a long session: after 5 hours of\n"
+        "  play it runs about 5 % fast), Fix Stuck Weather (weather a cutscene set and never cleared), Fix\n"
+        "  Busted Scenes (heat levels 2 and 3 play the busted scenes meant for them, not those of level 4\n"
+        "  and up), Fix Leaderboard Refresh (the race leaderboard switches between names and gaps every 3.1\n"
+        "  seconds at 60 fps, as it does at 30), Fix Cop Spoiler Damage (Sgt. Cross's Corvette and the\n"
+        "  unmarked Corvettes show damage on their spoilers) and Fix Pursuit Crashes (two crashes during\n"
+        "  pursuits).\n"
+        "- **The choices there**: Intro Videos (which ones play at start), Subtitles (the story movies'\n"
+        "  subtitles: Auto, Force On or Force Off), Skip EA Trax\xE2\x84\xA2" " In-Game (in a race, D-pad Up skips to the\n"
+        "  next song and the standings move to D-pad Down), Percent Complete in 1-Lap Races (the COMPLETE %\n"
+        "  meter of Sprint races instead of LAP 1/1), Main Menu Quit (B on the main menu quits the game; not\n"
+        "  on iPhone and iPad), Hide Xbox Live Entry, Hide ESRB Disclaimer (on the USA disc), Mirror in Chase\n"
+        "  Cams (Hidden takes the rear-view mirror out of the two chase cameras) and Tips on Loading Screens\n"
+        "  (Hidden shows neither a tip nor the gamepad layout while loading).\n"
+        "- **Texture packs** (from feelbadinc's PR #109): Settings > Mods offers two packs, off by default,\n"
+        "  that the game downloads only when you press Download there. The **HD HUD**, by LunicAura106,\n"
+        "  redraws the HUD, menus and fonts at up to 4K (a 284 MB download). **Gamepad Prompts**, by Aero_,\n"
+        "  are HD button icons in five sets: a redrawn Xbox 360 set, Xbox One, PlayStation 3, PlayStation 4\n"
+        "  and Nintendo Switch. feelbadinc packaged both for SpeedBreaker. Each download is checked against a\n"
+        "  fingerprint built into this version before it's installed, the game loads only the files listed\n"
+        "  for its pack, and a pack takes effect the next time the game starts.\n"
+        "- **Less power on a Mac, iPhone and iPad** (PR #93 by Simonxdd): the game's command processor and\n"
+        "  its waits for the GPU and for the next frame now sleep until there's work, instead of checking\n"
+        "  again and again. It's on by default on Apple's systems. On our iPhone 18 Pro Max, in 33-minute\n"
+        "  races at Frame Rate 60 on the charger, the phone stayed at iOS's coolest heat level the whole\n"
+        "  way, where without it the phone reached \"serious\" in 8 to 14 minutes, and the game's CPU drew\n"
+        "  0.24 W in a race instead of 1.36 W. On a Mac the CPU wakes about 80 % less often. Other systems\n"
+        "  keep the old waits until they're measured there. To wait the old way, start the game with\n"
+        "  `NFSMW_EFFICIENCY=cpspin,gpuwait,sleep0,lateguard`.\n"
+        "- **Faster shadows on three kinds of machine, with the same picture**: on the Steam Frame, about\n"
+        "  0.6 ms (6 %) less GPU time a frame at 1x; on a Steam Deck, 0.4 ms (3.6 %) less in handheld mode;\n"
+        "  on Windows with an Intel integrated GPU, 1.3 ms less a frame in a race and about 1 fps more on a\n"
+        "  ThinkPad T14 (UHD 620). The game's own check found the shadows identical, texel for texel. To\n"
+        "  turn it off, start the game with `NFSMW_SHADOW_DEFER=0` (the Frame and the Deck) or\n"
+        "  `NFSMW_SHADOW_COPY=0` (Windows).\n"
+        "- **Linux with an Intel integrated GPU** (GitHub issue #121, reported by YALdysse): Internal\n"
+        "  Resolution's Auto now picks 1x there, as it does on Windows. It picked 2x, and the laptop in #121\n"
+        "  raced at 26 to 32 fps with it. An Internal Resolution you set yourself still wins. On Windows and\n"
+        "  Linux, Auto's 1x on a screen taller than 16:9 now renders 1x's own rows (1280x800 on a 1920x1200\n"
+        "  screen) instead of 1280x720 stretched to fit.\n"
+        "\n"
+        "### Fixed\n"
+        "\n"
+        "- **Polish text in the save messages** (from feelbadinc's PR #109): with the game's language set\n"
+        "  to Polish, the save system's messages read \"LANGUAGE NOT SUPPORTED\". They're now in Polish, and\n"
+        "  six other Polish texts were corrected.\n");
+    CHECK(lines.size() == 14, "%zu lines (the game logged \"What's new: v0.2.8 (14 lines)\")", lines.size());
+    {
+        int rowsChecked = 0;
+        for (const version::NoteLine& line : lines)
+        {
+            if (line.kind == K::Gap)
+                continue;
+            const std::string whole = plain(line.text);
+            std::string solid = whole;
+            std::erase(solid, ' ');
+            for (int width = 1; width <= 140; width++)
+            {
+                const std::string wrapped = version::WrapNote(line.text, float(width), chars);
+                const std::vector<std::string> rows = split(wrapped);
+                std::string joined, glued;
+                bool fit = true, arrowFirst = false;
+                for (const std::string& row : rows)
+                {
+                    joined += (joined.empty() ? "" : " ") + row;
+                    glued += row;
+                    fit = fit && chars(row) <= float(width) && !row.empty() && row.front() != ' ' && row.back() != ' ';
+                    arrowFirst = arrowFirst || row.front() == '>';
+                    rowsChecked++;
+                }
+                std::erase(glued, ' ');
+                CHECK(fit, "width %d: a row too wide, empty, or with a space at an end:\n%s", width, wrapped.c_str());
+                CHECK(glued == solid, "width %d: text lost:\n%s", width, wrapped.c_str());
+                if (width < 12)
+                    continue;
+                CHECK(!arrowFirst, "width %d: a row starts with '>':\n%s", width, wrapped.c_str());
+                if (width < 50)  // "NFSMW_EFFICIENCY=cpspin,gpuwait,sleep0,lateguard." is 49 wide
+                    continue;
+                CHECK(joined == whole, "width %d: text changed:\n%s", width, wrapped.c_str());
+                for (const char* part : { "NFSMW_EFFICIENCY=cpspin,gpuwait,sleep0,lateguard", "NFSMW_SHADOW_DEFER=0", "NFSMW_SHADOW_COPY=0",
+                         "Settings > Controls > Controller", "0.24 W", "1.36 W", "284 MB", "5 %", "3.1 seconds", "0.6 ms", "1280x800",
+                         "Frame Rate 60", "Options > Controls", "Settings > Fixes", "Settings > Mods", "issue #27,", "PR #109", "PR #93",
+                         "issue #121,", "8 to 14 minutes", "80 %", "(6 %)", "0.4 ms", "(3.6 %)", "1.3 ms", "1 fps", "Xbox 360", "PlayStation 3,",
+                         "PlayStation 4", "(UHD 620)." })
+                {
+                    if (whole.find(part) == std::string::npos)
+                        continue;
+                    bool oneRow = false;
+                    for (const std::string& row : rows)
+                        oneRow = oneRow || row.find(part) != std::string::npos;
+                    CHECK(oneRow, "width %d: '%s' split:\n%s", width, part, wrapped.c_str());
+                }
+            }
+        }
+        CHECK(rowsChecked > 8 * 140, "%d rows", rowsChecked);
+        size_t found = 0;
+        for (const version::NoteLine& line : lines)
+            for (const char* part : { "Settings > Controls > Controller", "Frame Rate 60", "Options > Controls" })
+                found += plain(line.text).find(part) != std::string::npos;
+        CHECK(found == 3, "the entry has the two phrases its stages found broken, and Options > Controls: %zu", found);
+    }
     CHECK(version::WrapNote("\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", 2, chars) == "\xC3\xA9\xC3\xA9\n\xC3\xA9\xC3\xA9\n\xC3\xA9",
         "cut between whole characters");
     CHECK(version::WrapNote("abc", 0.5f, chars) == "a\nb\nc", "at least one character a row");

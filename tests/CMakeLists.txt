@@ -31,6 +31,7 @@ else()
 endif()
 
 sb_test(block_ranges_test)
+sb_test(shader_patch_test SOURCES ${RT}/gpu/shader_translator.cpp ${RT}/gpu/xenos/ucode.cpp)
 # Where guest memory and the upload ring go (gpu/memory_plan.h, header only).
 sb_test(memory_plan_test)
 # A discrete GPU's PCIe link for the logs (gpu/pcie_link.h, header only; issue #40).
@@ -41,9 +42,9 @@ sb_test(pcie_link_test)
 sb_test(proc_stat_test)
 # Which of item #71's waiting changes a run starts with (cpu/efficiency_choice.h,
 # header only): Apple all four, a Steam Deck cpspin + lateguard, the Steam Machine
-# cpspin + sleep0 + lateguard, the Steam Frame and other Linux none, NFSMW_EFFICIENCY
-# over all; efficiency.cpp is read to check it uses the rule with video/steam_device.h's
-# Deck and Steam Machine.
+# cpspin + sleep0 + lateguard, Android its own row, the Steam Frame and other Linux none,
+# NFSMW_EFFICIENCY over all; efficiency.cpp is read to check it uses the rule with
+# video/steam_device.h's Deck and Steam Machine, and Android's row on Android.
 sb_test(efficiency_choice_test ARGS ${RT}/cpu/efficiency.cpp)
 # PR #93's blocking waits (cpu/sync_wait.h, header only): the event count they
 # block on (no lost wake-up in 20,000 hand-overs), the vblank addresses, the
@@ -57,17 +58,39 @@ endif()
 # and a model of the renderer's against resolving every time.
 sb_test(shadow_lend_test)
 # NFSMW_SHADOW_COPY's default (gpu/shadow_copy_default.h, header only): on only with
-# Windows' Intel integrated-GPU profile, the variable winning; renderer.cpp and
-# presenter.cpp are read to check the game uses the rule there and nowhere else.
+# the Intel integrated-GPU profile (Windows and desktop Linux), the variable winning;
+# renderer.cpp and presenter.cpp are read to check the game uses the rule there and
+# nowhere else.
 sb_test(shadow_copy_default_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp)
-# NFSMW_SHADOW_DEFER's default on Linux arm64 (gpu/shadow_defer_default.h, header only):
-# on with Turnip (the Steam Frame's driver) only, the variable winning; renderer.cpp is
-# read to check the game uses the rule there and keeps every other platform's default.
+# NFSMW_SHADOW_DEFER's default on desktop Linux (gpu/shadow_defer_default.h, header
+# only): on with Turnip (the Steam Frame's driver), with RADV on a Steam Deck and on an
+# Intel integrated GPU, the variable winning; renderer.cpp is read to check the game
+# uses the rule there and keeps every other platform's default.
 sb_test(shadow_defer_default_test ARGS ${RT}/gpu/renderer.cpp)
+# Which GPUs take Windows' defaults for an Intel integrated GPU, and which of them each
+# system gives (video/scale_budget.h IntelIntegratedDefaults, header only; GitHub #121):
+# by device type, vendor, driver and system; on desktop Linux the five pass toggles,
+# the shadow map's copy and deferred shadow resolves, not Anti-Aliasing or Anisotropic
+# Filtering. renderer.cpp, presenter.cpp and presenter.h are read to check that only
+# Windows and desktop Linux compile the flag and what follows from it.
+sb_test(intel_defaults_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp ${RT}/video/presenter.h)
 sb_test(zpd_report_test)
 # The resolve shader's 24-bit depth pack (gpu/depth24_glsl.h), header only;
 # renderer.cpp is read to check its resolve shader uses it.
 sb_test(depth24_pack_test ARGS ${RT}/gpu/renderer.cpp)
+# The untile's BC decode for GPUs without BC (gpu/bc_decode_glsl.h, Mali):
+# its GLSL run on this machine's Vulkan device against a CPU decoder,
+# bit for bit (CPU checks only where there's no device); renderer.cpp is
+# read to check the untile splices it. Needs glslang and a Vulkan loader.
+find_package(glslang CONFIG QUIET)
+find_package(Vulkan QUIET)
+if(TARGET glslang::glslang AND TARGET Vulkan::Vulkan)
+    sb_test(bc_decode_test ARGS ${RT}/gpu/renderer.cpp)
+    target_link_libraries(bc_decode_test PRIVATE glslang::glslang glslang::glslang-default-resource-limits Vulkan::Vulkan)
+    if(TARGET glslang::SPIRV)
+        target_link_libraries(bc_decode_test PRIVATE glslang::SPIRV)
+    endif()
+endif()
 # Depth-only draws run no pixel shader (gpu/depth_only.h, header only): the
 # sun's shadow pass as the game draws it, and renderer.cpp's Draw using the
 # rule (the cars' and tunnel roofs' shadows, v0.1.3).
@@ -91,11 +114,40 @@ sb_test(pass_area_test ARGS ${RT}/gpu/renderer.cpp)
 # its target's size, the occlusion weight, the pixels each mode shades;
 # renderer.cpp is read to check it applies the rules.
 sb_test(cube_aa_test ARGS ${RT}/gpu/renderer.cpp)
+# What a depth target made for a new layout starts from (gpu/edram_clears.h,
+# header only): the newest depth clear of its EDRAM tiles, for the game's own
+# layouts (from zero, a race's first frame on one was black under the HUD);
+# renderer.cpp is read to check it records and uses them.
+sb_test(edram_clears_test ARGS ${RT}/gpu/renderer.cpp)
+# How long a draw waits for a pipeline still compiling (gpu/pipeline_wait.h,
+# header only): boot and loading screens, a race's start with its pipelines
+# cached and not (a model); renderer.cpp is read to check it uses the rule.
+sb_test(pipeline_wait_test ARGS ${RT}/gpu/renderer.cpp)
 # The bloom chain at the scene's scale and the combine's B-spline reads
 # (gpu/bloom.h, header only; NFSMW_BLOOM, GitHub #106; unset: auto): the
 # names, the surfaces and reads each mode changes, the filter's weights, the
 # memory; renderer.cpp is read to check it applies the rules.
 sb_test(bloom_test ARGS ${RT}/gpu/renderer.cpp)
+# Android's cheaper passes for tile GPUs (gpu/tiler_passes.h, header only;
+# NFSMW_PASS_SUBMIT, NFSMW_BLOOM_HALF, NFSMW_POST_AA_FRAG): the switches, the
+# submits held, the half-size bloom reads against NFSMW_BLOOM=fill's in a model
+# of the GPU's filter, the anti-aliasing shader as a fragment shader;
+# renderer.cpp and presenter.cpp are read to check every use is Android only.
+sb_test(tiler_passes_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp)
+# Android's further savings for tile GPUs (gpu/tiler2.h, header only;
+# NFSMW_SUBMIT_HOLD, NFSMW_RING_SLOT): the idle-loop submits held, the ring's
+# slot sizes; renderer.cpp and presenter.cpp are read to check every use is
+# Android only.
+sb_test(tiler2_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp ${RT}/ui/ui.cpp)
+# Android's cheaper command processor work a draw (gpu/cp_tune.h, header
+# only) and its NFSMW_CP_STATS diagnostic (gpu/cp_stats.h): the NEON index
+# search and conversion against the one-at-a-time rule, the texture slots'
+# order, schedstat lines; renderer.cpp and command_processor.cpp are read to
+# check every use is Android only.
+# (POSIX clocks: not on Windows.)
+if(NOT WIN32)
+    sb_test(cp_tune_test ARGS ${RT}/gpu/renderer.cpp ${RT}/gpu/command_processor.cpp)
+endif()
 # GPU markers (gpu/gpu_markers.h, header only; NFSMW_GPU_MARKERS, GitHub #57,
 # #99, #101): step numbers, the GPU's words, the checkpoints and the report
 # naming where the GPU stopped; renderer.cpp is read to check it marks every
@@ -268,6 +320,13 @@ target_link_libraries(refresh_notice_test PRIVATE ${SB_SETTINGS_LIBS})
 sb_test(rumble_note_test SOURCES ${SB_SETTINGS_SOURCES}
     ARGS ${CMAKE_CURRENT_BINARY_DIR}/rumble_note_scratch)
 target_link_libraries(rumble_note_test PRIVATE ${SB_SETTINGS_LIBS})
+# The one-time hint for opening the settings (ui/menu_hint.h): when it shows
+# (a calm moment, not recorded, not a scripted run), its words on each
+# platform, and the record in settings.toml ([app] menu_hint, which opening
+# the settings sets too), in a scratch folder (user/settings.cpp).
+sb_test(menu_hint_test SOURCES ${SB_SETTINGS_SOURCES}
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/menu_hint_scratch)
+target_link_libraries(menu_hint_test PRIVATE ${SB_SETTINGS_LIBS})
 # How late the guest vblank's thread wakes on this machine, alone and with
 # every core busy (video/vblank_timer.cpp; checked on macOS, where its
 # scheduling changed in v0.1.4).
@@ -283,19 +342,38 @@ sb_test(audio_cadence_test)
 # Settings > Audio > 7.1 Speakers (apu/speaker_layout.h, header only; GitHub
 # issue #91: a 7.1 receiver left its side pair silent): off, the frame is bit
 # for bit the 5.1 it was; on, with an 8-channel device, the game's surrounds
-# on both the back and the side pair at -3 dB each.
+# on both the back and the side pair at -3 dB each; a 1- or 2-channel device
+# gets the stereo layout either way, from the same 5.1 frame.
 sb_test(speaker_layout_test)
+# The game's 5.1 mixed down to stereo for a 1- or 2-channel device
+# (apu/stereo_downmix.h, header only, the same file as Carbon's; Carbon's
+# GitHub issue #15: SDL's own normalized mixdown played the game about 10 dB
+# quiet on a PC): which devices, the matrix, and the peak limiter after it
+# (unity below its knee, never clipping, back to unity after a loud moment).
+sb_test(stereo_downmix_test)
 # EA SND's mixer never drops sounds for time on a host (apu/ea_cpu_budget.h,
 # header only; GitHub issue #35: one sound, usually the engine, much quieter
 # until the next gear change): EA's budget rule as a model, the policy, and
 # the generated code (ppc/) read to check the functions and offsets it names.
 sb_test(ea_cpu_budget_test ARGS ${ROOT}/ppc)
+# A render callback waits for the game's mixer when it would find nothing to
+# play and the output's queue can spare the time (apu/ea_mixer.h, header only;
+# Android: crackling in the first minutes of racing): the rule, the mixer, the
+# callbacks and the output device as a model, with late blocks and a mixer that
+# stops, and the generated code (ppc/) read to check what it relies on.
+sb_test(ea_mixer_test ARGS ${ROOT}/ppc)
 # The present waiter uses a swapchain only while it is the current one, and
 # none is destroyed under such a use (video/swapchain_use.h, header only):
 # fake swapchains destroyed and made again under a waiting thread; presenter.cpp
 # is read to check every waiter call that takes a swapchain is inside a use.
 sb_test(swapchain_use_test ARGS ${RT}/video/presenter.cpp)
 sb_test(frame_rate_policy_test SOURCES ${RT}/video/frame_rate_policy.cpp)
+# Android: the game's frame rate told to the display (video/frame_rate_vote.h,
+# header only; NFSMW_FRAME_RATE_VOTE): what is asked (at 60 fps the display's
+# highest whole multiple of 60 up to 120 from its modes, else 60; 30 at 30;
+# DEFAULT, only if seamless) and when (a change of rate or modes, a new window;
+# off, fixed, alt, a number).
+sb_test(frame_rate_vote_test)
 # When the presenter builds its swapchain again and at what size (an iPhone's
 # view turned portrait by SDL, sizes seen while inactive, SUBOPTIMAL), and the
 # UI's display size: scenarios, then planted wrong rules that must fail one.
@@ -308,6 +386,9 @@ sb_test(front_end_matrix_test)
 # own rows' bytes, and when the row is offered (game/quick_race_cops.h, header
 # part only).
 sb_test(quick_race_cops_test)
+# Career's catch-up (game/catch_up.h, header only): NFSMW_CATCHUP's parse and
+# clamp, and the weight scaling that keeps the game's own at 1.
+sb_test(catch_up_test)
 # Settings > Display > Fullscreen against the window's own state
 # (video/fullscreen_policy.h, header only): the green button and other system
 # changes never change the saved setting, the menu does; presenter.cpp is read
@@ -321,7 +402,7 @@ sb_test(light_trails_test)
 # The World Map cursor's step at the 360's 30 fps speed (game/map_cursor.h,
 # header only; GitHub issue #14).
 sb_test(map_cursor_test)
-# SPIKE (v017-hfr-spike): the in-between picture's pose blending (game/hfr_blend.h, header only).
+# SPIKE (the 120 fps study): the in-between picture's pose blending (game/hfr_blend.h, header only).
 sb_test(hfr_blend_test)
 sb_test(hfr_schedule_test)
 sb_test(hfr_grid_test)
@@ -377,6 +458,12 @@ else()
         ARGS ${CMAKE_CURRENT_BINARY_DIR}/settings_out)
 endif()
 target_include_directories(settings_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
+# The settings menu's row order (settings::MenuOrder): Internal Resolution
+# first on the Graphics page, every other row as before; a save's keys and
+# their order unchanged, and a file saved before loads the same.
+sb_test(settings_order_test SOURCES ${SB_SETTINGS_SOURCES} ARGS ${CMAKE_CURRENT_BINARY_DIR}/settings_order_scratch)
+target_link_libraries(settings_order_test PRIVATE ${SB_SETTINGS_LIBS})
+target_include_directories(settings_order_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
 # "Choose a folder..." in the installer (install/placement.h): where the game
 # goes in a picked folder and what is refused, on planted facts and in a
 # scratch folder with a sandbox HOME (the installer's file calls through the
@@ -389,6 +476,26 @@ if(WIN32)
         ${RT}/user/portable.cpp ${RT}/platform/win32/file_io.cpp ${RT}/platform/win32/folders.cpp
         ARGS ${CMAKE_BINARY_DIR}/install_folder_scratch)  # not beside the test: that's its "own folder", refused
     target_link_libraries(install_folder_win_test PRIVATE shell32 ole32)
+endif()
+# The shortcut to SpeedBreaker.exe in the game folder (install/game_shortcut.h,
+# GitHub #141): the decision and the finished screen's line (pure, every
+# system); a reinstall through the installer with a shortcut in the old
+# install (carried over, one; the installer's checks pass with it), in a
+# scratch folder; on Windows real .lnk files, read back (platform/shortcut.h).
+set(SB_SHORTCUT_TEST_SOURCES ${RT}/install/game_shortcut.cpp ${RT}/install/placement.cpp ${RT}/install/installer.cpp
+    ${RT}/install/locate.cpp ${RT}/install/manifest.cpp ${RT}/install/result.cpp ${RT}/install/disc_source.cpp
+    ${RT}/install/sha256.cpp ${RT}/user/portable.cpp)
+if(WIN32)
+    sb_test(game_shortcut_test SOURCES ${SB_SHORTCUT_TEST_SOURCES} ${RT}/platform/win32/file_io.cpp
+        ${RT}/platform/win32/folders.cpp ${RT}/platform/win32/shortcut.cpp
+        ARGS ${CMAKE_BINARY_DIR}/game_shortcut_scratch)
+    target_link_libraries(game_shortcut_test PRIVATE shell32 ole32 uuid)
+else()
+    sb_test(game_shortcut_test SOURCES ${SB_SHORTCUT_TEST_SOURCES} ${RT}/platform/posix/file_io.cpp
+        ARGS ${CMAKE_BINARY_DIR}/game_shortcut_scratch)
+    if(APPLE AND NOT IOS)
+        target_link_libraries(game_shortcut_test PRIVATE "-framework CoreFoundation")  # placement.cpp's iCloud check
+    endif()
 endif()
 if(NOT WIN32)
     sb_test(install_folder_test SOURCES ${RT}/install/placement.cpp ${RT}/install/installer.cpp ${RT}/install/locate.cpp
@@ -403,6 +510,14 @@ if(NOT WIN32)
         ${RT}/install/installer.cpp ${RT}/install/locate.cpp ${RT}/install/manifest.cpp ${RT}/install/result.cpp
         ${RT}/install/disc_source.cpp ${RT}/install/sha256.cpp ${RT}/platform/posix/file_io.cpp
         ARGS ${CMAKE_BINARY_DIR}/portable_scratch)
+    # A game copy set up by hand (NFSMW_GAME_DIR, ./game/files): used only
+    # when every file of its disc is there with its size, otherwise passed
+    # over with what it lacks (install/locate.h's CheckCopy), in a scratch
+    # folder with a sandbox HOME.
+    sb_test(game_copy_test SOURCES ${RT}/install/placement.cpp ${RT}/install/installer.cpp ${RT}/install/locate.cpp
+        ${RT}/install/manifest.cpp ${RT}/install/result.cpp ${RT}/install/disc_source.cpp ${RT}/install/sha256.cpp
+        ${RT}/user/portable.cpp ${RT}/platform/posix/file_io.cpp
+        ARGS ${CMAKE_BINARY_DIR}/game_copy_scratch)
     # The installer's regions (install/manifest.h): the USA and the PAL
     # (Spanish) disc told apart, and either's install found, in a scratch
     # folder with a sandbox HOME.
@@ -421,11 +536,36 @@ if(NOT WIN32)
     target_compile_options(region_manifest_test_pal_de PRIVATE -O2 -UNDEBUG)
     target_compile_definitions(region_manifest_test_pal_de PRIVATE SB_PAL_DE=1)
     add_test(NAME region_manifest_test_pal_de COMMAND region_manifest_test_pal_de ${CMAKE_BINARY_DIR}/region_manifest_pal_de_scratch)
+    # The same with the UK code linked (SB_PAL_UK): its default.xex has the
+    # Spanish one's size, so the two are told apart by hash.
+    add_executable(region_manifest_test_pal_uk ${CMAKE_CURRENT_SOURCE_DIR}/region_manifest_test.cpp
+        ${RT}/install/placement.cpp ${RT}/install/installer.cpp ${RT}/install/locate.cpp
+        ${RT}/install/manifest.cpp ${RT}/install/result.cpp ${RT}/install/disc_source.cpp ${RT}/install/sha256.cpp
+        ${RT}/user/portable.cpp ${RT}/platform/posix/file_io.cpp)
+    target_include_directories(region_manifest_test_pal_uk PRIVATE ${RT})
+    target_link_libraries(region_manifest_test_pal_uk PRIVATE Threads::Threads)
+    target_compile_options(region_manifest_test_pal_uk PRIVATE -O2 -UNDEBUG)
+    target_compile_definitions(region_manifest_test_pal_uk PRIVATE SB_PAL_UK=1)
+    add_test(NAME region_manifest_test_pal_uk COMMAND region_manifest_test_pal_uk ${CMAKE_BINARY_DIR}/region_manifest_pal_uk_scratch)
+    # A disc image read through a descriptor already open (install::OpenDiscImage:
+    # Android's file picker hands one over), built with SB_DISC_FD_TEST as the
+    # game builds it only on Android: the same listing and bytes as by path,
+    # past 4 GB, the descriptor closed with the source and on failures, a
+    # pipe refused, and installs (whole, the image deleted while open, the
+    # image cut short), on sparse stand-ins in a scratch folder.
+    sb_test(disc_fd_test SOURCES ${RT}/install/placement.cpp ${RT}/install/installer.cpp ${RT}/install/locate.cpp
+        ${RT}/install/manifest.cpp ${RT}/install/result.cpp ${RT}/install/disc_source.cpp ${RT}/install/sha256.cpp
+        ${RT}/user/portable.cpp ${RT}/platform/posix/file_io.cpp
+        ARGS ${CMAKE_BINARY_DIR}/disc_fd_scratch)
+    target_compile_definitions(disc_fd_test PRIVATE SB_DISC_FD_TEST=1)
     if(APPLE AND NOT IOS)
+        target_link_libraries(disc_fd_test PRIVATE "-framework CoreFoundation")
         target_link_libraries(install_folder_test PRIVATE "-framework CoreFoundation")  # placement.cpp's iCloud check
+        target_link_libraries(game_copy_test PRIVATE "-framework CoreFoundation")
         target_link_libraries(portable_test PRIVATE "-framework CoreFoundation")
         target_link_libraries(region_manifest_test PRIVATE "-framework CoreFoundation")
         target_link_libraries(region_manifest_test_pal_de PRIVATE "-framework CoreFoundation")
+        target_link_libraries(region_manifest_test_pal_uk PRIVATE "-framework CoreFoundation")
     endif()
 endif()
 # The PAL (Spanish) release's hook addresses (runtime/region/region.h):
@@ -461,6 +601,19 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME region_addresses_check_pal_de COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py
             ${ROOT} --region pal-de)
     endif()
+    # The same for the UK disc's tables (mw_uk/ with funcmap.tsv beside mw_usa/).
+    # Without a USA image, mw_uk/ alone (image.bin, xexsurvey.txt and
+    # XenonAnalyse's xenonanalyse.toml) checks them with survey/sibling_map.py.
+    if(SB_REGION_SURVEY AND EXISTS ${SB_REGION_SURVEY}/mw_uk/funcmap.tsv)
+        add_test(NAME region_addresses_check_pal_uk COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py
+            ${ROOT} ${SB_REGION_SURVEY}/mw_usa ${SB_REGION_SURVEY}/mw_uk ${SB_REGION_SURVEY}/mw_uk/funcmap.tsv --region pal-uk)
+    elseif(SB_REGION_SURVEY AND EXISTS ${SB_REGION_SURVEY}/mw_uk/image.bin)
+        add_test(NAME region_addresses_check_pal_uk COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py
+            ${ROOT} - ${SB_REGION_SURVEY}/mw_uk - --region pal-uk)
+    else()
+        add_test(NAME region_addresses_check_pal_uk COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_addresses_check.py
+            ${ROOT} --region pal-uk)
+    endif()
     # survey/func_map.py (the function map region_map.py takes) and
     # region_map.py's search for jump tables only another build has, on two
     # made-up images.
@@ -478,8 +631,21 @@ if(NOT WIN32)
     if(SB_BASH)
         add_test(NAME launcher_prime_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_prime_test.sh
             ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
+        # Its removal of libraries an earlier release left in lib/ (not in
+        # SHA256SUMS), on made-up bundle folders.
+        add_test(NAME launcher_leftovers_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_leftovers_test.sh
+            ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
         # Its Turnip part (TU_DEBUG=sysmem on the Steam Frame), alone.
         add_test(NAME launcher_turnip_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_turnip_test.sh
+            ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
+        # Its log options: the stick log on; the renderer's [latency] line only
+        # when the user sets NFSMW_LOG_LATENCY.
+        add_test(NAME launcher_logs_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_logs_test.sh
+            ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
+        # Its runtime check (bundle-info.txt's "Needs:" line against the C and
+        # C++ runtimes the game would run on; the message when they're older),
+        # on made-up bundles, with fake dialog programs.
+        add_test(NAME launcher_glibc_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_glibc_test.sh
             ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
     endif()
 endif()
@@ -510,6 +676,15 @@ find_package(SDL3 REQUIRED CONFIG)
 sb_test(key_names_test)
 target_link_libraries(key_names_test PRIVATE SDL3::SDL3)
 set_target_properties(key_names_test PROPERTIES SKIP_BUILD_RPATH OFF)
+# Android: install/locate.cpp also looks in the app's external files folder,
+# which platform/android.cpp knows (empty in a test: no app).
+if(ANDROID)
+    foreach(t install_folder_test portable_test game_copy_test region_manifest_test region_manifest_test_pal_de
+            region_manifest_test_pal_uk game_shortcut_test disc_fd_test)
+        target_sources(${t} PRIVATE ${RT}/platform/android.cpp)
+        target_link_libraries(${t} PRIVATE SDL3::SDL3 log)
+    endforeach()
+endif()
 # The Key options (Settings > Controls): the table, the [keys] names in the
 # file, and what Set accepts (user/settings.cpp and the toml++ XenonRecomp
 # vendors; no SDL).

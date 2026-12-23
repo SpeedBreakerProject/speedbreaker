@@ -54,6 +54,13 @@ namespace ui
     // its layout too should the window's size disagree with it in shape
     // (video/swapchain_policy.h: FitUiDisplay). 0, 0: the window's.
     void SetFramebufferSize(uint32_t width, uint32_t height);
+#ifdef __ANDROID__
+    // NFSMW_PRE_ROTATE (gpu/tiler2.h): the swapchain's images are turned
+    // `rotation` quarters (0: not) from the landscape picture the UI is laid
+    // out in; Draw turns what it records to match. Main thread, with the
+    // device idle (each time the swapchain is built).
+    void SetTurn(uint32_t rotation);
+#endif
     // Main thread, with the device idle.
     void Shutdown();
 

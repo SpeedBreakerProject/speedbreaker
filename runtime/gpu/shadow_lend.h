@@ -36,13 +36,14 @@
 // Only the second map's resolve goes away each frame: the cars' pass loads
 // the world's depth, so the first map's resolve runs before it (as before,
 // just later). NFSMW_SHADOW_COPY=1 instead copies the target's image for the
-// cars' pass and keeps both resolves deferred: on by default with Windows'
-// Intel integrated-GPU profile only, where it measured -1.33 ms GPU time in a
-// race's HIGH scene (gpu/shadow_copy_default.h); on an M1 Pro the copy cost
-// what the resolve did. NFSMW_SHADOW_DEFER=0 turns it all off; =alt
-// alternates 120-frame windows for A/B in one run. Deferral is on by default
-// on Apple, Android and Windows (renderer.cpp kShadowDeferDefault) and on
-// desktop Linux with Turnip (the Steam Frame) or with RADV on a Steam Deck
+// cars' pass and keeps both resolves deferred: on by default only on an Intel
+// integrated GPU on Windows (the Intel integrated-GPU profile), where it
+// measured -1.33 ms GPU time in a race's HIGH scene, and on desktop Linux
+// (gpu/shadow_copy_default.h); on an M1 Pro the copy cost what the resolve
+// did. NFSMW_SHADOW_DEFER=0 turns it all off; =alt alternates 120-frame
+// windows for A/B in one run. Deferral is on by default on Apple, Android and
+// Windows (renderer.cpp kShadowDeferDefault) and on desktop Linux with Turnip
+// (the Steam Frame), with RADV on a Steam Deck, or on an Intel integrated GPU
 // (gpu/shadow_defer_default.h).
 #pragma once
 #include <array>

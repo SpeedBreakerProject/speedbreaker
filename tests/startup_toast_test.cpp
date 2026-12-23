@@ -32,7 +32,7 @@ struct Sim
 
 int main()
 {
-    // The coordinator's case: the toast up, then Settings opens: taken down at once, for good.
+    // The toast up, then Settings opens: taken down at once, for good.
     Sim s;
     s.Frame(false, false, false, false);
     CHECK(s.shows == 0 && !s.done, "waits for the check");

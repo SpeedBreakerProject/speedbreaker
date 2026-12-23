@@ -9,9 +9,11 @@
 // 1280x800 for 16:10), split screen's cap with it (video::AtMostScale);
 // iPhones' budget of 1 doesn't. With the sources in argv[1]
 // (runtime/gpu/renderer.cpp) and argv[2] (runtime/video/presenter.cpp):
-// that only desktop Linux calls DeviceScaleBudget (the renderer's budget and
-// the presenter's [video] line), that Windows' own check is the same rule,
-// and that the 1x-entry rule is compiled for Windows and desktop Linux only.
+// that only desktop Linux calls DeviceScaleBudget (the renderer's budget;
+// the presenter's [video] line asks video::IntelIntegratedDefaults, the same
+// GPUs: tests/intel_defaults_test.cpp), that Windows' own check is the same
+// rule, and that the 1x-entry rule is compiled for Windows and desktop Linux
+// only.
 // From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/scale_budget_test.cpp runtime/video/scale_budget.cpp runtime/video/picture_fit.cpp -o build/scale_budget_test
 //   build/scale_budget_test runtime/gpu/renderer.cpp runtime/video/presenter.cpp
@@ -325,12 +327,17 @@ int main(int argc, char** argv)
         CHECK(base != std::string::npos && windows != std::string::npos && linuxCall != std::string::npos && base < windows && windows < linuxCall,
             "ReadRenderScale: 6 or 4, Windows' 1, then Linux's");
         CHECK(ConditionBefore(renderer, windows) == "#ifdef _WIN32", "Windows' 1 under #ifdef _WIN32");
-        // The presenter: the [video] line on desktop Linux only, from the same call.
-        OnlyLinux("presenter.cpp", presenter, 1);
-        const size_t line = presenter.find("is an Intel integrated GPU: Internal Resolution Auto at 1x by default (a screen taller than 16:9 ");
-        CHECK(line != std::string::npos && line > presenter.find("video::DeviceScaleBudget(props.deviceType"),
-            "presenter.cpp: the [video] line after the call");
-        CHECK(Count(presenter, "is an Intel integrated GPU: Internal Resolution Auto at 1x by default") == 1, "one Linux [video] line");
+        // The presenter: the [video] line on desktop Linux only, from the rule for the same GPUs (budget 1 exactly there:
+        // tests/intel_defaults_test.cpp), no DeviceScaleBudget call of its own.
+        OnlyLinux("presenter.cpp", presenter, 0);
+        const std::string rule = "video::IntelIntegratedDefaults(props.deviceType, props.vendorID, video::System::Linux)";
+        const size_t ruleAt = presenter.find(rule);
+        CHECK(ruleAt != std::string::npos && Count(presenter, rule) == 1 && ConditionBefore(presenter, ruleAt) == "#elif defined(__linux__) && !defined(__ANDROID__)",
+            "presenter.cpp: the rule once, on desktop Linux");
+        const size_t line = presenter.find("and Internal Resolution Auto at 1x by default (a screen taller than 16:9 with the 1x entry's own rows)");
+        CHECK(line != std::string::npos && ruleAt != std::string::npos && line > ruleAt, "presenter.cpp: the [video] line after the rule");
+        CHECK(Count(presenter, "is an Intel integrated GPU: fewer and lighter render passes, the shadow map's copy, deferred shadow ") == 1,
+            "one Linux [video] line");
         CHECK(Count(presenter, "#elif defined(__linux__) && !defined(__ANDROID__)\n#include \"scale_budget.h\"") == 1,
             "presenter.cpp includes scale_budget.h on desktop Linux only");
         // Windows' own rule is this one's: integrated and Intel, nothing else.
@@ -338,7 +345,7 @@ int main(int argc, char** argv)
                              "            if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || props.vendorID != kIntel)\n")
                   != std::string::npos,
             "presenter.cpp IntegratedGpuDefaults: integrated and 0x8086, as DeviceScaleBudget's Windows rows");
-        CHECK(Count(presenter, "s_context.integratedGpuDefaults = integratedGpuDefaults;") == 1, "Windows' flag set in one place");
+        CHECK(Count(presenter, "s_context.integratedGpuDefaults = integratedGpuDefaults;") == 1, "the flag set in one place");
 
         // The 1x-entry rule: compiled for Windows and desktop Linux only, set
         // after the budget, taken by Auto after Smooth Motion's branch and by

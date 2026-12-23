@@ -12,6 +12,9 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#endif
 
 namespace platform::thermal
 {
@@ -92,6 +95,35 @@ namespace platform::thermal
         }
     }
 
+#ifdef __ANDROID__
+    // AThermal_getCurrentThermalStatus (libandroid, API 30; looked up so
+    // the API 29 build still loads on Android 10). Android's levels
+    // against Apple's: NONE nominal, LIGHT fair, MODERATE serious (the
+    // phone throttles: a Pixel 7 Pro on its charger sat at MODERATE with
+    // its X1 cores at half clock and its GPU at 470-700 of 848 MHz in a
+    // race), SEVERE and above critical.
+    State detail::ReadSystem()
+    {
+        using Acquire = void* (*)();
+        using Status = int (*)(void*);
+        static void* const manager = [] () -> void* {
+            void* lib = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD);
+            if (!lib)
+                lib = dlopen("libandroid.so", RTLD_NOW);
+            auto acquire = lib ? reinterpret_cast<Acquire>(dlsym(lib, "AThermal_acquireManager")) : nullptr;
+            return acquire ? acquire() : nullptr;
+        }();
+        static const Status status = [] {
+            void* lib = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD);
+            return lib ? reinterpret_cast<Status>(dlsym(lib, "AThermal_getCurrentThermalStatus")) : nullptr;
+        }();
+        if (!manager || !status)
+            return State::Unknown;
+        const int v = status(manager);
+        return v < 0 ? State::Unknown : v == 0 ? State::Nominal : v == 1 ? State::Fair : v == 2 ? State::Serious : State::Critical;
+    }
+#endif
+
     void Poll()
     {
         // About once a second: the state changes over tens of seconds, and
@@ -104,7 +136,7 @@ namespace platform::thermal
         next = now + 1.0;
 
         State state = State::Unknown;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
         state = detail::ReadSystem();
 #endif
         bool simulated = false;

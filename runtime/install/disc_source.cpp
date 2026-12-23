@@ -397,18 +397,11 @@ namespace install
             return Fail(Error::NotADiscImage, name + " is not an Xbox 360 disc image. " + NeededDisc());
         }
 
-        Result OpenImage(const fs::path& path, std::unique_ptr<DiscSource>& source, const OpenOptions& options)
+        // The image open in `image` (its descriptor and size), shown as
+        // `path`: OpenImage's, and on Android OpenDiscImage's.
+        Result ReadImage(const std::shared_ptr<ImageFile>& image, const fs::path& path, std::unique_ptr<DiscSource>& source,
+            const OpenOptions& options)
         {
-            auto image = std::make_shared<ImageFile>();
-            image->fd = platform::OpenFile(path, kReadOnce);
-            if (image->fd < 0)
-                return Fail(Error::NotFound, std::format("Cannot open {}: {}.", path.string(), strerror(errno)), path.string());
-            platform::FileInfo st;
-            if (platform::InfoOf(image->fd, st) != 0)
-                return Fail(Error::ReadError, std::format("Cannot read {}: {}.", path.string(), strerror(errno)), path.string());
-            image->size = st.size;
-            AdviseSequential(image->fd);
-
             // Try each partition offset with the magic, first to last, and keep
             // the first whose tree reads cleanly. A later offset can hold the
             // magic by accident inside an earlier partition's files, so only a
@@ -478,6 +471,20 @@ namespace install
                 return result;
             }
             return firstFailure.Ok() ? Unrecognized(*image, path) : firstFailure;
+        }
+
+        Result OpenImage(const fs::path& path, std::unique_ptr<DiscSource>& source, const OpenOptions& options)
+        {
+            auto image = std::make_shared<ImageFile>();
+            image->fd = platform::OpenFile(path, kReadOnce);
+            if (image->fd < 0)
+                return Fail(Error::NotFound, std::format("Cannot open {}: {}.", path.string(), strerror(errno)), path.string());
+            platform::FileInfo st;
+            if (platform::InfoOf(image->fd, st) != 0)
+                return Fail(Error::ReadError, std::format("Cannot read {}: {}.", path.string(), strerror(errno)), path.string());
+            image->size = st.size;
+            AdviseSequential(image->fd);
+            return ReadImage(image, path, source, options);
         }
 
         // Extracted folders.
@@ -661,6 +668,31 @@ namespace install
             return OpenFolder(path.parent_path().empty() ? fs::path(".") : path.parent_path(), source);
         return OpenImage(path, source, options);
     }
+
+#if defined(__ANDROID__) || defined(SB_DISC_FD_TEST)
+    Result OpenDiscImage(int fd, const std::filesystem::path& shownPath, std::unique_ptr<DiscSource>& source, const OpenOptions& options)
+    {
+        source.reset();
+        // Ours from here: closed with the source (and its readers), or as
+        // `image` goes when the open fails.
+        auto image = std::make_shared<ImageFile>();
+        image->fd = fd;
+        std::string shown = shownPath.string();
+        if (fd < 0)
+            return Fail(Error::NotFound, std::format("Cannot open {}.", shown), shown);
+        platform::FileInfo st;
+        if (platform::InfoOf(fd, st) != 0)
+            return Fail(Error::ReadError, std::format("Cannot read {}: {}.", shown, strerror(errno)), shown);
+        // pread needs a file: a pipe or socket only streams, front to back.
+        if (!st.regular)
+            return Fail(Error::ReadError, std::format("{} can't be read where it is: it comes as a stream, not as a file "
+                "(a cloud drive may do that). Copy it onto this device first, into Downloads for example, and choose it "
+                "there.", DisplayName(shownPath)), shown);
+        image->size = st.size;
+        AdviseSequential(fd);
+        return ReadImage(image, shownPath, source, options);
+    }
+#endif
 
     Result HashFile(const DiscSource& source, const DiscFile& file, Sha256Digest& digest, const std::atomic<bool>* cancel)
     {

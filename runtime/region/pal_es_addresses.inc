@@ -120,7 +120,7 @@ SB_PAL_ES_ADDRESS(0x825987E0, 0x825989D8)  // in sub_825987E0 (reloc-equal), rel
 SB_PAL_ES_ADDRESS(0x825A5B20, 0x825A5D18)  // in sub_825A5B20 (reloc-equal), reloc-equal; debug/d3d_waits.cpp
 SB_PAL_ES_ADDRESS(0x825CFEB0, 0x825D00A8)  // outside .pdata, neighbour delta +0x1f8, exact; apu/ea_cpu_budget.h
 SB_PAL_ES_ADDRESS(0x825D04B8, 0x825D06B0)  // in sub_825D04B8 (reloc-equal), reloc-equal; apu/ea_cpu_budget.h
-SB_PAL_ES_ADDRESS(0x825E3C30, 0x825E3E28)  // in sub_825E3C30 (reloc-equal), reloc-equal; apu/ea_cpu_budget.h
+SB_PAL_ES_ADDRESS(0x825E3C30, 0x825E3E28)  // in sub_825E3C30 (reloc-equal), reloc-equal; apu/ea_cpu_budget.h, apu/ea_mixer.cpp, apu/ea_mixer.h
 SB_PAL_ES_ADDRESS(0x82601528, 0x82601720)  // in sub_82601528 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_ES_ADDRESS(0x826016B8, 0x826018B0)  // in sub_826016B8 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_ES_ADDRESS(0x82601788, 0x82601980)  // in sub_82601788 (exact), exact; apu/ea_cpu_budget.cpp, apu/ea_cpu_budget.h

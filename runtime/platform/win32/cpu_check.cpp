@@ -1,6 +1,6 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// The CPU check on Windows (PLAN.md 1.3, Unleashed's pattern raised to
+// The CPU check on Windows (Unleashed's pattern, its baseline raised to
 // x86-64-v3). Everything else is built with -march=x86-64-v3, so on an
 // older CPU the first AVX2, BMI or MOVBE instruction would crash before
 // main. This runs first: built without -march (runtime/CMakeLists.txt) and

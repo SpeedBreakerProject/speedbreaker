@@ -6,7 +6,9 @@
 // frame. It goes to the Desktop when there is one (SteamOS has one, and
 // Desktop Mode's file manager shows it), else the user data folder; on iOS
 // to the app's Documents, which the Files app shows (On My iPhone/iPad >
-// SpeedBreaker). NFSMW_BUG_REPORT_DIR=<dir> puts it there instead (tests).
+// SpeedBreaker); on Android to the shared Downloads folder (MediaStore:
+// platform/android.h), the one place there a player reaches without adb.
+// NFSMW_BUG_REPORT_DIR=<dir> puts it there instead (tests).
 // On Windows the Desktop is the shell's (FOLDERID_Desktop, which follows
 // OneDrive's folder backup); NFSMW_TEST_DESKTOP=<dir> stands in for it in
 // tests, where the real one can't be swapped for a sandbox's without
@@ -38,6 +40,9 @@
 #endif
 
 #include <platform/file_io.h>
+#ifdef __ANDROID__
+#include <platform/android.h>
+#endif
 
 namespace report
 {
@@ -361,12 +366,37 @@ namespace report
                 }
                 return {};
             };
-            std::filesystem::path folder = OutputFolder();
             // A labelled build's reports say which build in their names too:
             // speedbreaker-bug-report-v0.1.3-<stamp>-windows-beta-2026-10-11-59d1ef3.zip.
             std::string tag = ReleaseFileTag();
-            std::filesystem::path path = folder / std::format("speedbreaker-bug-report-v{}-{}{}.zip", Version(), stamp,
-                tag.empty() ? "" : "-" + tag);
+            const std::string fileName = std::format("speedbreaker-bug-report-v{}-{}{}.zip", Version(), stamp, tag.empty() ? "" : "-" + tag);
+            // Saved: the log line (where it went), the Settings row and the toast
+            // (where to find it).
+            auto saved = [&](const std::string& logged, const std::string& where) {
+                double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+                std::string size = archive.size() < (1 << 20) ? std::format("{} KB", (archive.size() + 1023) >> 10)
+                                                              : std::format("{:.1f} MB", double(archive.size()) / (1 << 20));
+                fprintf(stderr, "[bugreport] saved %s (%zu files, %s, %.1f s)\n", logged.c_str(), zip.Entries(), size.c_str(), seconds);
+                SetMessage("Saved to " + where);
+                s_state.store(BugReportState::Saved);
+                ui::Toast(std::format("Bug report saved: {} ({}). Send it along with what happened.", where, size), 15.0);
+            };
+#ifdef __ANDROID__
+            // Android: the shared Downloads folder, which the Files app shows;
+            // the data folder below only if MediaStore says no.
+            if (const char* v = std::getenv("NFSMW_BUG_REPORT_DIR"); ok && !(v && *v))
+            {
+                std::string savedName, why;
+                if (platform::android::SaveToDownloads(fileName, "application/zip", archive, savedName, why))
+                {
+                    saved("Download/" + savedName + " (MediaStore)", "your Downloads folder: " + savedName);
+                    return;
+                }
+                fprintf(stderr, "[bugreport] couldn't save in Downloads (%s); trying the data folder\n", why.c_str());
+            }
+#endif
+            std::filesystem::path folder = OutputFolder();
+            std::filesystem::path path = folder / fileName;
             std::string failed = saveTo(folder, path);
             // The Desktop refused it (full, or macOS's privacy prompt said
             // no): the data folder, where the logs are, is ours.
@@ -391,14 +421,7 @@ namespace report
                 ui::Toast(why, 12.0);
                 return;
             }
-            double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-            std::string size = archive.size() < (1 << 20) ? std::format("{} KB", (archive.size() + 1023) >> 10)
-                                                          : std::format("{:.1f} MB", double(archive.size()) / (1 << 20));
-            fprintf(stderr, "[bugreport] saved %s (%zu files, %s, %.1f s)\n", path.string().c_str(), zip.Entries(), size.c_str(), seconds);
-            std::string where = Describe(path);
-            SetMessage("Saved to " + where);
-            s_state.store(BugReportState::Saved);
-            ui::Toast(std::format("Bug report saved: {} ({}). Send it along with what happened.", where, size), 15.0);
+            saved(path.string(), Describe(path));
         }
     }
 

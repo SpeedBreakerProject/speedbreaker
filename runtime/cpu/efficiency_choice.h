@@ -20,8 +20,10 @@
 //     lateguard. gpuwait stays off there too: it saved no CPU on that machine
 //     and put 0.13 ms a frame on the command processor, which limits the
 //     heaviest city scenes (#71).
-//   - Anything else (the Steam Frame, other Linux, Android, Windows): none,
-//     the v0.2.5 waits, until measured there.
+//   - Android: Other here; its own row is cpu/efficiency_android.h's,
+//     added on Android only.
+//   - Anything else (the Steam Frame, other Linux, Windows): none, the
+//     v0.2.5 waits, until measured there.
 //   - PR #93's four (cpsync, d3dsync, regmemsync, yieldsync): on Apple; off
 //     on every other machine until measured there;
 //     NFSMW_EFFICIENCY names them (a list without them, such as

@@ -40,7 +40,6 @@
 #define SB_PAL_DE_sub_822BCE58 sub_822BCE60
 #define SB_PAL_DE_sub_822C4FB8 sub_822C4FC0
 #define SB_PAL_DE_sub_8239D8F0 sub_8239D8C8
-// INFERRED (no German disc here): the Spanish disc's function, as pal_de_addresses.inc says.
 #define SB_PAL_DE_sub_8239DB08 sub_8239DAE0
 #define SB_PAL_DE_sub_823AFC68 sub_823AFDC8
 #define SB_PAL_DE_sub_823BCA60 sub_823BCBC8
@@ -74,6 +73,7 @@
 #define SB_PAL_DE_sub_82598670 sub_82598868
 #define SB_PAL_DE_sub_825987E0 sub_825989D8
 #define SB_PAL_DE_sub_825A5B20 sub_825A5D18
+#define SB_PAL_DE_sub_825E3C30 sub_825E3E28
 #define SB_PAL_DE_sub_82601788 sub_82601980
 #define SB_PAL_DE_sub_8262D790 sub_8262D988
 #define SB_PAL_DE_sub_8262DC20 sub_8262DE18

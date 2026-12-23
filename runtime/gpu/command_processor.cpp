@@ -29,6 +29,10 @@
 #include <cpu/sync_wait.h>
 #include <region/region.h>
 #include <unordered_set>
+#ifdef __ANDROID__
+#include "cp_stats.h"
+#include "cp_tune.h"
+#endif
 
 namespace gpu
 {
@@ -67,9 +71,9 @@ namespace gpu
         // rounds, 1.50-1.60 -> 1.41-1.49 cores in races and 0.53 -> 0.43-0.47
         // in the menus, the same fps and no more late frames. iOS too (item
         // #71, cpu/efficiency.h's kCpSpin; NFSMW_EFFICIENCY=0 keeps 2 ms
-        // there), and Linux (not Android) with kCpSpin on: by default on a
-        // Steam Deck and the Steam Machine (cpu/efficiency_choice.h). (Android, and Windows,
-        // whose 100 us sleep takes 1-2 ms, keep 2 ms until measured.)
+        // there), and Linux and Android with kCpSpin on: by default on a Steam
+        // Deck and the Steam Machine (cpu/efficiency_choice.h's rows). (Windows,
+        // whose 100 us sleep takes 1-2 ms, keeps 2 ms until measured.)
         // NFSMW_CP_IDLE_SPIN_US (microseconds) overrides.
         std::chrono::microseconds IdleSpin()
         {
@@ -79,7 +83,7 @@ namespace gpu
             }();
             if (set >= 0)
                 return std::chrono::microseconds(set);
-#if (defined(__APPLE__) && TARGET_OS_IOS) || (defined(__linux__) && !defined(__ANDROID__))
+#if (defined(__APPLE__) && TARGET_OS_IOS) || defined(__linux__)
             return std::chrono::microseconds(efficiency::On(efficiency::kCpSpin) ? 500 : 2000);
 #elif defined(__APPLE__)
             return std::chrono::microseconds(500);
@@ -159,6 +163,136 @@ namespace gpu
             s_busyFrom = now;
             s_busyWaitFrom = renderer::g_cpWaitNs;
         }
+
+#ifdef __ANDROID__
+        // NFSMW_CP_STATS (gpu/cp_stats.h): the [cpstats] line, every 120
+        // frames: the command processor's frame (busy, waits, the rest; CPU,
+        // run delay, cycles), what its draws recorded, every thread's CPU.
+        void CpStatsLine(uint64_t frame)
+        {
+            namespace cs = gpu::cpstats;
+            constexpr double frames = 120.0;
+            static auto lastWall = std::chrono::steady_clock::now();
+            static uint64_t lastBusy = 0, lastWait[renderer::CP_WAIT_KINDS] = {}, lastDraws = 0, lastGameWait = 0, lastGamePresent = 0;
+            static cs::CpClocks::Reading lastClk{};
+            static cs::Counts lastCounts{};
+            static cs::Split lastSplit{};
+            static std::vector<cs::ThreadTimes> lastThreads;
+            static renderer::Stats lastStats{};
+            static bool first = true;
+            AccountBusy();
+            const auto now = std::chrono::steady_clock::now();
+            const cs::CpClocks::Reading clk = cs::g_clocks.Now();
+            std::vector<cs::ThreadTimes> threads = cs::ReadThreads();
+            const renderer::Stats st = renderer::GetStats();
+            const cs::Counts& c = cs::g_counts;
+            const cs::Split& sp = cs::g_split;
+            const uint64_t draws = s_draws.load(), gameWait = timeline::g_gameWaitNs.load(), gamePresent = timeline::g_gamePresentNs.load();
+            if (!first)
+            {
+                auto per = [&](uint64_t a, uint64_t b) { return double(a - b) / frames; };
+                auto ms = [&](uint64_t a, uint64_t b) { return double(a - b) / 1e6 / frames; };
+                const double wallMs = std::chrono::duration<double, std::milli>(now - lastWall).count() / frames;
+                double waits[renderer::CP_WAIT_KINDS], waitMs = 0;
+                for (uint32_t k = 0; k < renderer::CP_WAIT_KINDS; k++)
+                    waitMs += waits[k] = ms(renderer::g_cpWaitKindNs[k], lastWait[k]);
+                const double busyMs = ms(renderer::g_cpBusyNs, lastBusy), cpuMs = ms(clk.cpuNs, lastClk.cpuNs);
+                const double cycles = per(clk.cycles, lastClk.cycles), instr = per(clk.instructions, lastClk.instructions);
+                const double ghz = cpuMs > 0 && cycles > 0 ? cycles / (cpuMs * 1e6) : 0.0;
+                cs::Sched cp{}, mainThread{};
+                const std::string threadText = cs::ThreadsText(threads, lastThreads, frames, 8, &cp, cs::g_clocks.tid, &mainThread);
+                char clocks[200] = "cycles n/a";
+                if (cycles > 0)
+                    snprintf(clocks, sizeof(clocks), "%.2f Mcycles at %.3f GHz, busy %.2f Mcycles, %.2f M instructions (IPC %.2f)", cycles / 1e6, ghz,
+                        busyMs * 1e6 * ghz / 1e6, instr / 1e6, cycles > 0 ? instr / cycles : 0.0);
+                char split[240] = "";
+                if (cs::Level() >= 2)
+                {
+                    const double batchMs = ms(sp.batchCpuNs, lastSplit.batchCpuNs), submitMs = ms(sp.submitCpuNs, lastSplit.submitCpuNs);
+                    snprintf(split, sizeof(split), " | split: in batches %.2f ms CPU, %.2f Mcycles; submits between batches %.2f ms CPU, %.2f Mcycles; "
+                        "the rest (idle loop) %.2f ms CPU", batchMs, per(sp.batchCycles, lastSplit.batchCycles) / 1e6, submitMs,
+                        per(sp.submitCycles, lastSplit.submitCycles) / 1e6, cpuMs - batchMs - submitMs);
+                }
+                const double pushes = per(c.pushSets, lastCounts.pushSets);
+                // The window's switches (gpu/cp_tune.h): the frames before this swap.
+                namespace ct = gpu::cptune;
+                char tune[480];
+                static struct { uint64_t reused, reusedBytes, retried; } lastCopies{};
+                const ct::CopyTable& cc = ct::g_copies;
+                static uint64_t lastConstReused = 0, lastConstCompared = 0, lastNarrowed = 0, lastNarrowedBytes = 0;
+                static uint64_t lastGuarded = 0, lastGuardedBytes = 0, lastLearnt = 0, lastTurned = 0;
+                const ct::StaticTable& sv = ct::g_static;
+                char verify[240] = "";
+                if (ct::Verify())
+                {
+                    const ct::VerifyCounts& v = ct::g_verify;
+                    snprintf(verify, sizeof(verify), " | NFSMW_CP_VERIFY: 16-bit choices %llu (%llu differ), conversions %llu (%llu differ), "
+                        "texture draws %llu (%llu differ), register runs %llu (%llu differ), index ranges %llu (%llu differ)", (unsigned long long)v.choices,
+                        (unsigned long long)v.choicesDiffer, (unsigned long long)v.conversions, (unsigned long long)v.conversionsDiffer,
+                        (unsigned long long)v.textureDraws, (unsigned long long)v.textureDiffer, (unsigned long long)v.registerRuns,
+                        (unsigned long long)v.registersDiffer, (unsigned long long)v.ranges, (unsigned long long)v.rangesDiffer);
+                }
+                char statics[440];
+                snprintf(statics, sizeof(statics), " | static vertices %u (%.0f ranges guarded, %.0f KB not copied; %.1f learnt, %.2f turned dynamic; "
+                    "%llu of %llu verified differ)", gpu::tiler::LevelAt(ct::StaticVertices(), frame - 1), per(sv.guarded, lastGuarded),
+                    per(sv.guardedBytes, lastGuardedBytes) / 1024.0, per(sv.learnt, lastLearnt), per(sv.turnedDynamic, lastTurned),
+                    (unsigned long long)sv.differed, (unsigned long long)sv.verified);
+                strncat(statics, verify, sizeof(statics) - strlen(statics) - 1);
+                lastGuarded = sv.guarded;
+                lastGuardedBytes = sv.guardedBytes;
+                lastLearnt = sv.learnt;
+                lastTurned = sv.turnedDynamic;
+                snprintf(tune, sizeof(tune), " | tune: const reuse %u (%.0f uploads reused of %.0f compared) | neon indices %u, texture bits %u, neon registers %u, copy reuse %u (%.0f copies, %.0f KB reused, %.2f retried, "
+                    "%llu of %llu verified differ), index base %u, narrow copies %u (%.0f copies, %.0f KB not copied)", gpu::tiler::LevelAt(ct::ConstReuse(), frame - 1), per(ct::g_constReused, lastConstReused),
+                    per(ct::g_constCompared, lastConstCompared), gpu::tiler::LevelAt(ct::NeonIndices(), frame - 1),
+                    gpu::tiler::LevelAt(ct::TextureBits(), frame - 1), gpu::tiler::LevelAt(ct::NeonRegisters(), frame - 1),
+                    gpu::tiler::LevelAt(ct::CopyReuse(), frame - 1),
+                    per(cc.reused, lastCopies.reused), per(cc.reusedBytes, lastCopies.reusedBytes) / 1024.0, per(cc.retried, lastCopies.retried),
+                    (unsigned long long)cc.differed, (unsigned long long)cc.verified, gpu::tiler::LevelAt(ct::IndexBase(), frame - 1),
+                    gpu::tiler::LevelAt(ct::NarrowCopies(), frame - 1), per(ct::g_narrowedCopies, lastNarrowed), per(ct::g_narrowedBytes, lastNarrowedBytes) / 1024.0);
+                lastNarrowed = ct::g_narrowedCopies;
+                lastNarrowedBytes = ct::g_narrowedBytes;
+                lastConstReused = ct::g_constReused;
+                lastConstCompared = ct::g_constCompared;
+                lastCopies.reused = cc.reused;
+                lastCopies.reusedBytes = cc.reusedBytes;
+                lastCopies.retried = cc.retried;
+                fprintf(stderr, "[cpstats] per frame: wall %.2f ms | CP: busy %.2f ms, waits %.2f ms (throttle %.2f, regmem %.2f, shadow %.2f, flush %.2f, "
+                    "slot %.2f, pipeline %.2f, suspended %.2f), the rest %.2f ms (idle loop, submits between batches) | CP thread: CPU %.2f ms, "
+                    "run delay %.2f ms, %.1f slices, %s%s | recorded: %.1f batches, %.0f draws, %.0f draw calls, %.0f pipelines, %.0f viewports, "
+                    "%.0f scissors, %.0f stencil sets, %.0f blend constants, %.0f depth biases, %.0f set 0 binds, %.0f texture sets pushed "
+                    "(%.2f descriptors each), %.0f push constants, %.0f index buffers, %.1f passes, %.1f submits, %.0f constant uploads, "
+                    "%.0f vertex copies (%.0f KB), %.0f index conversions (%.0f indices) | main: CPU %.2f ms, run delay %.2f ms, "
+                    "D3D GPU waits %.2f ms, present %.2f ms | threads (CPU ms (run delay ms)): %s%s%s | mono %.3f-%.3f s\n",
+                    wallMs, busyMs, waitMs, waits[renderer::CP_WAIT_THROTTLE], waits[renderer::CP_WAIT_REGMEM], waits[renderer::CP_WAIT_SHADOW],
+                    waits[renderer::CP_WAIT_FLUSH], waits[renderer::CP_WAIT_SLOT], waits[renderer::CP_WAIT_PIPELINE],
+                    waits[renderer::CP_WAIT_SUSPENDED], wallMs - busyMs - waitMs, cpuMs, double(cp.delay) / 1e6 / frames,
+                    double(cp.slices) / frames, clocks, split, per(c.batches, lastCounts.batches), per(draws, lastDraws),
+                    per(c.drawCalls, lastCounts.drawCalls), per(c.pipelines, lastCounts.pipelines), per(c.viewports, lastCounts.viewports),
+                    per(c.scissors, lastCounts.scissors), per(c.stencils, lastCounts.stencils), per(c.blends, lastCounts.blends),
+                    per(c.biases, lastCounts.biases), per(c.sets, lastCounts.sets), pushes,
+                    pushes > 0 ? per(c.pushWrites, lastCounts.pushWrites) / pushes : 0.0, per(c.pushConstants, lastCounts.pushConstants),
+                    per(c.indexBinds, lastCounts.indexBinds), per(st.passes, lastStats.passes), per(st.submits, lastStats.submits),
+                    per(st.constantUploads, lastStats.constantUploads), per(c.copies, lastCounts.copies),
+                    per(c.copyBytes, lastCounts.copyBytes) / 1024.0, per(c.conversions, lastCounts.conversions),
+                    per(c.convertedIndices, lastCounts.convertedIndices), double(mainThread.run) / 1e6 / frames,
+                    double(mainThread.delay) / 1e6 / frames, ms(gameWait, lastGameWait), ms(gamePresent, lastGamePresent), threadText.c_str(), tune, statics,
+                    std::chrono::duration<double>(lastWall.time_since_epoch()).count(), std::chrono::duration<double>(now.time_since_epoch()).count());
+            }
+            first = false;
+            lastWall = now;
+            lastBusy = renderer::g_cpBusyNs;
+            std::copy(std::begin(renderer::g_cpWaitKindNs), std::end(renderer::g_cpWaitKindNs), lastWait);
+            lastDraws = draws;
+            lastGameWait = gameWait;
+            lastGamePresent = gamePresent;
+            lastClk = clk;
+            lastCounts = c;
+            lastSplit = sp;
+            lastThreads = std::move(threads);
+            lastStats = st;
+        }
+#endif
 
         uint8_t* Physical(uint32_t address)
         {
@@ -399,6 +533,9 @@ namespace gpu
             }
             else if (index == REG_COHER_STATUS_HOST)
             {
+#ifdef __ANDROID__
+                gpu::cptune::Release();  // NFSMW_CP_COPY_REUSE: the guest polls it
+#endif
                 s_regs[index] |= 0x80000000u;
             }
             else if (video::display_gamma::IsLutRegister(index))
@@ -432,6 +569,27 @@ namespace gpu
         void WriteRegistersBulk(uint32_t base, const uint8_t* src, uint32_t count)
         {
             memcpy(MmioRegister(base), src, size_t(count) * 4);
+#ifdef __ANDROID__
+            if (gpu::cptune::g_on.neonRegisters)  // NFSMW_CP_NEON_REGISTERS
+            {
+                gpu::cptune::SwapWordsNeon(&s_regs[base], src, count);
+                if (gpu::cptune::Verify())  // NFSMW_CP_VERIFY: the registers as the one-at-a-time loop writes them
+                {
+                    static std::vector<uint32_t> was;
+                    was.resize(count);
+                    for (uint32_t m = 0; m < count; m++)
+                    {
+                        uint32_t v;
+                        memcpy(&v, src + size_t(m) * 4, 4);
+                        was[m] = ByteSwap(v);
+                    }
+                    gpu::cptune::g_verify.registerRuns++;
+                    if (memcmp(was.data(), &s_regs[base], size_t(count) * 4) != 0)
+                        gpu::cptune::g_verify.registersDiffer++;
+                }
+            }
+            else
+#endif
             for (uint32_t m = 0; m < count; m++)
             {
                 uint32_t v;
@@ -840,6 +998,10 @@ namespace gpu
                         (unsigned long long)(memory.spareBlocks - lastMemory.spareBlocks),
                         memory.spareBlocks > lastMemory.spareBlocks ? double(memory.spareNs - lastMemory.spareNs) / 1e6 / double(memory.spareBlocks - lastMemory.spareBlocks) : 0.0,
                         (unsigned long long)(memory.blocksFreed - lastMemory.blocksFreed), tailText.c_str());
+#ifdef __ANDROID__
+                    if (gpu::cpstats::Level())
+                        CpStatsLine(frame);
+#endif
                     lastMemory = memory;
                     lastShown = shown;
                     lastWorld = world;
@@ -876,6 +1038,9 @@ namespace gpu
 
             case PM4_WAIT_REG_MEM:
             {
+#ifdef __ANDROID__
+                gpu::cptune::Release();  // NFSMW_CP_COPY_REUSE: the guest's own sync point
+#endif
                 uint32_t info = r.Read(), poll = r.Read(), ref = r.Read(), mask = r.Read(), wait = r.Read();
                 r.Skip(count - 5);
                 bool memory = (info & 0x10) != 0;
@@ -1282,6 +1447,10 @@ namespace gpu
             writewatch::t_gpuThread = true;
             renderer::t_commandProcessor = true;
             SetHostThreadName("nfsmw-cp");
+#ifdef __ANDROID__
+            if (gpu::cpstats::Level())
+                gpu::cpstats::g_clocks.OpenOnThisThread();  // NFSMW_CP_STATS: this thread's counters
+#endif
             // Dense scenes are limited by this thread. On the Steam Machine the
             // scheduler left it on a 3.5 GHz core, or on the sibling of a
             // spinning game thread, while those held the 4.8 GHz cores.
@@ -1303,9 +1472,15 @@ namespace gpu
                     // sleeps.
                     // No new commands: whatever is recorded goes out now (the
                     // game may be waiting on a fence in it).
+#ifdef __ANDROID__
+                    const auto idleSubmitStart = gpu::cpstats::SplitStart();  // NFSMW_CP_STATS=2
+#endif
                     if (writewatch::g_submitRequested.exchange(false))
                         renderer::Submit();  // a guest thread waits on recorded work
                     renderer::SubmitIfDue();
+#ifdef __ANDROID__
+                    gpu::cpstats::SplitEnd(idleSubmitStart, gpu::cpstats::g_split.submitCpuNs, gpu::cpstats::g_split.submitCycles);
+#endif
                     // The game is suspended: its threads stand still, so
                     // wait for the resume rather than poll all the while.
                     if (guesttime::Suspended())
@@ -1336,13 +1511,25 @@ namespace gpu
                 timeline::Mark(timeline::BatchBegin, (writeIndex - s_readIndex) & (s_primarySize / 4 - 1));
                 s_busyFrom = std::chrono::steady_clock::now();
                 s_busyWaitFrom = renderer::g_cpWaitNs;
+#ifdef __ANDROID__
+                gpu::cpstats::g_counts.batches++;
+                const auto batchStart = gpu::cpstats::SplitStart();  // NFSMW_CP_STATS=2
+#endif
                 ExecuteBuffer(r, ctx);
                 AccountBusy();
+#ifdef __ANDROID__
+                gpu::cptune::Release();  // NFSMW_CP_COPY_REUSE: the read pointer moves
+                gpu::cpstats::SplitEnd(batchStart, gpu::cpstats::g_split.batchCpuNs, gpu::cpstats::g_split.batchCycles);
+                const auto submitStart = gpu::cpstats::SplitStart();
+#endif
                 backoff::NoteGpuProgress();  // ring space freed, maybe idle: a D3D GPU wait may poll for it
                 timeline::Mark(timeline::BatchEnd);
                 if (writewatch::g_submitRequested.exchange(false))
                     renderer::Submit();
                 renderer::SubmitIfIdle();
+#ifdef __ANDROID__
+                gpu::cpstats::SplitEnd(submitStart, gpu::cpstats::g_split.submitCpuNs, gpu::cpstats::g_split.submitCycles);
+#endif
                 s_readIndex = writeIndex;
                 // The read pointer is fetch progress (as on the hardware), not
                 // completion: everything the batch needs has been consumed or

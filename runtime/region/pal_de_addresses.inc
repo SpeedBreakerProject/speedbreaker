@@ -78,10 +78,7 @@ SB_PAL_DE_ADDRESS(0x822E49A8, 0x822E49B0)  // in sub_822E49A8 (reloc-equal), exa
 SB_PAL_DE_ADDRESS(0x822E49F0, 0x822E49F8)  // outside .pdata, neighbour delta +0x8, exact; game/quick_race_cops.cpp
 SB_PAL_DE_ADDRESS(0x822E4A00, 0x822E4A08)  // outside .pdata, neighbour delta +0x8, exact; game/quick_race_cops.cpp
 SB_PAL_DE_ADDRESS(0x8239D8F0, 0x8239D8C8)  // in sub_8239D8F0 (reloc-equal), reloc-equal; game/controller_remap.cpp
-// INFERRED, not mapped: no German disc here to run this tool on. The Spanish disc's address (pal_es_addresses.inc: in
-// sub_8239DB08, reloc-equal), because all 152 rows this table and the Spanish one had before it are equal, address and
-// note (sub_8239D8F0 beside it: 0x8239D8C8 in both). A run of this tool on the German disc replaces it.
-SB_PAL_DE_ADDRESS(0x8239DB08, 0x8239DAE0)  // INFERRED from pal-es (see above); game/controller_remap.cpp
+SB_PAL_DE_ADDRESS(0x8239DB08, 0x8239DAE0)  // in sub_8239DB08 (reloc-equal), reloc-equal; game/controller_remap.cpp
 SB_PAL_DE_ADDRESS(0x823AFC68, 0x823AFDC8)  // in sub_823AFC68 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_DE_ADDRESS(0x823B48E0, 0x823B4A40)  // in sub_823B4740 (reloc-equal), exact; game/language.h
 SB_PAL_DE_ADDRESS(0x823BCA60, 0x823BCBC8)  // in sub_823BCA60 (exact), exact; game/fixes.cpp
@@ -123,7 +120,7 @@ SB_PAL_DE_ADDRESS(0x825987E0, 0x825989D8)  // in sub_825987E0 (reloc-equal), rel
 SB_PAL_DE_ADDRESS(0x825A5B20, 0x825A5D18)  // in sub_825A5B20 (reloc-equal), reloc-equal; debug/d3d_waits.cpp
 SB_PAL_DE_ADDRESS(0x825CFEB0, 0x825D00A8)  // outside .pdata, neighbour delta +0x1f8, exact; apu/ea_cpu_budget.h
 SB_PAL_DE_ADDRESS(0x825D04B8, 0x825D06B0)  // in sub_825D04B8 (reloc-equal), reloc-equal; apu/ea_cpu_budget.h
-SB_PAL_DE_ADDRESS(0x825E3C30, 0x825E3E28)  // in sub_825E3C30 (reloc-equal), reloc-equal; apu/ea_cpu_budget.h
+SB_PAL_DE_ADDRESS(0x825E3C30, 0x825E3E28)  // in sub_825E3C30 (reloc-equal), reloc-equal; apu/ea_cpu_budget.h, apu/ea_mixer.cpp, apu/ea_mixer.h
 SB_PAL_DE_ADDRESS(0x82601528, 0x82601720)  // in sub_82601528 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_DE_ADDRESS(0x826016B8, 0x826018B0)  // in sub_826016B8 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_DE_ADDRESS(0x82601788, 0x82601980)  // in sub_82601788 (exact), exact; apu/ea_cpu_budget.cpp, apu/ea_cpu_budget.h

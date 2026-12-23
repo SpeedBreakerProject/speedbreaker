@@ -14,11 +14,13 @@
 #include "covers.h"
 #include "bloom.h"
 #include "cube_aa.h"
+#include "edram_clears.h"
 #include "edge_bars.h"
 #include "gpu_markers.h"
 #include "memory_plan.h"
 #include "pass_area.h"
 #include "pipeline_cache_header.h"
+#include "pipeline_wait.h"
 #include "shader_translator.h"
 #include "zpd_report.h"
 #include "depth24_glsl.h"
@@ -32,17 +34,26 @@
 #include "shadow_ab.h"
 #include "split_views.h"
 #include "texture_override.h"
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #include "shadow_copy_default.h"
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "shadow_defer_default.h"
+#endif
+#ifdef __ANDROID__
+#include "bc_decode_glsl.h"
+#include "cp_stats.h"
+#include "cp_tune.h"
+#include "tiler_passes.h"
+#include "tiler2.h"
+#include <platform/android.h>
 #endif
 #include "xenos/registers.h"
 
 #include <kernel/vmem.h>
 #include <kernel/write_watch.h>
 #include <report/report.h>
+#include <ui/ui.h>
 #include <video/presenter.h>
 #include <video/picture_fit.h>
 #include <video/scale_budget.h>
@@ -168,9 +179,14 @@ namespace gpu::renderer
         // (iPad race frame: 46 -> 20 passes; heavy scenes ~4 ms less GPU
         // time) and Turnip on arm64 Linux (Steam Frame: 37 -> 21 passes,
         // -0.3 ms GPU a busy frame); off elsewhere until measured there.
-        // Lighter passes (NFSMW_UNTILED_AREA, NFSMW_PASS_BARRIER): Apple only.
-        // On the Frame the smaller area cost +0.3 ms (Turnip chooses tiled
-        // or direct rendering by the area) and the barrier changed nothing.
+        // Lighter passes (NFSMW_UNTILED_AREA, NFSMW_PASS_BARRIER): Apple, and
+        // Android (Mali). On the Frame the smaller area cost +0.3 ms (Turnip
+        // chooses tiled or direct rendering by the area) and the barrier
+        // changed nothing. Pixel 7 Pro (Mali-G710), scripted drag race at
+        // 1x, same-run alternating windows (Android M2, on v0.1.9): the area
+        // -1.8 ms of GPU busy (118 MB a frame loaded and stored instead of
+        // 270); the barrier level 2 against 0, 45.5 ms against 51.4 (22.0
+        // fps against 19.4, throttled) and 8-25% more fps in every pair.
         // Windows: both on an Intel integrated GPU, chosen by the device in
         // Initialize (PassDefaultsForDevice), but for the pass barrier (see
         // s_passBarrierLevel: the untiled area alone there). On a UHD 620
@@ -179,22 +195,26 @@ namespace gpu::renderer
         // ~0.1), fewer +0.55 (+0.10 to +0.81), together with occlusion
         // counting +1.8 (-4.0 ms GPU); no artifact seen in the parked race's
         // captures (by eye: they aren't the same game frame). AMD's APUs
-        // and discrete GPUs there are unmeasured: off. Each variable
-        // overrides.
+        // and discrete GPUs there are unmeasured: off. Desktop Linux: the
+        // same on an Intel integrated GPU, as on Windows (GitHub #121: an
+        // Arrow Lake laptop with Mesa's ANV, these with the shadow map's copy
+        // and deferred shadow resolves: GPU executing -1.3 to -2.6 ms a race
+        // frame, passes 34 -> 21 a frame, 46.2 -> 50.7 fps); every other GPU
+        // there off, as before. Each variable overrides.
 #if defined(__APPLE__) || (defined(__linux__) && defined(__aarch64__))
         constexpr bool kFewerPasses = true;
 #else
         constexpr bool kFewerPasses = false;
 #endif
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
         constexpr bool kLighterPasses = true;
 #else
         constexpr bool kLighterPasses = false;
 #endif
         // What follows kFewerPasses and kLighterPasses: constants of the
-        // build, but on Windows PassDefaultsForDevice sets them once, before
-        // the first frame, where their variables are unset.
-#ifdef _WIN32
+        // build, but on Windows and desktop Linux PassDefaultsForDevice sets
+        // them once, before the first frame, where their variables are unset.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #define PASS_CONST
 #else
 #define PASS_CONST const
@@ -367,6 +387,9 @@ namespace gpu::renderer
         // and when guest memory is imported instead: gpu/memory_plan.h.
         // NFSMW_SHARED_MEMORY=import|shadow overrides the choice.
         bool s_shadowMode = false;
+#ifdef __ANDROID__
+        uint8_t* s_shadowCopyHost = nullptr;  // the GPU's copy of guest memory, CPU-mapped (NFSMW_CP_STATIC_VERTICES_VERIFY)
+#endif
         bool s_shadowInVram = false;  // (the "ready" line)
         std::unordered_map<uint64_t, uint64_t> s_shadowSynced;  // range -> writewatch::Current() at its last sync
 
@@ -381,8 +404,19 @@ namespace gpu::renderer
         // One slot per in-flight submission, so a slot is reused only after
         // the GPU finished with it.
         constexpr uint32_t kSlots = 12;
+#ifdef __ANDROID__
+        // NFSMW_RING_SLOT (gpu/tiler2.h; Android, on by default: 32 MB): the slots
+        // are its level's size apart (16 MB at 0); s_ringSlotFill is what a
+        // submission may fill of one (the level's size, or 16 MB in alt's off
+        // windows: set each frame by Tiler2OnSwap).
+        const gpu::tiler::Switch s_ringSlot = gpu::tiler::SwitchFromEnv("NFSMW_RING_SLOT", gpu::tiler2::kRingSlotDefault);
+        const VkDeviceSize kSlotSize = gpu::tiler2::RingSlotBytes(s_ringSlot.level);
+        const VkDeviceSize kRingSize = kSlots * kSlotSize;
+        VkDeviceSize s_ringSlotFill = gpu::tiler2::RingSlotBytes(s_ringSlot.alt ? 0 : s_ringSlot.level);
+#else
         constexpr VkDeviceSize kSlotSize = 16ull << 20;
         constexpr VkDeviceSize kRingSize = kSlots * kSlotSize;
+#endif
         VkBuffer s_ring = VK_NULL_HANDLE;
         VkDeviceMemory s_ringMemory = VK_NULL_HANDLE;
         uint8_t* s_ringHost = nullptr;
@@ -792,14 +826,13 @@ namespace gpu::renderer
             // here, harvested at completion, then the END reports, in order.
             std::vector<ZpdSegment> zpdSegments;
             std::vector<ZpdEnd> zpdEnds;
-#ifdef _WIN32
             // NFSMW_BLACK_CHECK=1: the present whose front image this
             // submission probes (its entry in s_black.host, else -1).
             int32_t blackEntry = -1;
             uint64_t blackFrame = 0;
             double blackSec = 0;
+            uint32_t blackTexels = 0;  // of the front image
             uint32_t blackDraws = 0, blackWaiting = 0, blackResolves = 0;  // the game's work for that frame
-#endif
         };
         // NFSMW_FENCE_EVENTS=0 disables mid-buffer fence publication.
         const bool s_fenceEvents = [] { const char* v = std::getenv("NFSMW_FENCE_EVENTS"); return !v || v[0] != '0'; }();
@@ -1235,6 +1268,20 @@ namespace gpu::renderer
         // 4 SubmitIfDue, 5 Flush, 6 QueueWrite on an idle GPU, 7 present, 8 after a draw
         // to a starving GPU, 9 after a resolve or upload to one (SubmitIfStarving).
         uint32_t s_submitWhy[10] = {};
+#ifdef __ANDROID__
+        // NFSMW_PASS_PROFILE (Android): the submits since the last profiled
+        // pass by reason (gpu/tiler2.h's names), for its line; "" if none.
+        uint32_t s_profileWhyLast[10] = {};
+        std::string ProfileSubmitWhy()
+        {
+            std::string s;
+            for (int i = 0; i < 10; i++)
+                if (const uint32_t n = s_submitWhy[i] - s_profileWhyLast[i])
+                    s += std::format("{}{} {}", s.empty() ? " (submits: " : ", ", gpu::tiler2::kSubmitWhyNames[i], n);
+            memcpy(s_profileWhyLast, s_submitWhy, sizeof(s_submitWhy));
+            return s.empty() ? s : s + ")";
+        }
+#endif
         const uint32_t s_logTextureUse = [] { const char* v = std::getenv("NFSMW_LOG_TEXTURE_USE"); return v ? uint32_t(strtoul(v, nullptr, 16)) : 0u; }();
         bool s_drawUsesLoggedTexture = false;
         bool s_drawScaled = false;  // the current draw renders into scaled targets (internal resolution)
@@ -1273,11 +1320,61 @@ namespace gpu::renderer
         uint32_t s_drawsSinceCheck = 0;
         bool s_submitAfterDraw = false;  // mid-batch submit to a starving GPU (eager writes)
         double s_queueLockUs = 0, s_queueSubmitUs = 0;  // waiting for the queue lock, in vkQueueSubmit
+#ifdef __ANDROID__
+        // NFSMW_PASS_SUBMIT (gpu/tiler_passes.h; Android, off unless set):
+        // the held submit's reason (0: none; PassSubmitHold), and the [tiler]
+        // line's counts: held, sent when the next pass began, not needed by
+        // then (two submissions in flight), carried by another submit first.
+        const gpu::tiler::Switch s_passSubmit = gpu::tiler::SwitchFromEnv("NFSMW_PASS_SUBMIT");
+        int s_submitHeld = 0;
+        struct PassSubmitCounts { uint64_t held, released, dropped, taken; } s_passSubmitCounts{};
+        uint64_t s_tilerFrame = 0;  // the frame these switches' alt windows count (OnSwap)
+        // NFSMW_SUBMIT_HOLD (gpu/tiler2.h; Android, off unless set): the
+        // recordings the idle loop's SubmitIfDue held (each counted once), for
+        // the [tiler] line; whether its last call held one (RecordingDue).
+        const gpu::tiler::Switch s_submitHold = gpu::tiler::SwitchFromEnv("NFSMW_SUBMIT_HOLD");
+        // NFSMW_CONST_RING (gpu/tiler2.h; Android, off unless set; no alt):
+        // 1 the shaders read their constants from the ring, 2 also set 0
+        // bound once. ConstRingGlsl: a shader's text for it.
+        const uint32_t s_constRing = [] {
+            const gpu::tiler::Switch s = gpu::tiler::SwitchFromEnv("NFSMW_CONST_RING");
+            if (s.alt)
+                fprintf(stderr, "[tiler] NFSMW_CONST_RING: no alt (the shaders differ): level %u for the whole run\n", s.level);
+            return s.level;
+        }();
+        // A shader whose block reads couldn't be made ring reads keeps them
+        // (logged), and then level 2 binds set 0 for every draw again, as
+        // level 1 (s_constRingKept: any thread compiles; the empty pixel
+        // shader of depth-only draws reads none and doesn't count).
+        std::atomic<bool> s_constRingKept{ false };
+        std::string ConstRingGlsl(const std::string& glsl, uint64_t hash)
+        {
+            if (!s_constRing)
+                return glsl;
+            std::string ring = gpu::tiler2::RingConstantsGlsl(glsl);
+            if (ring.empty() && gpu::tiler2::ReadsConstantBlock(glsl))
+            {
+                fprintf(stderr, "[tiler] NFSMW_CONST_RING: shader %016llx's constant reads not recognised: its uniform-buffer reads kept%s\n",
+                    (unsigned long long)hash, s_constRing >= 2 ? "; set 0 bound for every draw again" : "");
+                s_constRingKept.store(true, std::memory_order_relaxed);
+            }
+            return ring.empty() ? glsl : ring;
+        }
+        uint64_t s_submitHoldCount = 0, s_dueHeldRecording = 0;
+        bool s_dueHeld = false;
+#endif
 
         void SubmitRecorded(int why = 0)
         {
             if (!s_recording)
                 return;
+#ifdef __ANDROID__
+            if (s_submitHeld)
+            {
+                s_passSubmitCounts.taken++;
+                s_submitHeld = 0;
+            }
+#endif
             s_submitWhy[why]++;
             timeline::Mark(timeline::SubmitBegin, why);
             EndPass();
@@ -1393,22 +1490,21 @@ namespace gpu::renderer
                 (unsigned long long)raw, count, ms, lost ? std::format(" ({} segments lost)", lost).c_str() : "");
         }
 
-#ifdef _WIN32
         // NFSMW_BLACK_CHECK=1: a black-frame count over every present, not a
-        // capture now and then (P3's black frames came from Intel's driver
+        // capture now and then (the Windows port's first black frames came from Intel's driver
         // and hit a third of all frames; captures cost ~0.5 s each here).
         // After each present's front image is written a compute pass counts
         // its texels with any red, green or blue (RecordBlackProbe); the
         // completion thread reads the count once that submission is done and
-        // logs every present whose front image is all zero, with a summary
-        // every 600 presents. The game's own cuts to black count too (the
-        // intro cinematic has some). Each line gives the frame, the time and
-        // the game's work for that frame (draws since the last present, how
-        // many waited for a pipeline still compiling, resolves): a cut the
-        // game makes has the same counts on the Mac at the same point, while
-        // a high draw count alone proves nothing (a fade from black draws the
-        // whole scene under it). Only whole black frames are seen, not a pass
-        // missing under the HUD.
+        // logs every present whose front image is all zero, or lit on less
+        // than a quarter of what the present before was (a black world under
+        // the HUD), with a summary every 600 presents. The game's own cuts to
+        // black count too (the intro cinematic has some). Each line gives the
+        // frame, the time and the game's work for that frame (draws since the
+        // last present, how many waited for a pipeline still compiling,
+        // resolves): a cut the game makes has the same counts on the Mac at
+        // the same point, while a high draw count alone proves nothing (a
+        // fade from black draws the whole scene under it).
         struct BlackCheck
         {
             bool on = false;
@@ -1421,7 +1517,7 @@ namespace gpu::renderer
             std::chrono::steady_clock::time_point start;
             uint32_t next = 0;  // command processor
             uint64_t drawsAt = 0, resolvesAt = 0;  // command processor: at the last present
-            uint64_t presents = 0, black = 0, windowBlack = 0, logged = 0;  // completion thread
+            uint64_t presents = 0, black = 0, windowBlack = 0, dark = 0, lastLit = 0, logged = 0;  // completion thread
         };
         BlackCheck s_black;
         // Entries are reused in turn. One outlives its submission: more
@@ -1434,24 +1530,28 @@ namespace gpu::renderer
         {
             uint32_t lit = s_black.host[sub.blackEntry];
             s_black.presents++;
-            if (lit == 0)
+            const bool dark = lit != 0 && uint64_t(lit) * 4 < s_black.lastLit;
+            s_black.black += lit == 0;
+            s_black.windowBlack += lit == 0;
+            s_black.dark += dark;
+            if ((lit == 0 || dark) && s_black.logged++ < 2000)
             {
-                s_black.black++;
-                s_black.windowBlack++;
-                if (s_black.logged++ < 2000)
-                    fprintf(stderr, "[black] frame %llu, %.2f s: the front image is all zero; the game's frame: %u draws (%u waiting for a "
-                        "pipeline), %u resolves\n", (unsigned long long)sub.blackFrame, sub.blackSec, sub.blackDraws, sub.blackWaiting,
-                        sub.blackResolves);
+                const double percent = 100.0 / std::max(1u, sub.blackTexels);
+                fprintf(stderr, "[black] frame %llu, %.2f s: %s; the game's frame: %u draws (%u waiting for a pipeline), %u resolves\n",
+                    (unsigned long long)sub.blackFrame, sub.blackSec, lit == 0 ? "the front image is all zero" :
+                    std::format("the front image is lit on {:.0f}%, {:.0f}% the frame before", lit * percent, s_black.lastLit * percent).c_str(),
+                    sub.blackDraws, sub.blackWaiting, sub.blackResolves);
             }
+            s_black.lastLit = lit;
             if (s_black.presents % 600 == 0)
             {
-                fprintf(stderr, "[black] %llu of the last 600 presents black, %llu of %llu since the first\n",
-                    (unsigned long long)s_black.windowBlack, (unsigned long long)s_black.black, (unsigned long long)s_black.presents);
+                fprintf(stderr, "[black] %llu of the last 600 presents black, %llu of %llu since the first, %llu more suddenly dark\n",
+                    (unsigned long long)s_black.windowBlack, (unsigned long long)s_black.black, (unsigned long long)s_black.presents,
+                    (unsigned long long)s_black.dark);
                 s_black.windowBlack = 0;
             }
             sub.blackEntry = -1;
         }
-#endif
 
         // NFSMW_TEST_DEVICE_LOST=<s>: from <s> seconds into the session the
         // completion thread takes its fence for lost (VK_ERROR_DEVICE_LOST),
@@ -1746,10 +1846,8 @@ namespace gpu::renderer
                 }
                 if (!sub.zpdSegments.empty())
                     ZpdHarvest(slot, sub);
-#ifdef _WIN32
                 if (sub.blackEntry >= 0)
                     BlackHarvest(sub);
-#endif
                 {
                     // Writes run under the lock so QueueWrite can't append to
                     // a submission that is being retired.
@@ -2010,8 +2108,14 @@ namespace gpu::renderer
         // least NFSMW_STARVE_SUBMIT_US old. Around the shadow maps and the
         // mirror there are few draws but long GPU work, and on the Steam Frame
         // the GPU sat idle beside them. NFSMW_STARVE_AT_COPIES=0 turns it off.
+#ifdef __ANDROID__
+        void PassSubmitRelease();
+#endif
         void SubmitIfStarving()
         {
+#ifdef __ANDROID__
+            PassSubmitRelease();  // NFSMW_PASS_SUBMIT: one held while a pass was open
+#endif
             static const bool on = [] { const char* v = std::getenv("NFSMW_STARVE_AT_COPIES"); return !v || v[0] != '0'; }();
             static const int64_t starveUs = [] { const char* v = std::getenv("NFSMW_STARVE_SUBMIT_US"); return v ? int64_t(std::atoll(v)) : 1000; }();
             if (!on || !g_eagerWrites || !s_recording)  // (called between passes)
@@ -2034,7 +2138,11 @@ namespace gpu::renderer
                 return ~VkDeviceSize(0);
             Begin();
             VkDeviceSize offset = (s_ringOffset + 255) & ~VkDeviceSize(255);
+#ifdef __ANDROID__
+            if (offset + size > s_ringSlotFill)  // NFSMW_RING_SLOT (kSlotSize at its level, 16 MB at 0)
+#else
             if (offset + size > kSlotSize)
+#endif
             {
                 SubmitRecorded(1);
                 Begin();
@@ -2059,7 +2167,7 @@ namespace gpu::renderer
             VkShaderModule module = VK_NULL_HANDLE;  // VS
             // PS variants by (colour outputs, interpolator inputs, alpha test,
             // Sharper UI's mode: gpu/sharp_ui.h).
-            std::unordered_map<uint32_t, VkShaderModule> variants;
+            std::unordered_map<uint64_t, VkShaderModule> variants;
             // A pixel shader with 2D fetches: its microcode (host order), for
             // Sharper UI's translation and a sun shadow receiver's Classic
             // one, each made with its first such pipeline.
@@ -2082,6 +2190,51 @@ namespace gpu::renderer
         // v0.1.2 (A/B only).
         constexpr uint64_t kDepthOnlyPsHash = 0xDE97400000000001ull;  // (a guest shader hashing to it: a 2^-64 chance)
         const bool s_depthOnlyGuestPs = [] { const char* v = std::getenv("NFSMW_DEPTH_ONLY_PS"); return v && v[0] == '1'; }();
+
+        // Pixel shaders the renderer can alter (a table, so a replacement can
+        // join the blur's off switch). The blur pass ps_d52a5eb6c17f9598 is the
+        // full-screen filter that also composites the scene, so it is patched
+        // in place and never skipped: the weight of its neighbouring taps is
+        // forced to 0. Matched by the hash of the shader's microcode (the
+        // game's data: stable across SpeedBreaker updates, different in
+        // another game build) and only when its weight statement is found.
+        struct ShaderOverride
+        {
+            uint64_t hash;
+            std::string_view name;
+            std::string_view find;
+            std::string_view replaceOff;
+        };
+        constexpr ShaderOverride kShaderOverrides[] = {
+            { 0xd52a5eb6c17f9598ull, "motion blur", "vec4 vres = (xmul(r[1].xxxx, r[0].yyyy) + r[0].xxxx);", "vec4 vres = vec4(0.0);" },
+        };
+        constexpr uint32_t kPipelineVariantMotionBlurOff = 1;
+        constexpr uint32_t kPipelineMotionShift = 16;
+        int32_t s_motionBlurSetting = settings::kMotionBlurOriginal;
+
+        const ShaderOverride* FindShaderOverride(uint64_t hash)
+        {
+            for (const ShaderOverride& o : kShaderOverrides)
+                if (o.hash == hash)
+                    return &o;
+            return nullptr;
+        }
+
+        std::string PatchedPixelShaderGlsl(const Shader& ps, uint32_t variant, const std::string& source)
+        {
+            const ShaderOverride* o = (variant & kPipelineVariantMotionBlurOff) ? FindShaderOverride(ps.hash) : nullptr;
+            if (!o)
+                return source;
+            std::string glsl = source;
+            auto patch = [&](std::string_view find, std::string_view replace) {
+                if (!gpu::ReplaceShaderStatement(glsl, find, replace, ps.info.registerCount))
+                    fprintf(stderr, "[renderer] ps_%016llx: expected statement not found for a variant, left as is: %.*s\n",
+                        (unsigned long long)ps.hash, int(find.size()), find.data());
+            };
+            if (o && (variant & kPipelineVariantMotionBlurOff))
+                patch(o->find, o->replaceOff);
+            return glsl;
+        }
 
         Shader* DepthOnlyPixelShader()
         {
@@ -2315,7 +2468,7 @@ namespace gpu::renderer
             // toast: it isn't something to act on, it would come after every
             // SteamOS and macOS update, and the stutter is a frame or two at
             // the first world entry (a first run with no cache at all has
-            // more, and says nothing either).
+            // more; the picture standing still for it says so: PreparingNote).
             {
                 VkPhysicalDeviceProperties props;
                 vkGetPhysicalDeviceProperties(s_vk->physical, &props);
@@ -2397,7 +2550,11 @@ namespace gpu::renderer
             {
                 vs.vertexCompiled = true;
                 std::string log;
+#ifdef __ANDROID__
+                auto spirv = CompileGlsl(ConstRingGlsl(vs.info.glsl, vs.hash), GLSLANG_STAGE_VERTEX, log);  // (NFSMW_CONST_RING)
+#else
                 auto spirv = CompileGlsl(vs.info.glsl, GLSLANG_STAGE_VERTEX, log);
+#endif
                 if (spirv.empty())
                     fprintf(stderr, "[renderer] vs_%016llx: GLSL compile failed:\n%s\n", (unsigned long long)vs.hash, log.c_str());
                 else
@@ -2407,11 +2564,16 @@ namespace gpu::renderer
         }
 
         VkShaderModule PixelVariant(Shader& ps, uint32_t outputs, uint32_t inputs, bool alphaTest,
-            gpu::sharp_ui::Mode sharp = gpu::sharp_ui::Mode::Off, uint32_t uiMask = 0, uint32_t bloomMask = 0, bool classicEdges = false)
+            gpu::sharp_ui::Mode sharp = gpu::sharp_ui::Mode::Off, uint32_t uiMask = 0, uint32_t bloomMask = 0, bool classicEdges = false,
+            uint32_t variant = 0)
         {
-            uint32_t key = (outputs & 0xF) | ((inputs & 0xFFFF) << 4) | (alphaTest ? 1u << 20 : 0) | gpu::sharp_ui::VariantBits(sharp) |
+            uint64_t key = (outputs & 0xF) | ((inputs & 0xFFFF) << 4) | (alphaTest ? 1u << 20 : 0) | gpu::sharp_ui::VariantBits(sharp) |
                 ((uiMask & 3u) << 24) | (classicEdges ? 1u << 26 : 0);
             key |= (bloomMask & ((1u << gpu::bloom::kSlotBits) - 1)) << 27;  // NFSMW_BLOOM=filter's slots
+            key |= uint64_t(variant & 0x1F) << 32;
+#ifdef __ANDROID__
+            key |= uint64_t((bloomMask >> gpu::bloom::kSlotBits) & 1) << 37;  // NFSMW_BLOOM_HALF: the slots read through H
+#endif
             std::lock_guard lock(ps.compileMutex);
             auto it = ps.variants.find(key);
             if (it != ps.variants.end())
@@ -2470,6 +2632,20 @@ namespace gpu::renderer
                     const bool box = ps.hash == gpu::bloom::kDownsamplePs;
                     std::string text = ps.info.glsl;
                     const size_t mainAt = text.find("void main()");
+#ifdef __ANDROID__
+                    // NFSMW_BLOOM_HALF (bit kSlotBits): the first pass's slots
+                    // through H, the scene's half-size means (gpu/tiler_passes.h).
+                    const bool half = box && ((bloomMask >> gpu::bloom::kSlotBits) & 1);
+                    if (mainAt != std::string::npos &&
+                        gpu::bloom::RewriteFetches(text, bloomMask, half ? "sbBloomHalf" : box ? "sbBloomBox" : "sbBloomTex"))
+                    {
+                        text.insert(mainAt, half ? gpu::tiler::HalfReadGlsl() : box ? gpu::bloom::FillGlsl() : gpu::bloom::FilterGlsl());
+                        it->second = std::move(text);
+                    }
+                    fprintf(stderr, "[bloom] ps_%016llx: slots 0x%x read through the %s%s\n", (unsigned long long)ps.hash, bloomMask,
+                        half ? "half-size means (NFSMW_BLOOM_HALF)" : box ? "4x4 box" : "B-spline",
+                        it->second.empty() ? ": no such read, the plain shader" : "");
+#else
                     if (mainAt != std::string::npos && gpu::bloom::RewriteFetches(text, bloomMask, box ? "sbBloomBox" : "sbBloomTex"))
                     {
                         text.insert(mainAt, box ? gpu::bloom::FillGlsl() : gpu::bloom::FilterGlsl());
@@ -2477,6 +2653,7 @@ namespace gpu::renderer
                     }
                     fprintf(stderr, "[bloom] ps_%016llx: slots 0x%x read through the %s%s\n", (unsigned long long)ps.hash, bloomMask,
                         box ? "4x4 box" : "B-spline", it->second.empty() ? ": no such read, the plain shader" : "");
+#endif
                 }
                 if (!it->second.empty())
                     glsl = &it->second;
@@ -2502,11 +2679,20 @@ namespace gpu::renderer
             if (alphaTest)
                 preamble += "#define ALPHA_TEST\n";
             std::string log;
-            auto spirv = CompileGlsl(*glsl, GLSLANG_STAGE_FRAGMENT, log, preamble);
+#ifdef __ANDROID__
+            // NFSMW_FP16_PROBE=1 (gpu/tiler2.h): a measurement, not the game's picture.
+            static const bool s_fp16Probe = [] { const char* v = std::getenv("NFSMW_FP16_PROBE"); return v && v[0] == '1'; }();
+            // NFSMW_CONST_RING (gpu/tiler2.h): its constants from the ring.
+            auto spirv = CompileGlsl(ConstRingGlsl(s_fp16Probe ? gpu::tiler2::MediumFloats(PatchedPixelShaderGlsl(ps, variant, *glsl))
+                                                               : PatchedPixelShaderGlsl(ps, variant, *glsl), ps.hash),
+                GLSLANG_STAGE_FRAGMENT, log, preamble);
+#else
+            auto spirv = CompileGlsl(PatchedPixelShaderGlsl(ps, variant, *glsl), GLSLANG_STAGE_FRAGMENT, log, preamble);
+#endif
             VkShaderModule module = VK_NULL_HANDLE;
             if (spirv.empty())
-                fprintf(stderr, "[renderer] ps_%016llx (variant %x): GLSL compile failed:\n%s\n",
-                    (unsigned long long)ps.hash, key, log.c_str());
+                fprintf(stderr, "[renderer] ps_%016llx (variant %llx): GLSL compile failed:\n%s\n",
+                    (unsigned long long)ps.hash, (unsigned long long)key, log.c_str());
             else
                 module = CreateModule(spirv);
             ps.variants[key] = module;
@@ -2524,8 +2710,8 @@ namespace gpu::renderer
         // Intel's Windows driver (UHD 620, 101.2135) reads zeros through a
         // dynamic uniform or storage buffer descriptor wherever the dynamic
         // offset plus the read's place in the range reaches 128 MB (2^27);
-        // a descriptor whose own offset is that far in reads right (P3's
-        // uborepro). The draws' constants are a dynamic uniform buffer in
+        // a descriptor whose own offset is that far in reads right (shown by a
+        // small test program). The draws' constants are a dynamic uniform buffer in
         // the 192 MB upload ring: draws whose constants landed in slots 8-11
         // read zeros, their vertices collapsed to w = 0, and every primitive
         // was clipped. A third of all frames were black (the title, menus,
@@ -2842,17 +3028,34 @@ namespace gpu::renderer
         // size (the window, fullscreen, the aspect ratio setting).
         gpu::RenderScale s_renderScale;
         gpu::RenderScale s_shadowScale;
-        // NFSMW_CUBE_AA=off|ss|msaa (gpu/cube_aa.h; default ss, operator
-        // 2026-11-13): the car's environment cube surface (the mirror's
-        // picture and the car body's reflections) with the game's four
-        // samples a pixel.
-        gpu::cube_aa::Mode s_cubeAA = gpu::cube_aa::Mode::Supersample;
+        // NFSMW_CUBE_AA=off|ss|msaa (gpu/cube_aa.h; default ss since
+        // 2026-11-13; msaa on Android since 2026-12-12): the car's
+        // environment cube surface (the mirror's picture and the car body's
+        // reflections) with the game's four samples a pixel.
+        gpu::cube_aa::Mode s_cubeAA = gpu::cube_aa::kDefault;
         // NFSMW_CUBE_AA=alt (a test aid, as NFSMW_PASS_BARRIER=alt): off, ss
         // and msaa in turn, a [perf] window (120 frames) each, so one run
         // shows the same standing picture and the same scene's GPU time
         // under all three (CubeAAAlt).
         bool s_cubeAAAlt = false;
         bool s_cubeAAMsaaOk = true;
+#ifdef __ANDROID__
+        // NFSMW_CUBE_PAIRS=<frame> (gpu/tiler2.h; a diagnostic, with
+        // NFSMW_CUBE_AA=alt): `mode` the pair frame's (CubeAAAlt takes it),
+        // `now` while one is drawn, and its cube faces' guest ranges (their
+        // resolves: Resolve), written with its front buffer by
+        // PresentFrontBuffer once the GPU has made them.
+        struct CubePairDest { uint32_t base, bytes, pitch, width, height, info; };
+        struct CubePairs
+        {
+            uint64_t first = 0;
+            bool on = false, now = false;
+            gpu::cube_aa::Mode mode = gpu::cube_aa::Mode::Supersample;
+            uint64_t frame = 0;
+            std::vector<CubePairDest> faces;
+        } s_cubePairs;
+        void CubePairsWrite(uint32_t frontBase, uint32_t frontBytes, uint32_t frontPitch, uint32_t width, uint32_t height, uint32_t fetch1);
+#endif
         int32_t s_shadowResolutionSetting = settings::kShadowResolutionDefault;
         // Shadow Edges (gpu/shadow_auto.h ShadowEdgesSmooth): -1 until read;
         // the sun shadow receivers draw their Classic variant while
@@ -3106,10 +3309,12 @@ namespace gpu::renderer
             if (s_vk->integratedGpuDefaults)
                 s_scaleBudget = 1;
 #elif defined(__linux__) && !defined(__ANDROID__)
-            // Desktop Linux: 1x on an Intel integrated GPU too, and only that
-            // of Windows' defaults for it (video/scale_budget.h,
-            // DeviceScaleBudget; GitHub #121: Auto took 2x2 for an Arrow Lake
-            // laptop's 1920x1200 screen). Any other GPU gets the 6 or 4 above.
+            // Desktop Linux: 1x on an Intel integrated GPU too (video/
+            // scale_budget.h, DeviceScaleBudget; GitHub #121: Auto took 2x2
+            // for an Arrow Lake laptop's 1920x1200 screen), with Windows'
+            // passes and shadow defaults for it but not its Anti-Aliasing and
+            // Anisotropic Filtering (PassDefaultsForDevice,
+            // ShadowDeferForDevice). Any other GPU gets the 6 or 4 above.
             static_assert(VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU == 1 && VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU == 2);
             s_scaleBudget = video::DeviceScaleBudget(props.deviceType, props.vendorID, video::System::Linux);
 #endif
@@ -3129,6 +3334,12 @@ namespace gpu::renderer
                 fprintf(stderr, "[renderer] Auto internal resolution: at most %u host pixel%s per guest pixel on the %s (%s)\n",
                     s_scaleBudget, s_scaleBudget == 1 ? "" : "s", props.deviceName, mobile.reason);
             }
+#elif defined(__ANDROID__)
+            // Phones: 1x1, as on an iPhone. Pixel 7 Pro (Mali-G710 MP7),
+            // main menu: 2x 16-17 fps (GPU ~60 ms a frame), 1x 31 fps (~32
+            // ms); a race at 2x drew 15 fps (GPU 60-69 ms) (Android M1/M2).
+            s_scaleBudget = 1;
+            fprintf(stderr, "[renderer] Auto internal resolution: 1 host pixel per guest pixel on the %s (a phone)\n", props.deviceName);
 #elif defined(__APPLE__)
             // Apple GPUs are all integrated, but a recent Max or Ultra has
             // the headroom for 3x3 (4K). Scripted race, GPU time a frame, M4
@@ -3164,6 +3375,7 @@ namespace gpu::renderer
                 s_renderScale = WantedRenderScale(setting, regionW, regionH);
             }
             s_shadowResolutionSetting = settings::GetInt(settings::Id::ShadowResolution);
+            s_motionBlurSetting = settings::GetInt(settings::Id::MotionBlur);
             s_shadowScale = WantedShadowScale(s_shadowResolutionSetting);
             if (const char* v = std::getenv("NFSMW_SCALE_PITCH"))
                 sscanf(v, "%u-%u", &s_scalePitchMin, &s_scalePitchMax);
@@ -3178,11 +3390,12 @@ namespace gpu::renderer
                 if (!s_cubeAAAlt && !gpu::cube_aa::ParseMode(v, s_cubeAA))
                     fprintf(stderr, "[renderer] NFSMW_CUBE_AA=%s ignored (off, ss or msaa): %s\n", v, gpu::cube_aa::ModeName(s_cubeAA));
             }
-            // (Set or not: the default is ss.)
+            // (Set or not: the default is kDefault, msaa on Android.)
             {
                 if (s_cubeAA == gpu::cube_aa::Mode::Msaa || s_cubeAAAlt)
                 {
-                    // (The cube's own formats: every pass on it takes 4-sample attachments.)
+                    // (The cube's own formats: every pass on it takes 4-sample attachments.
+                    // Without them msaa falls back to ss, not off: WithoutMsaa.)
                     for (VkFormat format : { ColorFormat(0), VK_FORMAT_D32_SFLOAT_S8_UINT })
                     {
                         const bool depth = format == VK_FORMAT_D32_SFLOAT_S8_UINT;
@@ -3191,10 +3404,10 @@ namespace gpu::renderer
                             depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &ifp);
                         if (r != VK_SUCCESS || !(ifp.sampleCounts & VK_SAMPLE_COUNT_4_BIT))
                         {
-                            fprintf(stderr, "[renderer] NFSMW_CUBE_AA=msaa: no 4-sample %s attachments here (format %d): off\n",
-                                depth ? "depth" : "colour", int(format));
-                            s_cubeAA = gpu::cube_aa::Mode::Off;
+                            s_cubeAA = gpu::cube_aa::WithoutMsaa(s_cubeAA);
                             s_cubeAAMsaaOk = false;
+                            fprintf(stderr, "[renderer] cube AA msaa: no 4-sample %s attachments here (format %d): %s\n",
+                                depth ? "depth" : "colour", int(format), s_cubeAAAlt ? "alt without msaa" : gpu::cube_aa::ModeName(s_cubeAA));
                         }
                     }
                 }
@@ -3206,6 +3419,17 @@ namespace gpu::renderer
                 }
                 if (s_cubeAAAlt)
                     fprintf(stderr, "[renderer] cube AA alt (a test aid): off, ss%s in turn, 120 frames each\n", s_cubeAAMsaaOk ? ", msaa" : "");
+#ifdef __ANDROID__
+                // NFSMW_CUBE_PAIRS=<frame> (gpu/tiler2.h; with alt).
+                if (const char* v = std::getenv("NFSMW_CUBE_PAIRS"))
+                {
+                    s_cubePairs.first = strtoull(v, nullptr, 10);
+                    s_cubePairs.on = s_cubeAAAlt && s_cubeAAMsaaOk;
+                    fprintf(stderr, "[tiler] NFSMW_CUBE_PAIRS=%s: %s\n", v, s_cubePairs.on
+                        ? "the six frames after it draw the cube ss, ss, msaa, msaa, ss, ss; their faces and front buffers written to cubepairs/"
+                        : "needs NFSMW_CUBE_AA=alt and 4-sample attachments: off");
+                }
+#endif
                 if (s_cubeAA != gpu::cube_aa::Mode::Off)
                     fprintf(stderr, "[renderer] cube AA %s: the pitch-%u surface under MSAA %s (%llu pixels shaded for six faces, %llu samples)\n",
                         gpu::cube_aa::ModeName(s_cubeAA), gpu::cube_aa::kPitch,
@@ -3289,29 +3513,26 @@ namespace gpu::renderer
         struct RecentTarget { uint64_t key = ~0ull; RenderTarget* target = nullptr; };
         RecentTarget s_recentTargets[16];
 
-#ifdef _WIN32
-        // EDRAM is one memory: a depth target the game first uses at a base
-        // where it drew with another layout holds, on the console, what that
-        // EDRAM was last cleared to (the game clears depth as it resolves).
-        // The race's first frame does this (depth at base 1312 with pitch
-        // 1280, after pitch 640 with 2x MSAA in the cinematic) and draws with
-        // LEQUAL before any clear of its own: from zero every draw failed and
-        // the frame was black (P3: in every laptop run where that target was
-        // first made at the race start, and whenever it was made anew there
-        // on purpose). So a new depth target starts from the last depth clear
-        // at its base (ClearRect records it), or from zero where there was
-        // none, as before. Limits: the same base only (other overlapping
-        // layouts aren't modelled), and a new target only: one that exists
-        // keeps its own contents after another layout's newer clear at its
-        // base. Every such reuse the review counted (drive and long scripts)
+        // EDRAM is one memory: a depth target the game first uses where it
+        // drew with another layout holds, on the console, what those tiles
+        // were last cleared to (gpu/edram_clears.h). The game does this when
+        // it changes how a frame is tiled, at the race's first frame or
+        // anywhere in a race, and draws with LEQUAL before any clear of its
+        // own: from zero every draw failed and that frame's world was black
+        // under the HUD, once for each layout in a session. So a new depth
+        // target starts from the newest depth clear of its tiles, or from
+        // zero where there was none. Windows had this from its first beta,
+        // for clears at the target's own base only; everywhere, and for
+        // clears at other bases, since v0.2.9 (a player's Pixel 7 Pro made
+        // two such layouts a second apart, half a minute into a race).
+        // NFSMW_DEPTH_START=0: from zero, as before (NFSMW_BLACK_CHECK=1
+        // counts the black frames). A limit: a target that exists keeps its
+        // own contents after another layout's newer clear of its tiles. Every
+        // such reuse at one base the review counted (drive and long scripts)
         // found the target's own last clear, the same 1.0, nothing drawn
-        // since. Windows only for now, though the cause is this renderer, not
-        // a driver: Linux (same pass defaults) can hit it whenever its timing
-        // makes that target at the race start. No Mac run made it there: with
-        // the Mac's defaults it was never made, with Windows defaults in the
-        // cut before the cinematic or not at all.
-        std::unordered_map<uint32_t, VkClearDepthStencilValue> s_lastDepthClear;
-#endif
+        // since.
+        gpu::edram::DepthClears s_depthClears;
+        const bool s_depthStart = [] { const char* v = std::getenv("NFSMW_DEPTH_START"); return !v || v[0] != '0'; }();
         // A new target, at the current scale if its pitch is a scaled one,
         // cleared to zero (new EDRAM contents).
         std::unique_ptr<RenderTarget> CreateTarget(uint32_t base, uint32_t format, bool depth, uint32_t pitch, bool wide)
@@ -3389,14 +3610,13 @@ namespace gpu::renderer
             if (depth)
             {
                 VkClearDepthStencilValue v{ 0.0f, 0 };
-#ifdef _WIN32
-                if (auto it = s_lastDepthClear.find(base); it != s_lastDepthClear.end())
+                const gpu::edram::Tiles tiles{ base, base + rows / gpu::edram::kTileLines * tilesPerRow };
+                if (const auto* clear = s_depthStart ? s_depthClears.Newest(tiles) : nullptr)
                 {
-                    v = it->second;
-                    fprintf(stderr, "[renderer] EDRAM target at base %u (pitch %u) starts at the depth last cleared there: %g, stencil %u\n", base,
-                        pitch, v.depth, v.stencil);
+                    v = { clear->depth, clear->stencil };
+                    fprintf(stderr, "[renderer] EDRAM target at base %u (pitch %u) starts at the depth last cleared there: %g, stencil %u "
+                        "(tiles %u-%u)\n", base, pitch, v.depth, v.stencil, clear->tiles.first, clear->tiles.end - 1);
                 }
-#endif
                 vkCmdClearDepthStencilImage(s_cmd, rt->image.image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &range);
                 first.depthStencil = v;
             }
@@ -3512,6 +3732,43 @@ namespace gpu::renderer
         bool s_passActive = false;
         VkExtent2D s_passExtent{};  // the attachments' common size
         VkRect2D s_passArea{};      // what this pass loads and stores (tile GPUs move only this)
+#ifdef __ANDROID__
+        // NFSMW_PASS_SUBMIT: whether the submit for `why` waits for the open
+        // pass's end (gpu::tiler::HoldsSubmit); then it is held, and true.
+        bool PassSubmitHold(int why)
+        {
+            if (!gpu::tiler::HoldsSubmit(gpu::tiler::LevelAt(s_passSubmit, s_tilerFrame), why, s_passActive))
+                return false;
+            if (!s_submitHeld)
+                s_passSubmitCounts.held++;
+            s_submitHeld = why;
+            return true;
+        }
+        size_t InFlightCount()
+        {
+            std::lock_guard lock(s_submitMutex);
+            return s_inFlight.size();
+        }
+        // Between passes (SubmitIfStarving, after a resolve or an upload: no
+        // pass open, nothing of the next draw recorded or in the ring yet):
+        // the held submit goes now if the GPU still has fewer than two
+        // submissions, as its reason asked. (Not in BeginPass: a draw has
+        // put its constants in this submission's ring slot by then.)
+        void PassSubmitRelease()
+        {
+            if (!s_submitHeld || s_passActive)
+                return;
+            const int why = s_submitHeld;
+            s_submitHeld = 0;
+            if (InFlightCount() < 2)
+            {
+                s_passSubmitCounts.released++;
+                SubmitRecorded(why);
+            }
+            else
+                s_passSubmitCounts.dropped++;
+        }
+#endif
 
         // Samples a pixel of a pass on these targets (4 colour, depth; any
         // null): 4 when each one attached has a 4-sample image
@@ -3716,6 +3973,134 @@ namespace gpu::renderer
             s_twin.clears.clear();
         }
 
+#ifdef __ANDROID__
+        // NFSMW_SHADOW_CARRY (gpu/tiler_passes.h; Android, off unless set): a
+        // pass that draws on in a lent depth target without clearing it (the
+        // sun map's second pass: the cars over the world's depth) goes on in
+        // a fresh image instead of running the deferred resolve first. The
+        // stencil is copied into it (LendTargetWrite), the pass loads only
+        // that, and its first draw writes the depth from the lent image in
+        // the tile (gpu::tiler::CarryFragmentGlsl: the texel itself). Both
+        // resolves then stay deferred, as NFSMW_SHADOW_COPY=1 leaves them:
+        // its picture (the world map's texture samples the depth in place,
+        // as the cars' map's always has).
+        const gpu::tiler::Switch s_shadowCarry = gpu::tiler::SwitchFromEnv("NFSMW_SHADOW_CARRY");
+        struct ShadowCarry
+        {
+            bool tried = false, ready = false;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            bool areaWhole = false;             // the pass being begun covers all of its depth target (BeginPass)
+            std::shared_ptr<PooledDepth> from;  // ... and carries this image's depth (LendTargetWrite)
+            uint64_t carried = 0, refused = 0;  // the [tiler] line's
+            // NFSMW_SHADOW_CARRY_VERIFY=1: each carry checked (LendTargetWrite).
+            const bool verify = [] { const char* v = std::getenv("NFSMW_SHADOW_CARRY_VERIFY"); return v && v[0] == '1'; }();
+        } s_carry;
+
+        // Its pipeline (made once): a full-screen triangle, depth ALWAYS and
+        // written, no stencil test, no colour, in a pass of the renderer's
+        // four colour slots (none attached) and a D32_SFLOAT_S8_UINT target.
+        bool ShadowCarryReady()
+        {
+            if (s_carry.tried)
+                return s_carry.ready;
+            s_carry.tried = true;
+            std::string log;
+            const std::vector<uint32_t> vsSpv = CompileGlsl(gpu::tiler::CarryVertexGlsl(), GLSLANG_STAGE_VERTEX, log);
+            const std::vector<uint32_t> fsSpv = CompileGlsl(gpu::tiler::CarryFragmentGlsl(), GLSLANG_STAGE_FRAGMENT, log);
+            if (vsSpv.empty() || fsSpv.empty())
+            {
+                fprintf(stderr, "[tiler] NFSMW_SHADOW_CARRY: its shaders failed (the resolves run as before):\n%s\n", log.c_str());
+                return false;
+            }
+            VkDescriptorSetLayoutBinding b{ 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+            VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.bindingCount = 1;
+            dslci.pBindings = &b;
+            Check(vkCreateDescriptorSetLayout(s_dev, &dslci, nullptr, &s_carry.set), "carry set layout");
+            // Set 0 the game's (not bound: the shaders don't read it), set 1
+            // the carried image's (gpu::tiler::CarryFragmentGlsl).
+            VkDescriptorSetLayout sets[] = { s_set0Layout, s_carry.set };
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = 2;
+            plci.pSetLayouts = sets;
+            Check(vkCreatePipelineLayout(s_dev, &plci, nullptr, &s_carry.layout), "carry pipeline layout");
+            VkShaderModule vs = CreateModule(vsSpv), fs = CreateModule(fsSpv);
+            VkPipelineShaderStageCreateInfo stages[2] = {
+                { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr },
+                { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr },
+            };
+            VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+            vp.viewportCount = 1;
+            vp.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = VK_CULL_MODE_NONE;
+            rs.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineDepthStencilStateCreateInfo dss{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+            dss.depthTestEnable = VK_TRUE;
+            dss.depthWriteEnable = VK_TRUE;
+            dss.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+            VkPipelineColorBlendAttachmentState att[4]{};
+            VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            cb.attachmentCount = 4;
+            cb.pAttachments = att;
+            VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+            VkPipelineDynamicStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+            ds.dynamicStateCount = 2;
+            ds.pDynamicStates = dyn;
+            const VkFormat none[4] = { VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED };
+            VkPipelineRenderingCreateInfoKHR rci{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR };
+            rci.colorAttachmentCount = 4;
+            rci.pColorAttachmentFormats = none;
+            rci.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
+            rci.stencilAttachmentFormat = VK_FORMAT_D32_SFLOAT_S8_UINT;
+            VkGraphicsPipelineCreateInfo gpci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            gpci.pNext = &rci;
+            gpci.stageCount = 2;
+            gpci.pStages = stages;
+            gpci.pVertexInputState = &vi;
+            gpci.pInputAssemblyState = &ia;
+            gpci.pViewportState = &vp;
+            gpci.pRasterizationState = &rs;
+            gpci.pMultisampleState = &ms;
+            gpci.pDepthStencilState = &dss;
+            gpci.pColorBlendState = &cb;
+            gpci.pDynamicState = &ds;
+            gpci.layout = s_carry.layout;
+            s_carry.ready = vkCreateGraphicsPipelines(s_dev, s_pipelineCache, 1, &gpci, nullptr, &s_carry.pipeline) == VK_SUCCESS;
+            vkDestroyShaderModule(s_dev, vs, nullptr);
+            vkDestroyShaderModule(s_dev, fs, nullptr);
+            fprintf(stderr, "[tiler] NFSMW_SHADOW_CARRY: the sun map's second pass carries the first one's depth in the tile%s\n",
+                !s_carry.ready ? ": its pipeline failed (the resolves run as before)" : s_shadowCarry.alt ? " in odd 120-frame windows (alt)" : "");
+            return s_carry.ready;
+        }
+
+        // In the pass just begun, before anything else: the lent image's depth
+        // written where the pass's depth is (all of it: areaWhole).
+        void ShadowCarryDraw(const PooledDepth& from, uint32_t w, uint32_t h)
+        {
+            VkDescriptorImageInfo ii{ VK_NULL_HANDLE, from.sampleView, VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet wr{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii,
+                nullptr, nullptr };
+            const VkViewport vp{ 0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f };
+            const VkRect2D sc{ { 0, 0 }, { w, h } };
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_carry.pipeline);
+            vkCmdSetViewport(s_cmd, 0, 1, &vp);
+            vkCmdSetScissor(s_cmd, 0, 1, &sc);
+            s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_carry.layout, 1, 1, &wr);
+            vkCmdDraw(s_cmd, 3, 1, 0, 0);
+            s_stateEpoch++;  // the pass's own draws set all their state again
+        }
+#endif
+
         void BeginPass(RenderTarget* const color[4], RenderTarget* depth, VkRect2D area)
         {
             bool sameTargets = s_passActive && depth == s_passDepth && std::equal(color, color + 4, s_passColor);
@@ -3878,6 +4263,10 @@ namespace gpu::renderer
             {
                 const bool whole = ds.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR && s_passArea.offset.x == 0 && s_passArea.offset.y == 0 &&
                     s_passArea.extent.width == depth->width && s_passArea.extent.height == depth->height;
+#ifdef __ANDROID__
+                s_carry.areaWhole = s_passArea.offset.x == 0 && s_passArea.offset.y == 0 && s_passArea.extent.width == depth->width &&
+                    s_passArea.extent.height == depth->height && !multisampled;  // NFSMW_SHADOW_CARRY may
+#endif
                 LendTargetWrite(depth, whole);
                 ds.imageView = multisampled ? depth->msImage.view : depth->image.view;
             }
@@ -3895,6 +4284,16 @@ namespace gpu::renderer
                 st.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
                 ri.pStencilAttachment = &st;
             }
+#ifdef __ANDROID__
+            if (depth && s_carry.from)
+            {
+                // NFSMW_SHADOW_CARRY: the stencil loaded (the copy's), the
+                // depth not (the pass's first draw writes all of it).
+                st = ds;
+                ds.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                ri.pStencilAttachment = &st;
+            }
+#endif
             if (s_profiling && s_passQueryNext + 2 <= 512)
             {
                 char desc[256];
@@ -3925,6 +4324,9 @@ namespace gpu::renderer
                 vkCmdResetQueryPool(s_cmd, s_passQueries, s_passQueryNext, 2);
                 vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_passQueries, s_passQueryNext);
                 GapCounters now{ s_stats.resolves, s_stats.uploads, s_stats.submits, writewatch::GetGuardStats().uploadBytes };
+#ifdef __ANDROID__
+                clears += ProfileSubmitWhy();  // (the submits before it, by reason)
+#endif
                 s_passInfos.push_back({ std::string(desc) + clears, 0, s_slot, s_passQueryNext, uint32_t(now.resolves - s_gapLast.resolves),
                     uint32_t(now.uploads - s_gapLast.uploads), uint32_t(now.submits - s_gapLast.submits), (now.shadowBytes - s_gapLast.shadowBytes) / 1024 });
                 s_gapLast = now;
@@ -3947,6 +4349,13 @@ namespace gpu::renderer
             s_vk->cmdBeginRendering(s_cmd, &ri);
             s_passActive = true;
             s_stats.passes++;
+#ifdef __ANDROID__
+            if (depth && s_carry.from)
+            {
+                ShadowCarryDraw(*s_carry.from, depth->width, depth->height);  // NFSMW_SHADOW_CARRY: before the pass's clears and draws
+                s_carry.from.reset();
+            }
+#endif
             for (const PendingClear& pc : inPass)
             {
                 VkClearAttachment ca{};
@@ -4115,6 +4524,7 @@ namespace gpu::renderer
                                      // 4: Shadow Edges' Classic (a sun shadow receiver's translation without PCF);
                                      // 5: four samples a pixel (NFSMW_CUBE_AA=msaa: the cube's 4-sample images);
                                      // 8-12: NFSMW_BLOOM=filter's slots (gpu/bloom.h), read through the B-spline
+                                     // 16: Motion Blur Off, the blur pass's variant (kPipelineVariantMotionBlurOff)
 
             bool operator==(const PipelineKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
         };
@@ -4169,11 +4579,45 @@ namespace gpu::renderer
             }
         }
 
+#ifdef __ANDROID__
+        // NFSMW_SHADER_DUMP=1 (Android): each pipeline's shaders as GLSL, in
+        // the cache folder's shader-dump/ (vs_<hash>.vert, ps_<hash>.frag),
+        // written before the driver compiles them: a driver that never
+        // returns (Mali's compiler did) leaves the culprit named, with
+        // NFSMW_PIPELINE_LOG's "building" line.
+        const bool s_shaderDump = [] { const char* v = std::getenv("NFSMW_SHADER_DUMP"); return v && v[0] == '1'; }();
+
+        void DumpShader(const Shader& shader)
+        {
+            std::error_code ec;
+            std::filesystem::path dir = GetCachePath() / "shader-dump";
+            std::filesystem::create_directories(dir, ec);
+            bool vertex = shader.stage == ShaderStage::Vertex;
+            std::filesystem::path file = dir / std::format("{}_{:016x}.{}", vertex ? "vs" : "ps", shader.hash, vertex ? "vert" : "frag");
+            if (std::filesystem::exists(file, ec))
+                return;
+            if (FILE* f = fopen(file.c_str(), "wb"))
+            {
+                fwrite(shader.info.glsl.data(), 1, shader.info.glsl.size(), f);
+                fclose(f);
+            }
+        }
+#endif
+
         // Compiles the pipeline for `key` (and the SPIR-V it needs). Runs on a
         // pipeline worker: touches only its arguments, the shaders' own
         // locked modules and the (internally synchronized) pipeline cache.
         VkPipeline BuildPipeline(const PipelineKey& key, VkPipelineLayout layout, Shader& vs, Shader& ps)
         {
+#ifdef __ANDROID__
+            if (std::getenv("NFSMW_PIPELINE_LOG"))
+                fprintf(stderr, "[pipeline] building vs_%016llx ps_%016llx\n", (unsigned long long)vs.hash, (unsigned long long)ps.hash);
+            if (s_shaderDump)
+            {
+                DumpShader(vs);
+                DumpShader(ps);
+            }
+#endif
             VkShaderModule vsModule = VertexModule(vs);
             if (!vsModule)
                 return VK_NULL_HANDLE;
@@ -4186,8 +4630,15 @@ namespace gpu::renderer
                     outputs |= 1u << i;
             uint32_t psRegs = std::min(16u, ps.info.registerCount);
             uint32_t inputs = vs.info.interpolatorMask & ((1u << psRegs) - 1);
+#ifdef __ANDROID__
+            // (NFSMW_BLOOM_HALF: bit kSlotBits of the bloom mask, the slots read through H.)
             VkShaderModule psModule = PixelVariant(ps, outputs, inputs, (key.raster >> 5) & 1, gpu::sharp_ui::Mode(key.pad & 3), (key.pad >> 2) & 3,
-                (key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1), (key.pad >> 4) & 1);
+                ((key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1)) | (((key.pad >> 13) & 1u) << gpu::bloom::kSlotBits), (key.pad >> 4) & 1,
+                (key.pad >> kPipelineMotionShift) & 0x1F);
+#else
+            VkShaderModule psModule = PixelVariant(ps, outputs, inputs, (key.raster >> 5) & 1, gpu::sharp_ui::Mode(key.pad & 3), (key.pad >> 2) & 3,
+                (key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1), (key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x1F);
+#endif
             if (!psModule)
                 return VK_NULL_HANDLE;
             stages[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -4308,13 +4759,16 @@ namespace gpu::renderer
         // traffic car streaming in mid-race froze it for 2 s. The command
         // processor waits briefly (NFSMW_PIPELINE_WAIT_US a frame, default
         // 3000: disk cache hits make it), then skips the draw until it is
-        // ready, as Xenia does. For 2 s after a loading screen (a frame of
-        // under 64 draws) it waits in full, so scene setup, including
-        // anything the game renders once, is drawn exactly.
+        // ready, as Xenia does. For 2 s after a loading screen it waits in
+        // full, so scene setup, including anything the game renders once, is
+        // drawn exactly: gpu/pipeline_wait.h has the rule
+        // (NFSMW_LOADING_DRAWS=64: as before v0.2.9, tests).
         // NFSMW_PIPELINE_THREADS=<n> (default: a third of the cores, at most
         // 4; 0 compiles on the command processor). Settings > Advanced >
         // Asynchronous Shaders off (NFSMW_ASYNC_PIPELINES=0): always wait.
         // NFSMW_PIPELINE_LOG=1 logs each pipeline's timing.
+        // NFSMW_PIPELINE_DELAY_MS=<n>: each takes that much longer (tests: a
+        // slow driver's waits, and their note, on a fast device).
         struct PendingPipeline
         {
             std::mutex mutex;
@@ -4332,14 +4786,16 @@ namespace gpu::renderer
                 return uint32_t(std::atoi(v));
             return std::clamp(std::thread::hardware_concurrency() / 3, 1u, 4u);
         }();
-        const int64_t s_pipelineWaitUs = [] { const char* v = std::getenv("NFSMW_PIPELINE_WAIT_US"); return v ? int64_t(std::atoll(v)) : 3000; }();
+        gpu::pipeline_wait::Rule s_pipelineWait{
+            [] { const char* v = std::getenv("NFSMW_PIPELINE_WAIT_US"); return v ? int64_t(std::atoll(v)) : gpu::pipeline_wait::kFrameUs; }(),
+            [] { const char* v = std::getenv("NFSMW_LOADING_DRAWS"); return v ? uint64_t(std::atoll(v)) : gpu::pipeline_wait::kLoadingDraws; }() };
         const bool s_logPipelines = std::getenv("NFSMW_PIPELINE_LOG") != nullptr;
-        uint64_t s_drawsAtSwap = 0, s_waitPipelinesUntil = 120;  // boot: wait in full
+        const int s_pipelineDelayMs = [] { const char* v = std::getenv("NFSMW_PIPELINE_DELAY_MS"); return v ? std::atoi(v) : 0; }();
+        uint64_t s_drawsAtSwap = 0;
         const uint32_t s_shadowExp = [] { const char* v = std::getenv("NFSMW_SHADOW_EXP"); return v ? uint32_t(std::atoi(v)) : 0u; }();
         const bool s_shadowExpAlt = [] { const char* v = std::getenv("NFSMW_SHADOW_EXP_ALT"); return v && v[0] == '1'; }();
         bool ShadowExpOn(uint32_t bit) { return (s_shadowExp & bit) && (!s_shadowExpAlt || s_frame / 120 % 2 == 1); }
         uint32_t s_pipelineSkips = 0;         // draws skipped this frame, their pipeline not ready
-        int64_t s_pipelineWaitLeftUs = 0;     // this frame's wait budget left
 
         std::mutex s_compileMutex;
         std::condition_variable s_compileCv;
@@ -4372,6 +4828,24 @@ namespace gpu::renderer
             }
         }
 
+        // The note while the picture stands still for pipelines
+        // (gpu/pipeline_wait.h: Note), a toast: the presenter draws it over
+        // the last picture, which it shows again meanwhile.
+        constexpr const char* kPreparingNote = "Preparing graphics for the first time. This can take a few seconds.";
+        gpu::pipeline_wait::Note s_preparingNote;
+        int64_t s_fullWaitUs = 0;             // this frame's waits in full
+
+        void PreparingNote(int64_t waitedUs)
+        {
+            const bool up = s_preparingNote.Up();
+            if (!s_preparingNote.Waiting(waitedUs, SteadyNs() / 1000))
+                return;
+            if (!up)
+                fprintf(stderr, "[pipelines] frame %llu has waited %.1f s for its pipelines: note \"%s\"\n", (unsigned long long)s_frame,
+                    double(waitedUs) / 1e6, kPreparingNote);
+            ui::Toast(kPreparingNote, double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);
+        }
+
         // The pipeline for `key`; VK_NULL_HANDLE with `pending` set while a
         // worker still compiles it (the caller skips the draw).
         VkPipeline GetPipeline(const PipelineKey& key, VkPipelineLayout layout, bool& pending)
@@ -4401,6 +4875,8 @@ namespace gpu::renderer
                 Shader* ps = s_shaders[key.ps].get();
                 auto build = [job, key, layout, vs, ps] {
                     auto start = std::chrono::steady_clock::now();
+                    if (s_pipelineDelayMs > 0)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(s_pipelineDelayMs));
                     VkPipeline pipeline = BuildPipeline(key, layout, *vs, *ps);
                     // Progress for the hang watchdog: a cold cache's compiles
                     // can hold a frame for 20 s on a slow driver (Windows).
@@ -4439,18 +4915,21 @@ namespace gpu::renderer
                 // Waits share one budget a frame (cache hits make it); once it
                 // is spent, draws just check. A per-draw wait made a pipeline
                 // used by 13 draws cost 47 ms a frame while it compiled.
-                if (!settings::GetBool(settings::Id::AsyncShaders) || s_frame < s_waitPipelinesUntil)
-                    job->cv.wait(lock, [&] { return job->done; });
+                const int64_t budget = settings::GetBool(settings::Id::AsyncShaders) ? s_pipelineWait.BudgetUs(s_frame, job->outlasted) : -1;
+                if (budget < 0)
+                {
+                    const int64_t from = SteadyNs() / 1000 - s_fullWaitUs;
+                    while (!job->cv.wait_for(lock, std::chrono::milliseconds(250), [&] { return job->done; }))
+                        PreparingNote(SteadyNs() / 1000 - from);
+                    s_fullWaitUs = SteadyNs() / 1000 - from;
+                    PreparingNote(s_fullWaitUs);
+                }
                 else
                 {
-                    // The budget catches compiles that finish within a few
-                    // milliseconds (cache hits); one that outlasted it once is
-                    // only checked afterwards, not waited for every frame
-                    // (that cost 3 ms a frame for as long as it compiled).
                     auto start = std::chrono::steady_clock::now();
-                    int64_t budget = job->outlasted ? 0 : std::max<int64_t>(s_pipelineWaitLeftUs, 0);
                     bool ready = job->cv.wait_for(lock, std::chrono::microseconds(budget), [&] { return job->done; });
-                    s_pipelineWaitLeftUs -= std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+                    s_pipelineWait.Waited(
+                        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
                     if (!ready && budget > 0)
                         job->outlasted = true;
                     if (!ready)
@@ -4975,6 +5454,58 @@ namespace gpu::renderer
             uint32_t block;     // block width/height in texels
             uint32_t convert;   // 0 copy; 1 565, 2 1555, 3 4444 -> RGBA8; 4 24_8 -> R32F
         };
+
+#ifdef __ANDROID__
+        // Android: convert 5 BC1, 6 BC2, 7 BC3 -> RGBA8, 8 BC5 -> RG8, the
+        // kConvert of a BC format the device can't sample (Mali and most
+        // phone GPUs have no textureCompressionBC): the untile decodes its
+        // blocks (gpu/bc_decode_glsl.h). 0: sampled as BC, copied as is.
+        constexpr uint32_t kConvertBc1 = 5, kConvertBc2 = 6, kConvertBc3 = 7, kConvertBc5 = 8;
+        bool IsBcDecode(uint32_t convert) { return convert >= kConvertBc1 && convert <= kConvertBc5; }
+        // NFSMW_BC_DECODE=1 decodes even where the device has BC (to test
+        // the decode on a GPU that has it), 0 never (the BC image then fails).
+        const int s_bcDecodeEnv = [] { const char* v = std::getenv("NFSMW_BC_DECODE"); return v ? (v[0] == '1' ? 1 : 0) : -1; }();
+        // The untile shader had no place for the decode (CreateUntilePipeline).
+        bool s_bcSpliceMissing = false;
+        // The device samples `format` (with linear filtering) from an
+        // optimal-tiling image: once a format, logged the first time.
+        bool BcSampled(VkFormat format)
+        {
+            static std::unordered_map<VkFormat, bool> s_known;
+            auto [it, fresh] = s_known.try_emplace(format, false);
+            if (fresh)
+            {
+                VkFormatProperties fp{};
+                vkGetPhysicalDeviceFormatProperties(s_vk->physical, format, &fp);
+                constexpr VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                    VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+                it->second = (fp.optimalTilingFeatures & need) == need;
+                if (!it->second)
+                    fprintf(stderr, "[renderer] BC format %d can't be sampled on this GPU (features 0x%x): decoded to %s as it's untiled\n",
+                        int(format), unsigned(fp.optimalTilingFeatures), format == VK_FORMAT_BC5_UNORM_BLOCK ? "RG8" : "RGBA8");
+            }
+            return it->second;
+        }
+
+        // fi for a BC format becomes the decoded one where the device
+        // can't sample it (block and guest bytes per block unchanged: the
+        // untile still walks the guest's 4x4 blocks).
+        void BcDecode(TextureFormatInfo& fi)
+        {
+            uint32_t convert = fi.vk == VK_FORMAT_BC1_RGBA_UNORM_BLOCK ? kConvertBc1
+                : fi.vk == VK_FORMAT_BC2_UNORM_BLOCK ? kConvertBc2
+                : fi.vk == VK_FORMAT_BC3_UNORM_BLOCK ? kConvertBc3
+                : fi.vk == VK_FORMAT_BC5_UNORM_BLOCK ? kConvertBc5 : 0;
+            if (!convert || s_bcSpliceMissing || s_bcDecodeEnv == 0 || (s_bcDecodeEnv != 1 && BcSampled(fi.vk)))
+                return;
+            fi.vk = convert == kConvertBc5 ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+            fi.convert = convert;
+        }
+
+        // Staging for a decoded BC texture (its rows are texel rows: 4 a
+        // block row): words a texel row, and texel rows.
+        uint32_t BcRowWords(uint32_t convert, uint32_t blocksWide) { return convert == kConvertBc5 ? blocksWide * 2 : blocksWide * 4; }
+#endif
 
         bool GetTextureFormat(uint32_t f, TextureFormatInfo& out)
         {
@@ -6064,6 +6595,9 @@ void main()
                 LogOnce(0x3000 + format, "texture format %u not implemented", format);
                 return dummy;
             }
+#ifdef __ANDROID__
+            BcDecode(fi);
+#endif
             if (f.base_address == 0)
             {
                 LogOnce(0x2100, "texture without a base level (mips only)");
@@ -6357,7 +6891,19 @@ void main()
                     if (mipSize)
                         EnsureShadow(mipBase, mipSize);
                     uint32_t outBpbLog2 = fi.convert == 0 ? fi.bpbLog2 : 2;
+#ifdef __ANDROID__
+                    const bool bcDecode = IsBcDecode(fi.convert);
+                    const uint32_t stagingRows = bcDecode ? bh * 4 : bh;  // texel rows of a decoded BC texture
+#endif
                     uint32_t rowWords, rowTexels;
+#ifdef __ANDROID__
+                    if (bcDecode)
+                    {
+                        rowWords = BcRowWords(fi.convert, bw);
+                        rowTexels = bw * 4;
+                    }
+                    else
+#endif
                     if (fi.convert != 0 || fi.bpbLog2 >= 2)
                     {
                         rowWords = (bw << outBpbLog2) / 4;
@@ -6396,7 +6942,11 @@ void main()
                             SubmitIfStarving();
                             continue;
                         }
+#ifdef __ANDROID__
+                        VkDeviceSize staging = RingAllocate(VkDeviceSize(rowWords) * 4 * stagingRows);
+#else
                         VkDeviceSize staging = RingAllocate(VkDeviceSize(rowWords) * 4 * bh);
+#endif
                         if (staging == ~VkDeviceSize(0))
                         {
                             LogOnce(0x2200, "texture %ux%u format %u is too large for a staging slot", width, height, format);
@@ -6450,6 +7000,14 @@ void main()
                         uint32_t levelOffX, levelOffY;
                         mips.PackedOffset(level, levelOffX, levelOffY);
                         uint32_t levelRowWords, levelRowTexels;
+#ifdef __ANDROID__
+                        if (bcDecode)
+                        {
+                            levelRowWords = BcRowWords(fi.convert, lbw);
+                            levelRowTexels = lbw * 4;
+                        }
+                        else
+#endif
                         if (fi.convert != 0 || fi.bpbLog2 >= 2)
                         {
                             levelRowWords = (lbw << outBpbLog2) / 4;
@@ -6463,7 +7021,11 @@ void main()
                         }
                         for (uint32_t layer = 0; layer < layers; layer++)
                         {
+#ifdef __ANDROID__
+                            VkDeviceSize staging = RingAllocate(VkDeviceSize(levelRowWords) * 4 * (bcDecode ? lbh * 4 : lbh));
+#else
                             VkDeviceSize staging = RingAllocate(VkDeviceSize(levelRowWords) * 4 * lbh);
+#endif
                             if (staging == ~VkDeviceSize(0))
                                 break;
                             EndPass();
@@ -7226,30 +7788,33 @@ void main()
             return int32_t(v + (v < 0 ? -0.5f : 0.5f));
         }
 
+        // What a depth clear writes to a target of this format (RB_DEPTH_CLEAR).
+        VkClearDepthStencilValue DepthClearValue(uint32_t format)
+        {
+            uint32_t v = s_regs[XE_GPU_REG_RB_DEPTH_CLEAR];
+            float depth;
+            if (xenos::DepthRenderTargetFormat(format) == xenos::DepthRenderTargetFormat::kD24FS8)
+            {
+                // 20e4 float: 4-bit exponent (bias 15), 20-bit mantissa.
+                uint32_t f24 = v >> 8;
+                uint32_t e = f24 >> 20, m = f24 & 0xFFFFF;
+                depth = e == 0 ? std::ldexp(float(m), -34) : std::ldexp(1.0f + float(m) / 1048576.0f, int(e) - 15);
+            }
+            else
+            {
+                depth = float(v >> 8) / 16777215.0f;
+            }
+            return { std::clamp(depth, 0.0f, 1.0f), v & 0xFF };
+        }
+
         // Clear a rectangle of a target (resolve with clear enabled).
         void ClearRect(RenderTarget* rt, const Rect& r)
         {
             VkClearAttachment ca{};
             if (rt->depth)
             {
-                uint32_t v = s_regs[XE_GPU_REG_RB_DEPTH_CLEAR];
                 ca.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-                float depth;
-                if (xenos::DepthRenderTargetFormat(rt->format) == xenos::DepthRenderTargetFormat::kD24FS8)
-                {
-                    // 20e4 float: 4-bit exponent (bias 15), 20-bit mantissa.
-                    uint32_t f24 = v >> 8;
-                    uint32_t e = f24 >> 20, m = f24 & 0xFFFFF;
-                    depth = e == 0 ? std::ldexp(float(m), -34) : std::ldexp(1.0f + float(m) / 1048576.0f, int(e) - 15);
-                }
-                else
-                {
-                    depth = float(v >> 8) / 16777215.0f;
-                }
-                ca.clearValue.depthStencil = { std::clamp(depth, 0.0f, 1.0f), v & 0xFF };
-#ifdef _WIN32
-                s_lastDepthClear[rt->base] = ca.clearValue.depthStencil;  // (see s_lastDepthClear)
-#endif
+                ca.clearValue.depthStencil = DepthClearValue(rt->format);
             }
             else
             {
@@ -7582,7 +8147,12 @@ void main()
         // apart, the same clock and watts, one run of 5 with 9 [hitch] lines
         // at its heaviest moment; 0 texels differ in 16,940 resolves
         // (measured 2026-11-28; the LCD Deck not measured, the same APU family
-        // and driver). The Steam Machine (RADV, no gain measured), other Linux
+        // and driver). And on an Intel integrated GPU, as on Windows (the
+        // presenter's integratedGpuDefaults; GitHub #121: with the shadow
+        // map's copy and the five pass toggles, the second shadow-depth
+        // resolve 0.81-0.84 -> ~0.005 ms and GPU executing -1.3 to -2.6 ms a
+        // race frame on an Arrow Lake laptop with ANV, no error or dropped
+        // resolve). The Steam Machine (RADV, no gain measured), other Linux
         // machines and drivers: off until measured there.
         // NFSMW_SHADOW_VERIFY=1: each deferred resolve also runs (so the
         // texture's own image holds the resolve's texels) and a compute pass
@@ -7596,15 +8166,15 @@ void main()
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
         // Off until the device is known: ShadowDeferForDevice (Initialize,
-        // before the first frame) turns it on with Turnip or with RADV on a
-        // Steam Deck. The variable wins.
+        // before the first frame) turns it on with Turnip, with RADV on a
+        // Steam Deck, or on an Intel integrated GPU. The variable wins.
         int s_shadowDefer = gpu::ShadowDeferValue(std::getenv("NFSMW_SHADOW_DEFER"), kShadowDeferDefault);
-        void ShadowDeferForDevice(uint32_t driverId)
+        void ShadowDeferForDevice(uint32_t driverId, bool intelIntegrated)
         {
             const bool deck = video::ThisSteamDevice() == video::SteamDevice::Deck;
-            s_shadowDefer = gpu::ShadowDeferValue(std::getenv("NFSMW_SHADOW_DEFER"), gpu::ShadowDeferDefault(driverId, deck));
+            s_shadowDefer = gpu::ShadowDeferValue(std::getenv("NFSMW_SHADOW_DEFER"), gpu::ShadowDeferDefault(driverId, deck, intelIntegrated));
             fprintf(stderr, "[renderer] shadow defer %s (%s; NFSMW_SHADOW_DEFER overrides)\n",
-                s_shadowDefer == 2 ? "alt" : s_shadowDefer ? "on" : "off", gpu::ShadowDeferWhy(driverId, deck));
+                s_shadowDefer == 2 ? "alt" : s_shadowDefer ? "on" : "off", gpu::ShadowDeferWhy(driverId, deck, intelIntegrated));
         }
 #else
         const int s_shadowDefer = [] {
@@ -7652,10 +8222,12 @@ void main()
         // in the race's HIGH scene -1.33 ms GPU executing and +0.96 fps, 5
         // runs an arm with their ranges apart, no added hitches, the copy
         // check 0 depth and 0 stencil texels differ in 3,284 copies; the LOW
-        // scene not measured (a ThinkPad T14, 2026-11-28). Off
-        // everywhere else (on an M1 Pro the copy cost what the resolve did;
-        // Linux, Intel's included, unmeasured). The variable wins.
-#ifdef _WIN32
+        // scene not measured (a ThinkPad T14, 2026-11-28). On desktop Linux
+        // the same on an Intel integrated GPU (GitHub #121: an Arrow Lake
+        // laptop with ANV, with deferred shadow resolves and the five pass
+        // toggles). Off everywhere else (on an M1 Pro the copy cost what the
+        // resolve did; other Linux GPUs unmeasured). The variable wins.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         bool s_shadowCopy = gpu::ShadowCopyOn(std::getenv("NFSMW_SHADOW_COPY"), false);
 #else
         const bool s_shadowCopy = [] { const char* v = std::getenv("NFSMW_SHADOW_COPY"); return v && v[0] == '1'; }();
@@ -7957,6 +8529,62 @@ void main()
                 FreshTargetImage(*rt);
                 return;
             case gpu::shadow_lend::TargetWrite::kRunDeferred:
+#ifdef __ANDROID__
+                // NFSMW_SHADOW_CARRY: the target goes on in a fresh image with
+                // the stencil copied; BeginPass's first draw writes the depth.
+                if (gpu::tiler::LevelAt(s_shadowCarry, s_tilerFrame) && !s_shadowCopy && !directShadowSnapshot)
+                {
+                    if (s_carry.areaWhole && rt->depth && rt->vkFormat == VK_FORMAT_D32_SFLOAT_S8_UINT && !rt->msImage.image &&
+                        !s_shadowVerify && !s_uaVerify && ShadowCarryReady())
+                    {
+                        std::shared_ptr<PooledDepth> old = rt->shared;
+                        FreshTargetImage(*rt);
+                        FullBarrier();
+                        VkImageCopy region{};
+                        region.srcSubresource = { VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1 };
+                        region.dstSubresource = region.srcSubresource;
+                        region.extent = { rt->width, rt->height, 1 };
+                        StepBegin(gpu::markers::Kind::Copy, "NFSMW_SHADOW_CARRY: a lent depth target's stencil (base %u pitch %u, %ux%u) copied into a "
+                            "fresh image", rt->base, rt->pitch, rt->width, rt->height);
+                        vkCmdCopyImage(s_cmd, old->image.image, VK_IMAGE_LAYOUT_GENERAL, rt->image.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+                        FullBarrier();
+                        s_carry.carried++;
+                        if (s_carry.verify)
+                        {
+                            // NFSMW_SHADOW_CARRY_VERIFY=1: the depth carried by a
+                            // pass of its own, then the image compared with the
+                            // lent one texel by texel (ShadowCopyVerify: the
+                            // depth's bits, the stencil); the pass then loads it.
+                            VkRenderingAttachmentInfoKHR none[4]{};
+                            for (auto& c : none)
+                                c.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR;
+                            VkRenderingAttachmentInfoKHR d{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR };
+                            d.imageView = rt->image.view;
+                            d.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                            d.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                            d.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                            VkRenderingAttachmentInfoKHR sten = d;
+                            sten.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                            VkRenderingInfoKHR ri{ VK_STRUCTURE_TYPE_RENDERING_INFO_KHR };
+                            ri.renderArea = { { 0, 0 }, { rt->width, rt->height } };
+                            ri.layerCount = 1;
+                            ri.colorAttachmentCount = 4;
+                            ri.pColorAttachments = none;
+                            ri.pDepthAttachment = &d;
+                            ri.pStencilAttachment = &sten;
+                            s_vk->cmdBeginRendering(s_cmd, &ri);
+                            ShadowCarryDraw(*old, rt->width, rt->height);
+                            s_vk->cmdEndRendering(s_cmd);
+                            FullBarrier();
+                            ShadowCopyVerify(*old, *rt->shared);
+                            return;
+                        }
+                        s_carry.from = std::move(old);
+                        return;
+                    }
+                    s_carry.refused++;
+                }
+#endif
                 if (s_shadowCopy || directShadowSnapshot)
                 {
                     // NFSMW_SHADOW_COPY=1: the target goes on in a copy of
@@ -8283,6 +8911,9 @@ void main()
 
         void Resolve()
         {
+#ifdef __ANDROID__
+            gpu::cptune::Release();  // NFSMW_CP_COPY_REUSE: memory a resolve writes
+#endif
             s_stats.resolves++;
             auto copyControl = Reg<reg::RB_COPY_CONTROL>();
             auto surfaceInfo = Reg<reg::RB_SURFACE_INFO>();
@@ -8399,6 +9030,11 @@ void main()
             {
                 auto [extentStart, extentEnd] = ResolveExtent(r, (destPitch.copy_dest_pitch + 31) & ~31u, ResolveBppLog2(format));
                 uint32_t rangeBase = (destBase & 0x1FFFFFFF) + extentStart, rangeBytes = extentEnd - extentStart;
+#ifdef __ANDROID__
+                if (s_cubePairs.now && source->cube && !depthSource && extentStart == 0)  // NFSMW_CUBE_PAIRS: a face (from its tile 0)
+                    s_cubePairs.faces.push_back({ rangeBase, rangeBytes, (destPitch.copy_dest_pitch + 31) & ~31u, uint32_t(r.x1),
+                        uint32_t(r.y1), s_regs[XE_GPU_REG_RB_COPY_DEST_INFO] });
+#endif
                 // A deferred resolve's guest bytes this one writes: the same
                 // resolve again rewrites them all (nothing to run); any other
                 // overlap runs it first, in order.
@@ -9079,6 +9715,15 @@ void main()
                 }
             }
 
+            // (Which tiles, before the shift: each of a frame's tiles clears
+            // the same ones.)
+            if (copyControl.depth_clear_enable)
+            {
+                auto di = Reg<reg::RB_DEPTH_INFO>();
+                const VkClearDepthStencilValue v = DepthClearValue(uint32_t(di.depth_format));
+                s_depthClears.Record(gpu::edram::DepthTiles(di.depth_base, pitch, uint32_t(surfaceInfo.msaa_samples), r.y0, r.y1), v.depth,
+                    v.stencil);
+            }
             // Clears (in host target coordinates, see TileShift).
             {
                 auto [shiftX, shiftY] = TileShift();
@@ -9793,7 +10438,6 @@ void main()
             width = height = 0;
         }
 
-#ifdef _WIN32
         // (See BlackCheck.) Per 8x8 group, then one atomic add per group that
         // saw any light.
         const char* kBlackProbeGlsl = R"(#version 460
@@ -9841,7 +10485,7 @@ void main()
             CreateComputePipeline(kBlackProbeGlsl, b, 2, 3 * sizeof(uint32_t), s_black.setLayout, s_black.layout, s_black.pipeline);
             s_black.start = std::chrono::steady_clock::now();
             s_black.on = true;
-            fprintf(stderr, "[black] NFSMW_BLACK_CHECK: every present's front image is checked; an all-zero one is logged as [black]\n");
+            fprintf(stderr, "[black] NFSMW_BLACK_CHECK: every present's front image is checked; an all-zero or suddenly dark one is logged as [black]\n");
         }
 
         // After the front pass wrote `front` (and a full barrier), before the
@@ -9872,6 +10516,7 @@ void main()
             Submission& sub = s_submissions[s_slot];
             sub.blackEntry = int32_t(entry);
             sub.blackFrame = s_frame;
+            sub.blackTexels = width * height;
             sub.blackSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_black.start).count();
             sub.blackDraws = uint32_t(s_stats.draws - s_black.drawsAt);
             sub.blackWaiting = s_pipelineSkips;  // (this frame's: OnSwap, which resets it, comes after the present)
@@ -9879,10 +10524,21 @@ void main()
             s_black.drawsAt = s_stats.draws;
             s_black.resolvesAt = s_stats.resolves;
         }
-#endif
 
         void CreateUntilePipeline()
         {
+#ifdef __ANDROID__
+            // The untile with the BC decode spliced in (gpu/bc_decode_glsl.h),
+            // for BC formats this GPU can't sample (BcDecode). It shadows the
+            // shared text for the two pipelines below.
+            const std::string untileBc = gpu::SpliceBcDecode(kUntileGlsl);
+            if (untileBc.empty())
+            {
+                s_bcSpliceMissing = true;
+                fprintf(stderr, "[renderer] the untile shader has no place for the BC decode: BC textures are copied as they are\n");
+            }
+            const char* kUntileGlsl = untileBc.empty() ? gpu::renderer::kUntileGlsl : untileBc.c_str();
+#endif
             VkDescriptorSetLayoutBinding b[2] = {
                 { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
                 { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
@@ -10230,6 +10886,9 @@ void main()
                     static_cast<volatile uint8_t*>(p)[offset] = 0;
             double prefaultMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prefaultStart).count();
             writewatch::EnableShadow(static_cast<uint8_t*>(p));
+#ifdef __ANDROID__
+            s_shadowCopyHost = static_cast<uint8_t*>(p);  // NFSMW_CP_STATIC_VERTICES_VERIFY
+#endif
             s_shadowMode = true;
             s_shadowInVram = (s_memProps.memoryTypes[c.type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
             fprintf(stderr, "[renderer] guest memory: GPU copy in %s (memory type %u, flags %X), updated from the write watch%s\n",
@@ -10363,6 +11022,11 @@ void main()
 
         void CreateRing()
         {
+#ifdef __ANDROID__
+            if (s_ringSlot.level)
+                fprintf(stderr, "[tiler] NFSMW_RING_SLOT: the upload ring's %u slots %llu MB each (%llu MB)%s\n", kSlots,
+                    (unsigned long long)(kSlotSize >> 20), (unsigned long long)(kRingSize >> 20), s_ringSlot.alt ? ", filled to 16 MB in alt's off windows" : "");
+#endif
             VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
             bci.size = kRingSize;
             bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -10766,6 +11430,10 @@ void main()
             using gpu::cube_aa::Mode;
             static const Mode order[3] = { Mode::Off, Mode::Supersample, Mode::Msaa };
             Mode mode = order[frame / 120 % 3];
+#ifdef __ANDROID__
+            if (s_cubePairs.now)
+                mode = s_cubePairs.mode;  // NFSMW_CUBE_PAIRS: this frame's
+#endif
             if (mode == Mode::Msaa && !s_cubeAAMsaaOk)
                 mode = Mode::Off;
             const auto start = std::chrono::steady_clock::now();
@@ -10908,6 +11576,8 @@ void main()
                 if (mips != s_loadMips)
                     ApplyMipmaps(mips);
             }
+            const int32_t blurSetting = settings::GetInt(settings::Id::MotionBlur);
+            s_motionBlurSetting = blurSetting;
             UpdateShadowResolution();
             UpdateShadowEdges();
             if (s_scaleFixed)
@@ -11031,12 +11701,13 @@ void main()
             lastStores = stores;
         }
 
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         // Fewer and lighter passes on an Intel integrated GPU (see
-        // kFewerPasses): the values the initializers above give with both on,
-        // for each variable not set, and what is derived from them; but the
-        // pass barrier stays at level 0 there (see s_passBarrierLevel). And
-        // the deferred shadow map's copy (see s_shadowCopy).
+        // kFewerPasses), on Windows and desktop Linux: the values the
+        // initializers above give with both on, for each variable not set,
+        // and what is derived from them; but the pass barrier stays at level
+        // 0 there (see s_passBarrierLevel). And the deferred shadow map's copy
+        // (see s_shadowCopy).
         void PassDefaultsForDevice()
         {
             if (!s_vk->integratedGpuDefaults)
@@ -11071,14 +11742,14 @@ void main()
             return false;
         s_dev = s_vk->device;
         s_regs = regs;
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         PassDefaultsForDevice();  // before anything reads them
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
         {
             VkPhysicalDeviceProperties props;
             vkGetPhysicalDeviceProperties(s_vk->physical, &props);
-            ShadowDeferForDevice(DriverId(props));  // before the first frame
+            ShadowDeferForDevice(DriverId(props), s_vk->integratedGpuDefaults);  // before the first frame
         }
 #endif
         {
@@ -11219,9 +11890,7 @@ void main()
             CreateComputePipeline(kFrontGlsl, bindings.data(), uint32_t(bindings.size()), 14 * sizeof(uint32_t), s_frontSetLayout,
                 s_frontLayout, s_frontPipeline);
         }
-#ifdef _WIN32
         CreateBlackCheck();
-#endif
         Flush();
         fprintf(stderr, "[renderer] ready: guest physical memory %s (%llu MB)\n",
             !s_shadowMode ? "imported" : s_shadowInVram ? "copied for the GPU, in VRAM" : "copied for the GPU, in host memory",
@@ -11602,6 +12271,262 @@ void main()
         }
     }
 
+#ifdef __ANDROID__
+    namespace
+    {
+        // NFSMW_BLOOM_HALF (gpu/tiler_passes.h; Android, on by default; =0 off):
+        // NFSMW_BLOOM=fill's first pass reads each tap's 4x4 scene texels as
+        // one bilinear read of H, a half-size image of the scene's 2x2 means
+        // with a texel more on each side, made from the bound scene view by
+        // one compute pass just before the draw (why that is the same 16
+        // texels with the same weights: gpu::tiler::HalfApplies). H holds
+        // 32-bit floats, so the means aren't rounded: the result differs from
+        // the four reads' only in the order of the sums. 16 reads a chain
+        // pixel instead of 64.
+        // =2 (a measurement): H in 16-bit floats (gpu::tiler::HalfFloat16).
+        const gpu::tiler::Switch s_bloomHalf = gpu::tiler::SwitchFromEnv("NFSMW_BLOOM_HALF", gpu::tiler::kBloomHalfDefault);
+        struct BloomHalfState
+        {
+            struct Kind
+            {
+                Image image;
+                uint32_t width = 0, height = 0;  // H's
+                VkPipeline pipeline = VK_NULL_HANDLE;
+                VkPipelineLayout layout = VK_NULL_HANDLE;
+                VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+            } kinds[2];                          // 32-bit, 16-bit floats
+            VkSampler sampler = VK_NULL_HANDLE;  // linear, clamp to edge, the base level: H's reads, and the build's
+            uint64_t builds = 0, refused = 0;    // the [tiler] line's
+            // NFSMW_BLOOM_HALF_VERIFY=1 (gpu::tiler::HalfVerifyGlsl): each build's taps compared on the GPU.
+            const bool verify = [] { const char* v = std::getenv("NFSMW_BLOOM_HALF_VERIFY"); return v && v[0] == '1'; }();
+            VkPipeline verifyPipeline = VK_NULL_HANDLE;
+            VkPipelineLayout verifyLayout = VK_NULL_HANDLE;
+            VkDescriptorSetLayout verifySetLayout = VK_NULL_HANDLE;
+            VkBuffer verifyBuffer = VK_NULL_HANDLE;
+            VkDeviceMemory verifyMemory = VK_NULL_HANDLE;
+            volatile uint32_t* verifyCounts = nullptr;  // (GPU) taps, differ, round differ, max |difference| bits
+            uint64_t verifyRuns = 0;
+        } s_half;
+
+        void BloomHalfVerify(const VkDescriptorImageInfo& scene, VkImageView half, uint32_t w, uint32_t h)
+        {
+            if (!s_half.verifyPipeline)
+            {
+                VkDescriptorSetLayoutBinding b[3] = {
+                    { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                };
+                CreateComputePipeline(gpu::tiler::HalfVerifyGlsl(), b, 3, 8, s_half.verifySetLayout, s_half.verifyLayout, s_half.verifyPipeline);
+                VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+                bci.size = 256;
+                bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                Check(vkCreateBuffer(s_dev, &bci, nullptr, &s_half.verifyBuffer), "vkCreateBuffer(bloom half verify)");
+                VkMemoryRequirements req;
+                vkGetBufferMemoryRequirements(s_dev, s_half.verifyBuffer, &req);
+                VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                Check(vkAllocateMemory(s_dev, &mai, nullptr, &s_half.verifyMemory), "vkAllocateMemory(bloom half verify)");
+                vkBindBufferMemory(s_dev, s_half.verifyBuffer, s_half.verifyMemory, 0);
+                void* map = nullptr;
+                Check(vkMapMemory(s_dev, s_half.verifyMemory, 0, VK_WHOLE_SIZE, 0, &map), "vkMapMemory(bloom half verify)");
+                memset(map, 0, 256);
+                s_half.verifyCounts = static_cast<volatile uint32_t*>(map);
+                fprintf(stderr, "[tiler] NFSMW_BLOOM_HALF_VERIFY: each half-size image's taps compared with fill's reads on the GPU\n");
+            }
+            VkDescriptorImageInfo hi{ s_half.sampler, half, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorBufferInfo bi{ s_half.verifyBuffer, 0, 16 };
+            VkWriteDescriptorSet wv[3] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &scene, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hi, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr },
+            };
+            const uint32_t size[2] = { std::max(w / 4, 1u), std::max(h / 4, 1u) };  // the first pass's (320x180 at 1x)
+            StepBegin(gpu::markers::Kind::Compute, "NFSMW_BLOOM_HALF_VERIFY: %ux%u pixels' taps read both ways", size[0], size[1]);
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_half.verifyPipeline);
+            s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_half.verifyLayout, 0, 3, wv);
+            vkCmdPushConstants(s_cmd, s_half.verifyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(size), size);
+            vkCmdDispatch(s_cmd, (size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+            s_half.verifyRuns++;
+        }
+
+        // Whether slot `n`'s fetch constant reads the scene as HalfApplies
+        // needs: the address modes GetSampler makes clamp to edge, linear
+        // filters, no mips loaded or none used, an even size.
+        bool BloomHalfSlot(uint32_t n)
+        {
+            xenos::xe_gpu_texture_fetch_t f;
+            memcpy(&f, &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + n * 6], sizeof(f));
+            auto toEdge = [](xenos::ClampMode m) {
+                return m != xenos::ClampMode::kRepeat && m != xenos::ClampMode::kMirroredRepeat && m != xenos::ClampMode::kClampToBorder &&
+                       m != xenos::ClampMode::kMirrorClampToBorder;
+            };
+            const bool baseOnly = f.mip_address == 0 || f.mip_max_level == 0 || f.mip_filter == xenos::TextureFilter::kBaseMap;
+            return f.dimension == xenos::DataDimension::k2DOrStacked && !f.stacked &&
+                   gpu::tiler::HalfApplies(toEdge(f.clamp_x), toEdge(f.clamp_y), f.mag_filter != xenos::TextureFilter::kPoint,
+                       f.min_filter != xenos::TextureFilter::kPoint, baseOnly, f.size_2d.width + 1, f.size_2d.height + 1);
+        }
+
+        // NFSMW_BLOOM_HALF on for this frame, and every slot of `mask` fit.
+        bool BloomHalfFor(uint32_t mask)
+        {
+            if (!gpu::tiler::LevelAt(s_bloomHalf, s_tilerFrame) || s_uaVerify || s_textureVerify || !s_textureCache->on)
+                return false;
+            for (uint32_t n = 0; n < gpu::bloom::kSlotBits; n++)
+                if (((mask >> n) & 1) && !BloomHalfSlot(n))
+                {
+                    s_half.refused++;
+                    return false;
+                }
+            return true;
+        }
+
+        // H made from `ii`'s view (the scene, as the draw would read it) and
+        // bound in its place. Between passes: no pass of this draw is open
+        // yet, and nothing of it is in the ring.
+        void BloomHalfBind(VkDescriptorImageInfo& ii, uint32_t slot)
+        {
+            // The scene's size: its cached texture's image, else the fetch
+            // constant's (the same at 1x).
+            const TextureCacheEntry& e = s_textureCache->slots[uint32_t(TexDim::k2D)][slot & 31];
+            uint32_t w, h;
+            if (e.texture && e.view == ii.imageView)
+            {
+                w = e.texture->width;
+                h = e.texture->height;
+            }
+            else
+            {
+                const uint32_t d2 = s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + slot * 6 + 2];
+                w = (d2 & 0x1FFF) + 1;
+                h = ((d2 >> 13) & 0x1FFF) + 1;
+            }
+            const uint32_t hw = gpu::tiler::HalfSize(w), hh = gpu::tiler::HalfSize(h);
+            const bool float16 = gpu::tiler::HalfFloat16(gpu::tiler::LevelAt(s_bloomHalf, s_tilerFrame));
+            BloomHalfState::Kind& k = s_half.kinds[float16 ? 1 : 0];
+            if (!s_half.sampler)
+            {
+                VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+                sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+                sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                sci.minLod = sci.maxLod = 0.0f;
+                Check(vkCreateSampler(s_dev, &sci, nullptr, &s_half.sampler), "vkCreateSampler(bloom half)");
+            }
+            if (!k.pipeline)
+            {
+                VkDescriptorSetLayoutBinding b[2] = {
+                    { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                };
+                const std::string glsl = gpu::tiler::HalfBuildGlsl(float16);
+                CreateComputePipeline(glsl.c_str(), b, 2, 2 * sizeof(int32_t), k.setLayout, k.layout, k.pipeline);
+                fprintf(stderr, "[tiler] NFSMW_BLOOM_HALF: the bloom's first pass reads the scene's 2x2 means (a %ux%u %s image)%s\n", hw, hh,
+                    float16 ? "RGBA16F" : "RGBA32F", s_bloomHalf.alt ? " in odd 120-frame windows (alt)" : "");
+            }
+            if (k.width != hw || k.height != hh)
+            {
+                // (Kept, never freed while the game runs: one image, ~3.7 MB at 1x, 1.9 in 16-bit floats.)
+                EndPass();
+                Begin();
+                k.image = CreateImage(VK_IMAGE_TYPE_2D, float16 ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT, { hw, hh, 1 }, 1,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT);
+                ToGeneral(k.image.image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+                k.width = hw;
+                k.height = hh;
+            }
+            EndPass();
+            Begin();
+            StepBegin(gpu::markers::Kind::Compute, "NFSMW_BLOOM_HALF: the scene's 2x2 means (%ux%u from %ux%u)", hw, hh, w, h);
+            // After what wrote the scene (a resolve, an upload) and the last
+            // reads of H (the previous draw's).
+            VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT |
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            VkDescriptorImageInfo in{ s_half.sampler, ii.imageView, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo out{ VK_NULL_HANDLE, k.image.view, VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet w2[2] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out, nullptr, nullptr },
+            };
+            const int32_t size[2] = { int32_t(hw), int32_t(hh) };
+            s_stateEpoch++;  // (compute shares the push constants)
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipeline);
+            s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.layout, 0, 2, w2);
+            vkCmdPushConstants(s_cmd, k.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(size), size);
+            vkCmdDispatch(s_cmd, (hw + 7) / 8, (hh + 7) / 8, 1);
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0, 1, &mb, 0, nullptr, 0, nullptr);
+            if (s_half.verify)
+                BloomHalfVerify(ii, k.image.view, w, h);
+            StepDone();
+            ii.imageView = k.image.view;
+            ii.sampler = s_half.sampler;
+            s_half.builds++;
+        }
+    }
+#endif
+
+#ifdef __ANDROID__
+    namespace
+    {
+        // NFSMW_CP_CONST_REUSE (gpu/cp_tune.h): the bytes a constants upload
+        // writes, built in cached memory the way Draw's upload writes them
+        // into the ring (each stage's slots, packed by its shader's layout or
+        // the whole file; the fetch, bool and loop constants; four zero
+        // vec4s), and the image of the last upload, to compare with.
+        struct ConstImage
+        {
+            alignas(64) uint8_t bytes[kConstantsSize];
+            uint32_t vsBytes = 0, psBytes = 0;  // each stage's written length
+        };
+        ConstImage s_constImage[2];
+        uint32_t s_constCur = 0;         // the image of the upload at s_lastConstantsOffset
+        bool s_constImageValid = false;  // ...while true (an upload the other way clears it)
+
+        void BuildConstImage(ConstImage& im, const Shader* packedVs, const Shader* packedPs)
+        {
+            auto stage = [&](const Shader* packed, uint32_t base) -> uint32_t {
+                const uint32_t* src = &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + base * 4];
+                if (!packed)
+                {
+                    memcpy(im.bytes + base * 16, src, 256 * 16);
+                    return 256 * 16;
+                }
+                uint32_t slot = 0;
+                for (uint32_t q = 0; q < 4; q++)
+                    for (uint64_t bits = packed->info.constUsed[q]; bits; bits &= bits - 1, slot++)
+                        memcpy(im.bytes + (base + slot) * 16, src + (q * 64 + uint32_t(__builtin_ctzll(bits))) * 4, 16);
+                return slot * 16;
+            };
+            im.vsBytes = stage(packedVs, 0);
+            im.psBytes = stage(packedPs, 256);
+            memcpy(im.bytes + 512 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], 48 * 16);
+            memcpy(im.bytes + 560 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], 2 * 16);
+            memcpy(im.bytes + 562 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 8 * 16);
+            memset(im.bytes + 570 * 16, 0, 4 * 16);
+        }
+
+        bool SameConstImage(const ConstImage& a, const ConstImage& b)
+        {
+            return a.vsBytes == b.vsBytes && a.psBytes == b.psBytes && memcmp(a.bytes, b.bytes, a.vsBytes) == 0 &&
+                memcmp(a.bytes + 256 * 16, b.bytes + 256 * 16, a.psBytes) == 0 && memcmp(a.bytes + 512 * 16, b.bytes + 512 * 16, 62 * 16) == 0;
+        }
+
+        void CopyConstImage(uint8_t* c, const ConstImage& im)
+        {
+            memcpy(c, im.bytes, im.vsBytes);
+            memcpy(c + 256 * 16, im.bytes + 256 * 16, im.psBytes);
+            memcpy(c + 512 * 16, im.bytes + 512 * 16, 62 * 16);
+        }
+    }
+#endif
+
     void Draw(uint32_t initiatorValue, uint32_t dmaBase, uint32_t dmaSizeValue)
     {
         if (!s_vk)
@@ -11611,6 +12536,36 @@ void main()
         auto edramMode = Reg<reg::RB_MODECONTROL>().edram_mode;
         if (edramMode == xenos::EdramMode::kCopy)
         {
+#ifdef __ANDROID__
+            // NFSMW_PASS_PROFILE on Android: a resolve is timed as a "pass"
+            // of its own (what ends the pass before it is then the
+            // profile's, not the resolve's).
+            if (s_profiling && s_passQueryNext + 2 <= 512)
+            {
+                EndPass();
+                Begin();
+                const uint32_t q = s_passQueryNext;
+                auto cc = Reg<reg::RB_COPY_CONTROL>();
+                auto si = Reg<reg::RB_SURFACE_INFO>();
+                char desc[160];
+                snprintf(desc, sizeof(desc), "RESOLVE %s pitch %u msaa %u -> %08X (dest pitch %u, info %08X)",
+                    cc.copy_src_select >= 4 ? "depth" : "color", uint32_t(si.surface_pitch), uint32_t(si.msaa_samples),
+                    s_regs[XE_GPU_REG_RB_COPY_DEST_BASE], s_regs[XE_GPU_REG_RB_COPY_DEST_PITCH] & 0x3FFF,
+                    s_regs[XE_GPU_REG_RB_COPY_DEST_INFO]);
+                vkCmdResetQueryPool(s_cmd, s_passQueries, q, 2);
+                vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_passQueries, q);
+                GapCounters now{ s_stats.resolves, s_stats.uploads, s_stats.submits, writewatch::GetGuardStats().uploadBytes };
+                s_passInfos.push_back({ desc + ProfileSubmitWhy(), 0, s_slot, q, uint32_t(now.resolves - s_gapLast.resolves),
+                    uint32_t(now.uploads - s_gapLast.uploads), uint32_t(now.submits - s_gapLast.submits), (now.shadowBytes - s_gapLast.shadowBytes) / 1024 });
+                s_gapLast = now;
+                s_passQueryNext += 2;
+                Resolve();
+                EndPass();
+                Begin();
+                vkCmdWriteTimestamp(s_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_passQueries, q + 1);
+                return;
+            }
+#endif
             Resolve();
             return;
         }
@@ -11959,6 +12914,19 @@ void main()
             else
             {
                 const uint16_t* p = reinterpret_cast<const uint16_t*>(s_sharedHost + (src.base & 0x1FFFFFFE));
+#ifdef __ANDROID__
+                if (gpu::cptune::g_on.neonIndices)  // NFSMW_CP_NEON_INDICES (gpu/cp_tune.h)
+                {
+                    indices16 = !gpu::cptune::HasU16(p, count, 0xFFFF);
+                    if (gpu::cptune::Verify())  // NFSMW_CP_VERIFY: the search the way it was
+                    {
+                        gpu::cptune::g_verify.choices++;
+                        if (indices16 != (std::find(p, p + count, uint16_t(0xFFFF)) == p + count))
+                            gpu::cptune::g_verify.choicesDiffer++;
+                    }
+                }
+                else
+#endif
                 indices16 = std::find(p, p + count, uint16_t(0xFFFF)) == p + count;  // byte order doesn't matter
             }
         }
@@ -12089,6 +13057,9 @@ void main()
         }
         // NFSMW_BLOOM=fill: the chain's first pass reads the scene through
         // the 4x4 box (the same bits: a shader is a combine or the first pass).
+#ifdef __ANDROID__
+        uint32_t bloomHalfSlots = 0;  // NFSMW_BLOOM_HALF: the slots read through H (BloomHalfBind)
+#endif
         if ((s_bloom & gpu::bloom::kFill) && !(key.pad & 0x1F) && color[0] && s_ps->hash == gpu::bloom::kDownsamplePs)
         {
             uint32_t fillMask = 0;
@@ -12102,6 +13073,15 @@ void main()
                         fillMask |= 1u << n;
                 }
             key.pad |= fillMask << 8;
+#ifdef __ANDROID__
+            // NFSMW_BLOOM_HALF: the same slots through H, a variant of its own
+            // (pipeline key bit 13), where every one of them may.
+            if (fillMask && BloomHalfFor(fillMask))
+            {
+                bloomHalfSlots = fillMask;
+                key.pad |= 1u << 13;
+            }
+#endif
         }
         if (s_bloomLog && color[0])
             for (uint32_t n = 0; n < 16; n++)
@@ -12127,6 +13107,11 @@ void main()
 
         if ((key.pad >> 2) & 3)
             layoutChoice = &GetUiMaskTextureLayout(*s_vs, *s_ps);
+
+        uint32_t motionVariant = s_motionBlurSetting != settings::kMotionBlurOriginal && FindShaderOverride(s_ps->hash)
+            ? (s_motionBlurSetting == settings::kMotionBlurOff ? kPipelineVariantMotionBlurOff : 0u)
+            : 0u;
+        key.pad |= motionVariant << kPipelineMotionShift;
         bool pipelinePending;
         VkPipeline pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending);
         if (pipelinePending && (key.pad & ~samplesBit))
@@ -12163,6 +13148,21 @@ void main()
             s_textureCache->generation++;
         }
         VkDescriptorImageInfo textureInfos[96];
+#ifdef __ANDROID__
+        // NFSMW_CP_TEXTURE_BITS (gpu/cp_tune.h): the same slots by their set
+        // bits, lowest first (the loop below visits all 96 numbers).
+        const bool textureBits = gpu::cptune::g_on.textureBits;
+        const uint32_t slotMasks[3] = { layout.vsMasks[0] | layout.psMasks[0], layout.vsMasks[1] | layout.psMasks[1],
+            layout.vsMasks[2] | layout.psMasks[2] };
+        if (textureBits)
+            gpu::cptune::ForEachSlot(slotMasks, [&](uint32_t d, uint32_t n) {
+                VkDescriptorImageInfo& ii = textureInfos[d * 32 + n];
+                ii = { s_sampler, s_dummy[d].view, VK_IMAGE_LAYOUT_GENERAL };
+                if (!(s_exp & 8))  // NFSMW_GPU_EXP bit 8: placeholders only (texture cost experiment)
+                    ii.imageView = GetTexture(n, d == 0 ? TexDim::k2D : d == 1 ? TexDim::k3D : TexDim::kCube, ii.sampler);
+            });
+        else
+#endif
         for (uint32_t d = 0; d < 3; d++)
             for (uint32_t n = 0; n < 32; n++)
             {
@@ -12173,6 +13173,15 @@ void main()
                 if (!(s_exp & 8))  // NFSMW_GPU_EXP bit 8: placeholders only (texture cost experiment)
                     ii.imageView = GetTexture(n, d == 0 ? TexDim::k2D : d == 1 ? TexDim::k3D : TexDim::kCube, ii.sampler);
             }
+#ifdef __ANDROID__
+        // NFSMW_BLOOM_HALF: H made from each such slot's scene view, bound in
+        // its place (the variant reads it; the plain pipeline taken while the
+        // variant compiles reads the scene as before).
+        if (bloomHalfSlots && ((key.pad >> 13) & 1))
+            for (uint32_t n = 0; n < gpu::bloom::kSlotBits; n++)
+                if (((bloomHalfSlots >> n) & 1) && (((layout.vsMasks[0] | layout.psMasks[0]) >> n) & 1))
+                    BloomHalfBind(textureInfos[n], n);
+#endif
 
         // Vertex data the guest may reuse before the GPU runs this draw (its
         // fences are published early, see g_eagerWrites): small ranges are
@@ -12187,6 +13196,16 @@ void main()
         SnapshotRange copies[4];
         uint32_t copyCount = 0;
         VkDeviceSize copyBytes = 0;
+#ifdef __ANDROID__
+        // NFSMW_CP_COPY_REUSE (gpu/cp_tune.h): each copy's ring offset when
+        // this submission holds the same range's copy with no release since
+        // (~0: copied now); copyBytes then counts only the new ones.
+        uint64_t reuseAt[4] = { ~uint64_t(0), ~uint64_t(0), ~uint64_t(0), ~uint64_t(0) };
+        uint32_t reusedCount = 0;
+        uint64_t reuseSubmission = 0;  // the submission the reused copies are in
+        const bool copyReuse = gpu::cptune::g_on.copyReuse;
+        const bool staticVertices = s_shadowMode && gpu::cptune::g_on.staticVertices;
+#endif
         if (g_eagerWrites || s_shadowMode)
         {
             constexpr uint32_t kSnapshotMax = 64 * 1024;
@@ -12252,6 +13271,63 @@ void main()
                     r = { newBase, newEnd - newBase };
                 }
             };
+#ifdef __ANDROID__
+            // NFSMW_CP_NARROW_COPIES (gpu/cp_tune.h): a small range the vertex
+            // shader fetches by vertex index copied as this draw's vertices
+            // only (narrow's rule, without its keeping static buffers whole: a
+            // copy is made either way). 16-bit indices found with NEON.
+            const bool narrowCopies = gpu::cptune::g_on.narrowCopies;
+            int64_t copyMin = -1, copyMax = -1;  // -2: unknown
+            auto narrowCopy = [&](Range& r, uint32_t constant) {
+                const auto& info = s_vs->info;
+                const uint32_t stride = info.vertexStride[constant] * 4u, extent = info.vertexExtent[constant] * 4u;
+                if (((info.vertexIndexOther[constant / 32] >> (constant % 32)) & 1) || stride == 0 || extent == 0)
+                    return;
+                if (copyMin == -1)
+                {
+                    copyMin = copyMax = -2;
+                    const uint32_t first = s_regs[XE_GPU_REG_VGT_INDX_OFFSET];
+                    if (src.indexed && !src.is32 && !restartEnabled && count && uint64_t(src.base) + uint64_t(count) * 2 <= kSharedSize)
+                    {
+                        uint32_t lo, hi;
+                        gpu::cptune::MinMaxU16(reinterpret_cast<const uint16_t*>(s_sharedHost + (src.base & 0x1FFFFFFE)), count,
+                            src.endian == 1 || src.endian == 2, lo, hi);
+                        copyMin = int64_t(lo) + first;
+                        copyMax = int64_t(hi) + first;
+                        if (gpu::cptune::Verify())  // NFSMW_CP_VERIFY: the lowest and highest index as Get() reads them
+                        {
+                            uint32_t wl = ~0u, wh = 0;
+                            for (uint32_t i = 0; i < count; i++)
+                            {
+                                const uint32_t v = src.Get(i);
+                                wl = std::min(wl, v);
+                                wh = std::max(wh, v);
+                            }
+                            gpu::cptune::g_verify.ranges++;
+                            if (wl != lo || wh != hi)
+                                gpu::cptune::g_verify.rangesDiffer++;
+                        }
+                    }
+                    else if (drawVertices())
+                    {
+                        copyMin = vertexMin;
+                        copyMax = vertexMax;
+                    }
+                }
+                if (copyMin < 0)
+                    return;
+                const uint64_t lo = uint64_t(copyMin) * stride, hi = uint64_t(copyMax) * stride + std::max(stride, extent);
+                if (lo >= r.size)
+                    return;
+                const uint32_t newBase = r.base + uint32_t(lo), newEnd = r.base + uint32_t(std::min<uint64_t>(hi, r.size));
+                if (newEnd > newBase && newEnd - newBase < r.size)
+                {
+                    gpu::cptune::g_narrowedCopies++;
+                    gpu::cptune::g_narrowedBytes += r.size - (newEnd - newBase);
+                    r = { newBase, newEnd - newBase };
+                }
+            };
+#endif
             for (const Shader* shader : { s_vs, s_ps })
                 for (uint32_t word = 0; word < 3; word++)
                     for (uint32_t bits = shader->info.vertexFetchConstants[word]; bits; bits &= bits - 1)
@@ -12262,11 +13338,64 @@ void main()
                         r.size = std::min<uint32_t>(r.size, uint32_t(kSharedSize) - r.base);
                         if (r.size > kSnapshotMax && shader == s_vs && NarrowVerticesOn())
                             narrow(r, constant);
+#ifdef __ANDROID__
+                        if (narrowCopies && r.size <= kSnapshotMax && r.size >= gpu::cptune::kNarrowCopyMin && shader == s_vs && g_eagerWrites)
+                            narrowCopy(r, constant);
+#endif
                         if (r.size == 0 || std::any_of(copies, copies + copyCount, [&](const Range& c) { return c.base == r.base && c.size == r.size; }))
                             continue;
                         if (g_eagerWrites && r.size <= kSnapshotMax && copyCount < 4 &&
                             !writewatch::GpuWritePending(r.base, r.size) && !writewatch::AnyGpuOwned(r.base, r.size))
                         {
+#ifdef __ANDROID__
+                            // NFSMW_CP_STATIC_VERTICES (gpu/cp_tune.h): a range the
+                            // CPU hasn't written since its pages were first synced is
+                            // read from the GPU's copy, guarded, as a large one.
+                            if (staticVertices)
+                            {
+                                namespace ct = gpu::cptune;
+                                ct::StaticEntry& se = ct::g_static.At(r.base, r.size);
+                                if (se.base != r.base || se.size != r.size)
+                                {
+                                    se = { r.base, r.size, writewatch::Current(), ct::kWatching };
+                                    EnsureShadow(r.base, r.size);  // its pages synced and their writes tracked from now
+                                    ct::g_static.learnt++;
+                                }
+                                else if (se.state != ct::kDynamic)
+                                {
+                                    if (writewatch::WrittenSince(r.base, r.size, se.since))
+                                    {
+                                        se.state = ct::kDynamic;  // copied from now on, as before
+                                        ct::g_static.turnedDynamic++;
+                                    }
+                                    else
+                                    {
+                                        se.state = ct::kStatic;
+                                        EnsureShadow(r.base, r.size);
+                                        GuardGpu(r.base, r.size, false, "vertices");
+                                        ct::g_static.guarded++;
+                                        ct::g_static.guardedBytes += (r.size + 255) & ~255u;
+                                        if (ct::StaticVerticesVerify() && s_shadowCopyHost)
+                                        {
+                                            ct::g_static.verified++;
+                                            if (memcmp(s_shadowCopyHost + r.base, s_sharedHost + r.base, r.size) != 0 && ct::g_static.differed++ < 10)
+                                                fprintf(stderr, "[cptune] NFSMW_CP_STATIC_VERTICES_VERIFY: frame %llu: the GPU's copy of %08X+%u differs from guest memory\n",
+                                                    (unsigned long long)s_frame, r.base, r.size);
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                            if (copyReuse && s_recording)
+                                if (const uint64_t at = gpu::cptune::g_copies.Find(r.base, r.size, s_submissionCounter); at != ~uint64_t(0))
+                                {
+                                    reuseAt[copyCount] = at;
+                                    reusedCount++;
+                                    reuseSubmission = s_submissionCounter;
+                                    copies[copyCount++] = r;
+                                    continue;
+                                }
+#endif
                             copies[copyCount++] = r;
                             copyBytes += (r.size + 255) & ~255u;
                         }
@@ -12330,21 +13459,116 @@ void main()
         // were 9 KB an upload, ~2,500 uploads a frame into the BAR ring.
         const Shader* constLayoutVs = s_vs->info.constPacked ? s_vs : nullptr;
         const Shader* constLayoutPs = s_ps->info.constPacked ? s_ps : nullptr;
+#ifdef __ANDROID__
+        // NFSMW_CP_CONST_REUSE: constants written again with the values the
+        // last upload holds (this submission, the same layouts) aren't dirty.
+        const bool constReuse = gpu::cptune::g_on.constReuse;
+        bool constImageBuilt = false;
+        if (constReuse && g_constantsDirty.load(std::memory_order_relaxed))
+        {
+            ConstImage& next = s_constImage[s_constCur ^ 1];
+            BuildConstImage(next, constLayoutVs, constLayoutPs);
+            constImageBuilt = true;
+            if (s_constImageValid && s_recording && s_lastConstantsSubmission == s_submissionCounter && constLayoutVs == s_lastConstLayoutVs &&
+                constLayoutPs == s_lastConstLayoutPs)
+            {
+                gpu::cptune::g_constCompared++;
+                if (SameConstImage(next, s_constImage[s_constCur]))
+                {
+                    g_constantsDirty.store(false, std::memory_order_relaxed);
+                    gpu::cptune::g_constReused++;
+                }
+            }
+        }
+#endif
         while (true)
         {
             bool uploadConstants = g_constantsDirty.load(std::memory_order_relaxed) ||
                 s_lastConstantsSubmission != s_submissionCounter || !s_recording ||
                 constLayoutVs != s_lastConstLayoutVs || constLayoutPs != s_lastConstLayoutPs;
+#ifdef __ANDROID__
+            // (NFSMW_CP_COPY_REUSE: room for the new copies only.)
+            VkDeviceSize need = (uploadConstants ? kConstantsSize : 0) + (useIndices ? 256 + indexBytes : 0) +
+                (copyCount > reusedCount ? 256 + copyBytes : 0);
+#else
             VkDeviceSize need = (uploadConstants ? kConstantsSize : 0) + (useIndices ? 256 + indexBytes : 0) +
                 (copyCount ? 256 + copyBytes : 0);
+#endif
+#ifdef __ANDROID__
+            // NFSMW_CP_COPY_REUSE: a draw whose every copy is reused (and that
+            // uploads nothing) reads them where they are.
+            auto redirectReused = [&] {
+                for (uint32_t i = 0; i < copyCount; i++)
+                    if (reuseAt[i] != ~uint64_t(0))
+                    {
+                        pc.vfRedirect[i][0] = copies[i].base;
+                        pc.vfRedirect[i][1] = copies[i].size;
+                        pc.vfRedirect[i][2] = uint32_t(reuseAt[i]);
+                        gpu::cptune::g_copies.reused++;
+                        gpu::cptune::g_copies.reusedBytes += (copies[i].size + 255) & ~255u;
+                        if (gpu::cptune::CopyReuseVerify())
+                        {
+                            gpu::cptune::g_copies.verified++;
+                            if (memcmp(s_ringHost + reuseAt[i], s_sharedHost + copies[i].base, copies[i].size) != 0 &&
+                                gpu::cptune::g_copies.differed++ < 10)
+                                fprintf(stderr, "[cptune] NFSMW_CP_COPY_REUSE_VERIFY: frame %llu: a reused copy of %08X+%u differs from guest memory\n",
+                                    (unsigned long long)s_frame, copies[i].base, copies[i].size);
+                        }
+                    }
+            };
+            if (need == 0 && reusedCount)
+            {
+                redirectReused();
+                break;
+            }
+#endif
             if (need == 0)
                 break;
             uint64_t before = s_submissionCounter;
             VkDeviceSize at = RingAllocate(need);
+#ifdef __ANDROID__
+            // NFSMW_CP_COPY_REUSE: submitted since the copies were found (their
+            // slot is another submission's now): copy them all again.
+            if (reusedCount && s_submissionCounter != reuseSubmission)
+            {
+                for (uint32_t i = 0; i < copyCount; i++)
+                    if (reuseAt[i] != ~uint64_t(0))
+                    {
+                        reuseAt[i] = ~uint64_t(0);
+                        copyBytes += (copies[i].size + 255) & ~255u;
+                    }
+                reusedCount = 0;
+                gpu::cptune::g_copies.retried++;
+                continue;
+            }
+#endif
             if (!uploadConstants && s_submissionCounter != before)
                 continue;  // submitted meanwhile: the cached constants are gone
+#ifdef __ANDROID__
+            if (uploadConstants && constReuse)
+            {
+                // NFSMW_CP_CONST_REUSE: the upload from its image (kept to compare).
+                g_constantsDirty.store(false, std::memory_order_relaxed);
+                constantsOffset = at;
+                if (!constImageBuilt)
+                    BuildConstImage(s_constImage[s_constCur ^ 1], constLayoutVs, constLayoutPs);
+                constImageBuilt = false;
+                s_constCur ^= 1;
+                CopyConstImage(s_ringHost + at, s_constImage[s_constCur]);
+                s_constImageValid = true;
+                s_lastConstLayoutVs = constLayoutVs;
+                s_lastConstLayoutPs = constLayoutPs;
+                s_lastConstantsOffset = at;
+                s_lastConstantsSubmission = s_submissionCounter;
+                s_stats.constantUploads++;
+            }
+            else
+#endif
             if (uploadConstants)
             {
+#ifdef __ANDROID__
+                s_constImageValid = false;  // NFSMW_CP_CONST_REUSE: this upload has no image
+#endif
                 g_constantsDirty.store(false, std::memory_order_relaxed);
                 constantsOffset = at;
                 uint8_t* c = s_ringHost + at;
@@ -12375,8 +13599,29 @@ void main()
             if (useIndices)
             {
                 indexOffset = (at + (uploadConstants ? kConstantsSize : 0) + 255) & ~VkDeviceSize(255);
+#ifdef __ANDROID__
+                gpu::cpstats::g_counts.conversions++;
+                gpu::cpstats::g_counts.convertedIndices += directIndices ? count : indices.size();
+#endif
                 if (directIndices)
                 {
+#ifdef __ANDROID__
+                    if (gpu::cptune::g_on.neonIndices)  // NFSMW_CP_NEON_INDICES
+                    {
+                        gpu::cptune::ConvertIndicesNeon(s_ringHost + indexOffset, s_sharedHost + (src.base & (src.is32 ? 0x1FFFFFFCu : 0x1FFFFFFEu)),
+                            src.is32, src.endian, count, indices16, restart, resetIndex);
+                        if (gpu::cptune::Verify())  // NFSMW_CP_VERIFY: converted the way it was, into cached memory, compared
+                        {
+                            static std::vector<uint8_t> was;
+                            was.resize(size_t(count) * 4);
+                            ConvertIndices(was.data(), src, count, indices16, restart, resetIndex);
+                            gpu::cptune::g_verify.conversions++;
+                            if (memcmp(was.data(), s_ringHost + indexOffset, size_t(count) * (indices16 ? 2 : 4)) != 0)
+                                gpu::cptune::g_verify.conversionsDiffer++;
+                        }
+                    }
+                    else
+#endif
                     ConvertIndices(s_ringHost + indexOffset, src, count, indices16, restart, resetIndex);
                     // NFSMW_CP_OPT_VERIFY=1: compare with the plain conversion.
                     static const bool verify = std::getenv("NFSMW_CP_OPT_VERIFY") != nullptr;
@@ -12410,8 +13655,19 @@ void main()
             {
                 VkDeviceSize snapshot = (at + (uploadConstants ? kConstantsSize : 0) + (useIndices ? 256 + indexBytes : 0) + 255) & ~VkDeviceSize(255);
                 s_stats.snapshotBytes += copyBytes;
+#ifdef __ANDROID__
+                gpu::cpstats::g_counts.copies += copyCount - reusedCount;
+                gpu::cpstats::g_counts.copyBytes += copyBytes;
+                redirectReused();
+#endif
                 for (uint32_t i = 0; i < copyCount; i++)
                 {
+#ifdef __ANDROID__
+                    if (reuseAt[i] != ~uint64_t(0))
+                        continue;  // NFSMW_CP_COPY_REUSE: redirected above
+                    if (copyReuse)
+                        gpu::cptune::g_copies.Note(copies[i].base, copies[i].size, s_submissionCounter, snapshot);
+#endif
                     memcpy(s_ringHost + snapshot, s_sharedHost + copies[i].base, copies[i].size);
                     pc.vfRedirect[i][0] = copies[i].base;
                     pc.vfRedirect[i][1] = copies[i].size;
@@ -13600,12 +14856,18 @@ void main()
         };
         if (fresh || bound.pipeline != pipeline)
         {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.pipelines++;  // NFSMW_CP_STATS
+#endif
             vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             bound.pipeline = pipeline;
             twinOp([pipeline] { vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline); });
         }
         if (fresh || memcmp(&bound.viewport, &viewport, sizeof(viewport)) != 0)
         {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.viewports++;
+#endif
             vkCmdSetViewport(s_cmd, 0, 1, &viewport);
             bound.viewport = viewport;
             twinOp([viewport] { vkCmdSetViewport(s_cmd, 0, 1, &viewport); });
@@ -13615,10 +14877,16 @@ void main()
         // copies (below) change both, and a stale cache would skip the next
         // draw's own scissor and clip it to a fill rectangle.
         auto setScissor = [&](const VkRect2D& r) {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.scissors++;
+#endif
             vkCmdSetScissor(s_cmd, 0, 1, &r);
             bound.scissor = r;
         };
         auto pushConstants = [&](const DrawConstants& c) {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.pushConstants++;
+#endif
             vkCmdPushConstants(s_cmd, layout.pipeline, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(c), &c);
             bound.pc = c;
             twinOp([c, pl = layout.pipeline] {
@@ -13633,6 +14901,9 @@ void main()
             front.stencilref, back.stencilref };
         if (fresh || memcmp(bound.stencil, stencil, sizeof(stencil)) != 0)
         {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.stencils++;
+#endif
             vkCmdSetStencilCompareMask(s_cmd, VK_STENCIL_FACE_FRONT_BIT, front.stencilmask);
             vkCmdSetStencilCompareMask(s_cmd, VK_STENCIL_FACE_BACK_BIT, back.stencilmask);
             vkCmdSetStencilWriteMask(s_cmd, VK_STENCIL_FACE_FRONT_BIT, front.stencilwritemask);
@@ -13653,6 +14924,9 @@ void main()
             RegF(XE_GPU_REG_RB_BLEND_BLUE), RegF(XE_GPU_REG_RB_BLEND_ALPHA) };
         if (fresh || memcmp(bound.blend, blendConstants, sizeof(blendConstants)) != 0)
         {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.blends++;
+#endif
             vkCmdSetBlendConstants(s_cmd, blendConstants);
             memcpy(bound.blend, blendConstants, sizeof(blendConstants));
             twinOp([b = std::to_array(blendConstants)] { vkCmdSetBlendConstants(s_cmd, b.data()); });
@@ -13666,6 +14940,9 @@ void main()
         }
         if (fresh || memcmp(bound.bias, bias, sizeof(bias)) != 0)
         {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.biases++;
+#endif
             vkCmdSetDepthBias(s_cmd, bias[0], bias[1], bias[2]);
             memcpy(bound.bias, bias, sizeof(bias));
             twinOp([b = std::to_array(bias)] { vkCmdSetDepthBias(s_cmd, b[0], b[1], b[2]); });
@@ -13675,6 +14952,10 @@ void main()
         // set binds from the ring's start: the whole ring offset (constRel).
         if (s_vs->info.constRelative || s_ps->info.constRelative)
             pc.constRing = uint32_t(constantsOffset);
+#ifdef __ANDROID__
+        if (s_constRing)
+            pc.constRing = uint32_t(constantsOffset);  // NFSMW_CONST_RING: every shader finds them there
+#endif
 #ifdef _WIN32
         // The constants' slot's set and their offset in it (see s_slotSet0).
         // `bound` keeps the whole ring offset, which names both, so a skip
@@ -13690,9 +14971,18 @@ void main()
             });
         }
 #else
+#ifdef __ANDROID__
+        // NFSMW_CONST_RING=2: the shaders read no constants through set 0's
+        // uniform buffer, so its offset stays 0: bound once.
+        uint32_t dynamicOffset = s_constRing >= 2 && !s_constRingKept.load(std::memory_order_relaxed) ? 0u : uint32_t(constantsOffset);
+#else
         uint32_t dynamicOffset = uint32_t(constantsOffset);
+#endif
         if (fresh || bound.setOffset != dynamicOffset)
         {
+#ifdef __ANDROID__
+            gpu::cpstats::g_counts.sets++;
+#endif
             vkCmdBindDescriptorSets(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout.pipeline, 0, 1, &s_set0, 1, &dynamicOffset);
             bound.setOffset = dynamicOffset;
             twinOp([dynamicOffset, pl = layout.pipeline] {
@@ -13703,6 +14993,35 @@ void main()
 
         VkWriteDescriptorSet writes[97];
         uint32_t writeCount = 0;
+#ifdef __ANDROID__
+        if (textureBits)  // NFSMW_CP_TEXTURE_BITS
+        {
+            gpu::cptune::ForEachSlot(slotMasks, [&](uint32_t d, uint32_t n) {
+                VkWriteDescriptorSet& wds = writes[writeCount++];
+                wds = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                wds.dstBinding = d * 32 + n;
+                wds.descriptorCount = 1;
+                wds.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                wds.pImageInfo = &textureInfos[d * 32 + n];
+            });
+            if (gpu::cptune::Verify())  // NFSMW_CP_VERIFY: the 96-slot loop's writes, in order
+            {
+                uint32_t k = 0;
+                bool same = true;
+                for (uint32_t d = 0; d < 3; d++)
+                    for (uint32_t n = 0; n < 32; n++)
+                        if (((layout.vsMasks[d] | layout.psMasks[d]) >> n) & 1)
+                        {
+                            same = same && k < writeCount && writes[k].dstBinding == d * 32 + n && writes[k].pImageInfo == &textureInfos[d * 32 + n];
+                            k++;
+                        }
+                gpu::cptune::g_verify.textureDraws++;
+                if (!same || k != writeCount)
+                    gpu::cptune::g_verify.textureDiffer++;
+            }
+        }
+        else
+#endif
         for (uint32_t d = 0; d < 3; d++)
             for (uint32_t n = 0; n < 32; n++)
             {
@@ -13733,6 +15052,10 @@ void main()
                     bound.textures[i].imageLayout == writes[i].pImageInfo->imageLayout;
             if (!same)
             {
+#ifdef __ANDROID__
+                gpu::cpstats::g_counts.pushSets++;
+                gpu::cpstats::g_counts.pushWrites += writeCount;
+#endif
                 s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout.pipeline, 1, writeCount, writes);
                 bound.textureLayout = layout.pipeline;
                 bound.textureCount = writeCount;
@@ -13768,6 +15091,9 @@ void main()
             // restart; every 128 draws was ~25 submits a frame in races.
             static const int64_t starveUs = [] { const char* v = std::getenv("NFSMW_STARVE_SUBMIT_US"); return v ? int64_t(std::atoll(v)) : 1000; }();
             bool submit = writewatch::g_submitRequested.exchange(false);
+#ifdef __ANDROID__
+            const bool requested = submit;  // a guest waits: never held
+#endif
             if (!submit && std::chrono::steady_clock::now() - s_recordStart >= std::chrono::microseconds(starveUs))
             {
                 std::lock_guard lock(s_submitMutex);
@@ -13777,6 +15103,10 @@ void main()
             {
                 // Record this draw first: submit right after it.
                 s_submitAfterDraw = true;
+#ifdef __ANDROID__
+                if (!requested && PassSubmitHold(8))
+                    s_submitAfterDraw = false;  // NFSMW_PASS_SUBMIT: after the pass instead
+#endif
             }
         }
 
@@ -13810,12 +15140,41 @@ void main()
         s_submissions[s_slot].draws++;
         if (s_markers.level)
             StepDraw(s_vs->hash, s_ps->hash, vertexCount, uint32_t(initiator.prim_type));
+#ifdef __ANDROID__
+        gpu::cpstats::g_counts.drawCalls++;
+        // NFSMW_CP_INDEX_BASE (gpu/cp_tune.h): the ring bound once per command
+        // buffer and index type, the indices found by firstIndex (not with
+        // NFSMW_UNTILED_AREA_VERIFY, whose replays bind at their offsets).
+        uint32_t firstIndex = 0;  // the edge-bar copies' too
+        if (useIndices && !s_uaVerify && gpu::cptune::g_on.indexBase)
+        {
+            gpu::cptune::IndexBinding& ib = gpu::cptune::g_indexBinding;
+            const int type = indices16 ? 0 : 1;
+            if (ib.epoch != s_stateEpoch || ib.type != type)
+            {
+                vkCmdBindIndexBuffer(s_cmd, s_ring, 0, indices16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+                ib = { s_stateEpoch, type };
+                gpu::cpstats::g_counts.indexBinds++;
+            }
+            firstIndex = gpu::cptune::FirstIndex(indexOffset, indices16);
+            vkCmdDrawIndexed(s_cmd, vertexCount, 1, firstIndex, 0, 0);
+        }
+        else if (useIndices)
+        {
+            gpu::cpstats::g_counts.indexBinds++;
+            gpu::cptune::g_indexBinding.epoch = 0;  // bound at another offset now
+            vkCmdBindIndexBuffer(s_cmd, s_ring, indexOffset, indices16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(s_cmd, vertexCount, 1, 0, 0, 0);
+        }
+        else
+#else
         if (useIndices)
         {
             vkCmdBindIndexBuffer(s_cmd, s_ring, indexOffset, indices16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(s_cmd, vertexCount, 1, 0, 0, 0);
         }
         else
+#endif
         {
             vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
         }
@@ -13880,8 +15239,13 @@ void main()
                 const gpu::bars::Rect& r = barPlan.rects[i];
                 const VkRect2D rect{ { r.x0, r.y0 }, { uint32_t(r.x1 - r.x0), uint32_t(r.y1 - r.y0) } };
                 setScissor(rect);
+#ifdef __ANDROID__
+                if (useIndices)
+                    vkCmdDrawIndexed(s_cmd, vertexCount, 1, firstIndex, 0, 0);  // (NFSMW_CP_INDEX_BASE: the draw's own)
+#else
                 if (useIndices)
                     vkCmdDrawIndexed(s_cmd, vertexCount, 1, 0, 0, 0);
+#endif
                 else
                     vkCmdDraw(s_cmd, vertexCount, 1, 0, 0);
                 twinOp([rect, useIndices, vertexCount] {
@@ -13965,6 +15329,9 @@ void main()
             inFlight = s_inFlight.size();
         }
         if (inFlight < (g_eagerWrites ? 2u : 1u))
+#ifdef __ANDROID__
+            if (!PassSubmitHold(3))  // NFSMW_PASS_SUBMIT: an open pass ends first
+#endif
             SubmitRecorded(3);
     }
 
@@ -13982,6 +15349,13 @@ void main()
     {
         if (!s_vk || !s_recording)
             return std::nullopt;
+#ifdef __ANDROID__
+        // NFSMW_SUBMIT_HOLD: a held recording is due again in 1 ms at the
+        // latest (a park also ends when a submission completes), not at its
+        // age, which has passed.
+        if (s_dueHeld)
+            return std::max(s_recordStart + std::chrono::microseconds(SubmitAgeUs()), std::chrono::steady_clock::now() + std::chrono::milliseconds(1));
+#endif
         return s_recordStart + std::chrono::microseconds(SubmitAgeUs());
     }
 
@@ -14006,6 +15380,19 @@ void main()
             std::lock_guard lock(s_submitMutex);
             inFlight = s_inFlight.size();
         }
+#ifdef __ANDROID__
+        // NFSMW_SUBMIT_HOLD (gpu/tiler2.h): an aged recording waits while a
+        // pass is open and the GPU has `depth` submissions or more.
+        s_dueHeld = gpu::tiler2::HoldsDue(gpu::tiler::LevelAt(s_submitHold, s_tilerFrame), s_passActive, inFlight, depth) &&
+            std::chrono::steady_clock::now() - s_recordStart > std::chrono::microseconds(ageUs);
+        if (s_dueHeld)
+        {
+            if (s_dueHeldRecording != s_submissionCounter)
+                s_submitHoldCount++;
+            s_dueHeldRecording = s_submissionCounter;
+            return;
+        }
+#endif
         if (inFlight < depth || std::chrono::steady_clock::now() - s_recordStart > std::chrono::microseconds(ageUs))
             SubmitRecorded(4);
     }
@@ -14022,6 +15409,9 @@ void main()
 
     void QueueWrite(std::function<void()> write)
     {
+#ifdef __ANDROID__
+        gpu::cptune::Release();  // NFSMW_CP_COPY_REUSE: the guest may move on after this
+#endif
         if (!s_vk || g_eagerWrites)
         {
             write();
@@ -14182,6 +15572,10 @@ void main()
             fetch[1] & 0x1FFFF000u, pitch ? pitch : (width + 31) & ~31u, (fetch[0] >> 31) & 1, (fetch[1] >> 6) & 3,
             fetch[1] & 0x3F, (fetch[3] >> 1) & 0xFFF, width, height, 1, 1, 0, 0, 1, 1 };
         uint32_t frontBytes = pc.pitch * ((height + 31) & ~31u) * 4;
+#ifdef __ANDROID__
+        if (s_cubePairs.now && between == 0.0f)
+            CubePairsWrite(pc.base, frontBytes, pc.pitch, width, height, fetch[1]);  // NFSMW_CUBE_PAIRS (waits for the GPU)
+#endif
         // At host resolution when a scaled resolve wrote it (the game's frames;
         // movies and loading screens drawn at 1x use the 1x image). At 1.5x
         // only a front buffer of whole blocks (even; 1280x720 is).
@@ -14335,10 +15729,8 @@ void main()
                 s_uiMask.live = live;
             }
         }
-#ifdef _WIN32
         if (s_black.on)
             RecordBlackProbe(front, outW, outH);
-#endif
         SubmitRecorded(7);  // the presenter's blit comes later in queue order
         video::SubmitUiMask(uiMaskView);  // (null: none for this picture)
         video::SubmitFrontImage(front.image, outW, outH, width, height, between, shift, target);
@@ -14467,8 +15859,167 @@ void main()
         }
     }
 
+#ifdef __ANDROID__
+    namespace
+    {
+        // gpu/tiler_passes.h's switches in this file: the frame their alt
+        // windows count; at each 120-frame window's start an alt switch's
+        // level for it, and with each [perf] window the counts of those set.
+        void TilerOnSwap(uint64_t frame)
+        {
+            s_tilerFrame = frame;
+            if (frame % gpu::tiler::kAltWindow)
+                return;
+            for (const auto& [name, s] : { std::pair{ "NFSMW_PASS_SUBMIT", s_passSubmit }, std::pair{ "NFSMW_BLOOM_HALF", s_bloomHalf },
+                     std::pair{ "NFSMW_SHADOW_CARRY", s_shadowCarry } })
+                if (s.alt)
+                    fprintf(stderr, "[tiler] %s alt: frames %llu-%llu run with %u\n", name, (unsigned long long)(frame + 1),
+                        (unsigned long long)(frame + gpu::tiler::kAltWindow), gpu::tiler::LevelAt(s, frame));
+            const double n = gpu::tiler::kAltWindow;
+            if (s_passSubmit.level)
+            {
+                static PassSubmitCounts last{};
+                const PassSubmitCounts& c = s_passSubmitCounts;
+                fprintf(stderr, "[tiler] NFSMW_PASS_SUBMIT per frame: %.2f submits held while a pass was open, %.2f sent between passes, "
+                    "%.2f no longer needed, %.2f carried by another submit\n", double(c.held - last.held) / n, double(c.released - last.released) / n,
+                    double(c.dropped - last.dropped) / n, double(c.taken - last.taken) / n);
+                last = c;
+            }
+            if (s_bloomHalf.level)
+            {
+                static uint64_t lastBuilds = 0, lastRefused = 0;
+                std::string verify;
+                if (s_half.verifyCounts)
+                {
+                    uint32_t v[4] = { s_half.verifyCounts[0], s_half.verifyCounts[1], s_half.verifyCounts[2], s_half.verifyCounts[3] };
+                    float worst;
+                    memcpy(&worst, &v[3], 4);
+                    verify = std::format(" | verify: {} builds checked, {} taps (mod 2^32), {} not equal, {} round to another 8-bit value, max "
+                        "|difference| {:.3g} (all so far)", s_half.verifyRuns, v[0], v[1], v[2], worst);
+                }
+                fprintf(stderr, "[tiler] NFSMW_BLOOM_HALF per frame: %.2f half-size images made, %.2f first passes left to fill (their reads "
+                    "didn't fit)%s\n", double(s_half.builds - lastBuilds) / n, double(s_half.refused - lastRefused) / n, verify.c_str());
+                lastBuilds = s_half.builds;
+                lastRefused = s_half.refused;
+            }
+            if (s_shadowCarry.level)
+            {
+                static uint64_t lastCarried = 0, lastRefused = 0;
+                std::string verify;
+                if (s_carry.verify && s_shadowCopyVerifyCounts)
+                {
+                    const uint32_t v[3] = { s_shadowCopyVerifyCounts[0], s_shadowCopyVerifyCounts[1], s_shadowCopyVerifyCounts[2] };
+                    verify = std::format(" | verify: {} carries compared, {} texels (mod 2^32), {} depth differ, {} stencil differ (all so far)",
+                        s_shadowCopyVerifyRuns, v[0], v[1], v[2]);
+                }
+                fprintf(stderr, "[tiler] NFSMW_SHADOW_CARRY per frame: %.2f passes carried a lent depth image's depth, %.2f couldn't (the "
+                    "resolves ran)%s\n", double(s_carry.carried - lastCarried) / n, double(s_carry.refused - lastRefused) / n, verify.c_str());
+                lastCarried = s_carry.carried;
+                lastRefused = s_carry.refused;
+            }
+        }
+
+        // NFSMW_CUBE_PAIRS (gpu/tiler2.h): a pair frame's cube faces and its
+        // front buffer (guest base, bytes, pitch, size, the fetch's second
+        // word: format and endianness), from guest memory once the GPU has
+        // made them, to <external files>/cubepairs/f<frame>_<mode>.bin (the
+        // ranges one after another) and a line each in index.txt.
+        void CubePairsWrite(uint32_t frontBase, uint32_t frontBytes, uint32_t frontPitch, uint32_t width, uint32_t height, uint32_t fetch1)
+        {
+            static uint64_t written = ~0ull;
+            if (written == s_cubePairs.frame || platform::android::GameFolder().empty())
+                return;
+            written = s_cubePairs.frame;
+            Flush();  // (the frame's resolves made: a diagnostic's stall)
+            const std::filesystem::path dir = platform::android::GameFolder().parent_path() / "cubepairs";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            const char* mode = gpu::cube_aa::ModeName(s_cubeAA);
+            const std::string name = std::format("f{}_{}.bin", s_cubePairs.frame, mode);
+            FILE* bin = fopen((dir / name).string().c_str(), "wb");
+            FILE* index = fopen((dir / "index.txt").string().c_str(), "a");
+            if (!bin || !index)
+            {
+                fprintf(stderr, "[tiler] NFSMW_CUBE_PAIRS: can't write %s\n", (dir / name).string().c_str());
+                if (bin)
+                    fclose(bin);
+                if (index)
+                    fclose(index);
+                return;
+            }
+            uint64_t at = 0;
+            auto put = [&](const char* what, uint32_t base, uint32_t bytes, uint32_t pitch, uint32_t w, uint32_t h, uint32_t info) {
+                if (uint64_t(base) + bytes > kGuestPages * 4096ull)
+                    return;
+                // (Copied out first: a large fwrite hands the mapping itself to
+                // write(), which the GPU's memory refuses: 0 bytes written.)
+                const std::vector<uint8_t> copy(s_sharedHost + base, s_sharedHost + base + bytes);
+                fwrite(copy.data(), 1, copy.size(), bin);
+                fprintf(index, "%s %s %s base %08X bytes %u at %llu pitch %u size %ux%u info %08X\n", name.c_str(), mode, what, base, bytes,
+                    (unsigned long long)at, pitch, w, h, info);
+                at += bytes;
+            };
+            for (const CubePairDest& f : s_cubePairs.faces)
+                put("face", f.base, f.bytes, f.pitch, f.width, f.height, f.info);
+            put("front", frontBase & 0x1FFFFFFF, frontBytes, frontPitch, width, height, fetch1);
+            fclose(bin);
+            fclose(index);
+            fprintf(stderr, "[tiler] NFSMW_CUBE_PAIRS: frame %llu (cube %s): %zu faces and the front buffer written to %s\n",
+                (unsigned long long)s_cubePairs.frame, mode, s_cubePairs.faces.size(), (dir / name).string().c_str());
+        }
+
+        // gpu/tiler2.h's switches (NFSMW_SUBMIT_HOLD, NFSMW_RING_SLOT): what
+        // the ring's slots may be filled to in this frame; at each 120-frame
+        // window's start an alt switch's level for it (the [tiler] line
+        // gpu/tiler_passes.h's take), and with each window, either set, the
+        // submits a frame that split passes before: the idle loop's held and
+        // made, the ring's.
+        void Tiler2OnSwap(uint64_t frame)
+        {
+            s_ringSlotFill = gpu::tiler2::RingSlotBytes(gpu::tiler::LevelAt(s_ringSlot, frame));
+            // NFSMW_CUBE_PAIRS: the frame drawn next, a pair frame or not;
+            // the cube's targets for its mode (CubeAAAlt, one frame each).
+            if (s_cubePairs.on)
+            {
+                const int m = gpu::tiler2::CubePairMode(s_cubePairs.first, frame + 1);
+                s_cubePairs.now = m != 0 && s_cubeAAAlt;
+                s_cubePairs.frame = frame + 1;
+                s_cubePairs.faces.clear();
+                if (s_cubePairs.now)
+                {
+                    s_cubePairs.mode = m == 2 ? gpu::cube_aa::Mode::Msaa : gpu::cube_aa::Mode::Supersample;
+                    CubeAAAlt(frame);
+                }
+            }
+            if (frame % gpu::tiler::kAltWindow)
+                return;
+            for (const auto& [name, s] : { std::pair{ "NFSMW_SUBMIT_HOLD", s_submitHold }, std::pair{ "NFSMW_RING_SLOT", s_ringSlot } })
+                if (s.alt)
+                    fprintf(stderr, "[tiler] %s alt: frames %llu-%llu run with %u\n", name, (unsigned long long)(frame + 1),
+                        (unsigned long long)(frame + gpu::tiler::kAltWindow), gpu::tiler::LevelAt(s, frame));
+            if (s_submitHold.level || s_ringSlot.level)
+            {
+                static uint64_t lastHeld = 0;
+                static uint32_t lastDue = 0, lastRing = 0;
+                const double n = gpu::tiler::kAltWindow;
+                fprintf(stderr, "[tiler] NFSMW_SUBMIT_HOLD and NFSMW_RING_SLOT per frame: %.2f idle-loop submits held while a pass was open, "
+                    "%.2f idle-loop submits made, %.2f submits for a full ring (slots %llu MB, filled to %llu MB now)\n",
+                    double(s_submitHoldCount - lastHeld) / n, double(s_submitWhy[4] - lastDue) / n, double(s_submitWhy[1] - lastRing) / n,
+                    (unsigned long long)(kSlotSize >> 20), (unsigned long long)(s_ringSlotFill >> 20));
+                lastHeld = s_submitHoldCount;
+                lastDue = s_submitWhy[4];
+                lastRing = s_submitWhy[1];
+            }
+        }
+    }
+#endif
+
     void OnSwap(uint64_t frame)
     {
+#ifdef __ANDROID__
+        gpu::cptune::Release();  // NFSMW_CP_COPY_REUSE
+        gpu::cptune::OnFrame(frame);  // the switches' levels for this frame's draws (gpu/cp_tune.h)
+#endif
         HfrDrawMatchSwap(frame);  // DIAG (v0.1.5 HFR scoping)
         ShadowAbOnSwap();
         if (s_vk)
@@ -14501,6 +16052,10 @@ void main()
             writewatch::SetWriterFrame(frame);
         }
         s_frame = frame;
+#ifdef __ANDROID__
+        TilerOnSwap(frame);  // gpu/tiler_passes.h's switches
+        Tiler2OnSwap(frame);  // gpu/tiler2.h's
+#endif
         if (s_zpdOn)
             ZpdOnSwap(frame);
         if (s_logShadowMap)
@@ -14647,11 +16202,11 @@ void main()
                 pct(d[4], d[0] + d[1]), double(d[6]) / 120, pct(d[7], d[6]), double(d[8]) / 1024 / 120,
                 (unsigned long long)t.mismatches, (unsigned long long)sh.mismatches, (unsigned long long)t.raced);
         }
-        s_pipelineWaitLeftUs = s_pipelineWaitUs;
-        // A loading screen (or movie): wait for pipelines in full for 2 s.
-        if (s_stats.draws - s_drawsAtSwap < 64)
-            s_waitPipelinesUntil = frame + 120;
+        s_pipelineWait.OnSwap(frame, s_stats.draws - s_drawsAtSwap);
         s_drawsAtSwap = s_stats.draws;
+        s_fullWaitUs = 0;
+        if (s_preparingNote.Up() && s_preparingNote.Over(SteadyNs() / 1000))
+            ui::WithdrawToast(kPreparingNote);  // (another toast may have kept it waiting its turn)
         if (s_pipelineSkips)
         {
             static uint32_t logged = 0;
@@ -14698,6 +16253,9 @@ void main()
             s_passInfos.clear();
             s_gapLast = { s_stats.resolves, s_stats.uploads, s_stats.submits, writewatch::GetGuardStats().uploadBytes };
             s_passQueryNext = 0;
+#ifdef __ANDROID__
+            memcpy(s_profileWhyLast, s_submitWhy, sizeof(s_submitWhy));  // ProfileSubmitWhy counts from here
+#endif
             return;
         }
         if (!s_profiling)
@@ -14716,6 +16274,16 @@ void main()
             vkGetQueryPoolResults(s_dev, s_passQueries, pi.query, 2, sizeof(ts), ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
             double us = ts[1] > ts[0] ? double(ts[1] - ts[0]) * s_timestampPeriod / 1000.0 : 0.0;
             double gap = lastEnd && ts[0] > lastEnd ? double(ts[0] - lastEnd) * s_timestampPeriod / 1000.0 : 0.0;
+#ifdef __ANDROID__
+            // With narrowed barriers (NFSMW_PASS_BARRIER, on by default on
+            // Android) the next pass's start overlaps the last one's end:
+            // then what each adds to the timeline, end to end, is its cost.
+            if (s_passBarrier && lastEnd && ts[1] > lastEnd)
+            {
+                us = double(ts[1] - lastEnd) * s_timestampPeriod / 1000.0;
+                gap = 0.0;
+            }
+#endif
             total += us;
             between += gap;
             if (ts[1] > ts[0])

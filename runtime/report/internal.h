@@ -14,6 +14,9 @@ namespace report::detail
     // How a toast tells the player to reach Save Bug Report.
 #ifdef __APPLE__
     constexpr const char* kSaveBugReportHint = "Settings (F1, Cmd+, or Back + Start) > Advanced > Save Bug Report";
+#elif defined(__ANDROID__)
+    // A phone: the settings open with a three-finger tap (ui/menu_hint.h).
+    constexpr const char* kSaveBugReportHint = "Settings (tap with three fingers, or Back + Start) > Advanced > Save Bug Report";
 #else
     constexpr const char* kSaveBugReportHint = "Settings (F1, or Back + Start) > Advanced > Save Bug Report";
 #endif

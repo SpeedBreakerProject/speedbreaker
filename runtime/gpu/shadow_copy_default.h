@@ -13,9 +13,13 @@
 // +0.96 fps (26.87 against 25.91), the runs' ranges apart, no added hitches;
 // NFSMW_SHADOW_VERIFY's copy check 3,284 copies, 0 depth and 0 stencil texels
 // differ (its control, NFSMW_SHADOW_COPY_VERIFY_MUTATE, fired). The race's
-// LOW scene was not measured (the route didn't reach it). Everywhere else
-// it stays off: on an M1 Pro the copy cost what the resolve did; Linux,
-// Intel's included, is unmeasured.
+// LOW scene was not measured (the route didn't reach it). And desktop Linux
+// on the same GPUs (video/scale_budget.h IntelIntegratedDefaults; the
+// presenter's integratedGpuDefaults): measured there only with the six other
+// Intel defaults together (GitHub #121, an Arrow Lake laptop with Mesa's
+// ANV: GPU executing -1.3 to -2.6 ms a race frame; gpu/
+// shadow_defer_default.h). Everywhere else it stays off: on an M1 Pro the
+// copy cost what the resolve did; other Linux GPUs are unmeasured.
 #pragma once
 
 namespace gpu

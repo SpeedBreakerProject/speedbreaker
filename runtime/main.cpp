@@ -47,6 +47,13 @@
 #include <platform/ios_files.h>
 #include <platform/ios_ui.h>
 #endif
+#ifdef __ANDROID__
+#include <SDL3/SDL_main.h>  // SDL's Java activity loads libmain.so and calls SDL_main
+#include <platform/android.h>
+#endif
+#ifdef _WIN32
+#include <install/game_shortcut.h>
+#endif
 
 #include <cerrno>
 #include <csignal>
@@ -226,6 +233,23 @@ namespace
         return exact;
     }
 
+    // A game copy set up by hand as the player knows it: ~ for the home
+    // folder; on iOS SpeedBreaker's folder in the Files app (install/locate.h).
+    std::string ShownCopy(const std::filesystem::path& folder)
+    {
+#if defined(__APPLE__) && TARGET_OS_IOS
+        constexpr bool ios = true;
+#else
+        constexpr bool ios = false;
+#endif
+#ifdef _WIN32
+        const char* home = nullptr;  // never HOME on Windows (Git Bash and MSYS2 set it)
+#else
+        const char* home = std::getenv("HOME");
+#endif
+        return install::ShownFolder(folder, home ? home : "", ios, "SpeedBreaker");
+    }
+
 #ifndef _WIN32
 #if defined(__linux__) && defined(__aarch64__)
     // Whether a data abort was a write: ESR_EL1's ISS bit 6 (WnR), which the
@@ -302,11 +326,7 @@ static void SetReleaseDefaults(int argc, char** argv)
 {
     const install::Manifest* manifest = nullptr;
     if (argc > 1)
-    {
-        std::error_code ec;
-        uint64_t size = std::filesystem::file_size(argv[1], ec);
-        manifest = ec ? nullptr : install::ManifestForXexSize(size);
-    }
+        manifest = install::ManifestForXexFile(argv[1]);
     else if (std::optional<install::GameInstall> game = install::FindGameInstall())
         manifest = game->manifest;
     if (!manifest)
@@ -322,6 +342,11 @@ int main(int argc, char** argv)
     // (platform/timer.h).
     platform::PrepareProcess();
     platform::RaiseTimerResolution();
+#ifdef __ANDROID__
+    // No HOME, no terminal and / as the working folder: the app's own
+    // folders and logcat first (platform/android.h).
+    std::string androidSetup = platform::android::Prepare();
+#endif
 #if defined(__APPLE__) && TARGET_OS_IOS
     // iOS starts an app in /, which it can't write. Relative paths (test
     // output in build/, a ./game/files development copy) mean the app's
@@ -343,6 +368,9 @@ int main(int argc, char** argv)
     const portable::Layout& portableLayout = portable::Detect(install::BundleFolder());
     const int portableError = portable::CheckWritable(portableLayout);
     std::string migrated = MigrateUserFolders() + portable::Describe(portableLayout);
+#ifdef __ANDROID__
+    migrated = androidSetup + migrated;
+#endif
     if (portableError)
         migrated += std::format("[paths] portable mode: {} can't be written ({}): settings and saves won't be kept\n",
             portableLayout.data.string(), strerror(portableError));
@@ -553,22 +581,54 @@ int main(int argc, char** argv)
 
     std::filesystem::path xexPath;
     std::string gameOrigin;  // for the system summary
+    // Game copies set up by hand (NFSMW_GAME_DIR, ./game/files) passed over
+    // for missing or wrong-sized files (install/locate.h): the log names the
+    // files; the player is told on the installer screen, or by a toast when
+    // the game starts from its install instead.
+    std::vector<install::CopyCheck> incomplete;
     if (argc > 1)
     {
         // A specific XEX (development): its folder is the disc, unless
         // NFSMW_GAME_DIR says otherwise.
         xexPath = argv[1];
         if (!std::getenv("NFSMW_GAME_DIR"))
+        {
             SetGamePath(std::filesystem::absolute(xexPath).parent_path());
+            // Run as named, whatever the folder holds; the log says what it
+            // lacks against the disc its default.xex is (ManifestForXexFile:
+            // the Spanish and UK ones share a size).
+            if (const install::Manifest* manifest = install::ManifestForXexFile(xexPath))
+                if (install::CopyCheck check = install::CheckCopy(GetGamePath(), *manifest); !check.Whole())
+                    fprintf(stderr, "[install] %s lacks files of the %.*s disc (%zu missing, %zu the wrong size; the first: %s): "
+                        "run anyway, as the XEX was named on the command line\n", GetGamePath().string().c_str(),
+                        int(manifest->regionName.size()), manifest->regionName.data(), check.missing.size(),
+                        check.wrongSize.size(), check.missing.empty() ? check.wrongSize[0].path.c_str() : check.missing[0].c_str());
+        }
         gameOrigin = "the XEX on the command line";
     }
-    else if (std::optional<install::GameInstall> game = install::FindGameInstall())
+    else if (std::optional<install::GameInstall> game = install::FindGameInstall(install::GameManifest(), &incomplete))
     {
         SetGamePath(game->path);
         xexPath = game->xex;  // as spelled on disk
         gameOrigin = game->origin == install::InstallOrigin::Environment ? "NFSMW_GAME_DIR"
             : game->origin == install::InstallOrigin::Development ? "./game/files"
             : game->marker ? "installed by the game's installer" : "installed";
+        // A copy set up by hand came first but isn't whole: the game started
+        // from the next one found; the player put that copy there to use it.
+        for (const install::CopyCheck& check : incomplete)
+            if (std::string notice = install::DescribeIncompleteCopy(check, ShownCopy(check.path), false); !notice.empty())
+            {
+                fprintf(stderr, "[install] %s\n", notice.c_str());
+                if (windowed)
+                    ui::Toast(notice, 12.0);
+            }
+#ifdef _WIN32
+        // An update unpacked into a new folder: SpeedBreaker's shortcuts (in
+        // the game folder, on the desktop) follow the SpeedBreaker.exe that
+        // runs (install/game_shortcut.h).
+        if (game->origin == install::InstallOrigin::User)
+            install::RefreshShortcuts(game->path);
+#endif
 #if defined(__APPLE__) && TARGET_OS_IOS
         // The installer keeps its install out of iCloud and computer backups,
         // but one made by an earlier build wasn't: mark it now (the same mark
@@ -586,8 +646,13 @@ int main(int argc, char** argv)
     }
     else if (windowed)
     {
-        // First run: install from the player's disc image.
-        std::optional<std::filesystem::path> installed = ui::RunInstaller([] { return video::RunFrame(); });
+        // First run: install from the player's disc image. A copy set up by
+        // hand that isn't whole is said at the top of the page.
+        std::string notice;
+        for (const install::CopyCheck& check : incomplete)
+            if (std::string line = install::DescribeIncompleteCopy(check, ShownCopy(check.path), true); !line.empty())
+                notice += (notice.empty() ? "" : "\n") + line;
+        std::optional<std::filesystem::path> installed = ui::RunInstaller([] { return video::RunFrame(); }, notice);
         if (!installed)
         {
             if (settings::Dirty())

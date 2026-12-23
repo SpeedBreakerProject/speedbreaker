@@ -13,8 +13,8 @@
 // surfaces (pitch 640-1280) with Internal Resolution, so the faces had no
 // antialiasing at all: the mirror's stair-stepped edges (issue #89).
 //
-// NFSMW_CUBE_AA (default ss, operator 2026-11-13; off: as before v0.2.6)
-// gives that surface its four samples a pixel back, either way without
+// NFSMW_CUBE_AA (default ss since 2026-11-13; msaa on Android since
+// 2026-12-12: kDefault; off: as before v0.2.6) gives that surface its four samples a pixel back, either way without
 // changing what its readers see (a 256x256 face in guest memory and in the
 // cached cube texture):
 //   ss    a factor of its own, 2x2 host pixels a guest pixel whatever
@@ -46,9 +46,39 @@ namespace gpu::cube_aa
     // Supersample: host pixels a guest pixel on each axis.
     inline constexpr uint32_t kFactor = 2;
 
+    // The mode when NFSMW_CUBE_AA is unset: ss (since 2026-11-13), and
+    // msaa on Android (since 2026-12-12). Measured on the Pixel 7 Pro's
+    // Mali-G710 (2026-12-12; the scripted race at Frame Rate
+    // 60, 112-136 s):
+    //   own runs six a side (order reversed each round): GPU work 20.28 ->
+    //   19.87 ms a frame at 848 MHz, 43.7 -> 44.8 fps; three in-run
+    //   alternations: -0.58 ms at 848 (six steady pairs), +1.4 fps; the
+    //   cube's own passes 2.57 -> 2.15 ms (pass profile). Worst frame, late
+    //   frames, the command processor and heat unchanged. The faces aren't
+    //   bit-exact (msaa shades once a pixel, as the console: reflected leaves
+    //   a little harder-edged); in the frame on screen nothing a player sees.
+    // Other platforms weren't measured and keep ss.
+    constexpr Mode DefaultMode(bool android)
+    {
+        return android ? Mode::Msaa : Mode::Supersample;
+    }
+#ifdef __ANDROID__
+    inline constexpr Mode kDefault = DefaultMode(true);
+#else
+    inline constexpr Mode kDefault = DefaultMode(false);
+#endif
+
+    // What a mode becomes where the GPU has no 4-sample attachments for the
+    // cube's formats: msaa falls back to ss (the cube keeps its four samples
+    // a pixel; Android's default included); off and ss stay.
+    constexpr Mode WithoutMsaa(Mode mode)
+    {
+        return mode == Mode::Msaa ? Mode::Supersample : mode;
+    }
+
     // NFSMW_CUBE_AA's value: false when it is none of the names (`out` is
     // then left as it was). Empty: Off. (Unset, the renderer keeps its
-    // default, ss.)
+    // default, kDefault.)
     inline bool ParseMode(const char* text, Mode& out)
     {
         if (!text || !*text || !strcmp(text, "0") || !strcmp(text, "off"))

@@ -1,12 +1,13 @@
 // Tests for gpu::ShadowDeferDefault, gpu::ShadowDeferWhy and gpu::ShadowDeferValue (runtime/gpu/shadow_defer_default.h):
-// on desktop Linux, NFSMW_SHADOW_DEFER on by default with Turnip (VkDriverId 18) and with RADV (VkDriverId 3) on a Steam
-// Deck only, the variable winning ("alt" 2, '1' 1, anything else 0), the log's reasons (Turnip's text as the Frame's first rule wrote
-// it); video/steam_device.h's Deck (Jupiter, Galileo) and not the Steam Machine (Fremont). Then, given renderer.cpp, that
-// the game uses the rule there and nowhere else: the Linux (not Android) declaration starts from the build's default and
-// ShadowDeferForDevice, called once in Initialize with the device's driver, applies the rule with
-// video::ThisSteamDevice() == SteamDevice::Deck and logs the rule's reason; every other platform keeps v0.2.7's constant
-// default (Apple, Android, Windows on; the rest off) and its old declaration; the rule's header is included on Linux
-// (not Android) only.
+// on desktop Linux, NFSMW_SHADOW_DEFER on by default with Turnip (VkDriverId 18), with RADV (VkDriverId 3) on a Steam
+// Deck only, and on an Intel integrated GPU (the presenter's integratedGpuDefaults, GitHub #121) whatever its driver, the
+// variable winning ("alt" 2, '1' 1, anything else 0), the log's reasons (Turnip's text as the Frame's first rule wrote it,
+// the off reason as the Deck's rule wrote it); video/steam_device.h's Deck (Jupiter, Galileo) and not the Steam Machine
+// (Fremont). Then, given renderer.cpp, that the game uses the rule there and nowhere else: the Linux (not Android)
+// declaration starts from the build's default and ShadowDeferForDevice, called once in Initialize with the device's
+// driver and the renderer's integratedGpuDefaults, applies the rule with video::ThisSteamDevice() == SteamDevice::Deck and
+// logs the rule's reason; every other platform keeps v0.2.7's constant default (Apple, Android, Windows on; the rest off)
+// and its old declaration; the rule's header is included on Linux (not Android) only.
 // From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/shadow_defer_default_test.cpp -o build/shadow_defer_default_test
 //   build/shadow_defer_default_test runtime/gpu/renderer.cpp
@@ -30,36 +31,56 @@ static void TestRule()
     CHECK(gpu::kDriverMesaRadv == 3u, "RADV's VkDriverId is 3");
     CHECK(gpu::kDriverMesaTurnip == 18u, "Turnip's VkDriverId is 18");
     // Turnip: on, whatever the machine (the Frame; the first rule unchanged).
-    CHECK(ShadowDeferDefault(18, false) == 1, "Turnip: on");
-    CHECK(ShadowDeferDefault(18, true) == 1, "Turnip, a Deck flag set: still on");
+    CHECK(ShadowDeferDefault(18, false, false) == 1, "Turnip: on");
+    CHECK(ShadowDeferDefault(18, true, false) == 1, "Turnip, a Deck flag set: still on");
     // RADV: on only on a Steam Deck.
-    CHECK(ShadowDeferDefault(3, true) == 1, "RADV on a Steam Deck: on");
-    CHECK(ShadowDeferDefault(3, false) == 0, "RADV elsewhere (the Steam Machine, other Linux x86-64): off");
+    CHECK(ShadowDeferDefault(3, true, false) == 1, "RADV on a Steam Deck: on");
+    CHECK(ShadowDeferDefault(3, false, false) == 0, "RADV elsewhere (the Steam Machine, other Linux x86-64): off");
     // A Deck on another driver: off.
-    CHECK(ShadowDeferDefault(0, true) == 0, "a Deck with no driver id (Vulkan below 1.2): off");
-    CHECK(ShadowDeferDefault(1, true) == 0, "a Deck with AMD's proprietary driver (1): off");
-    CHECK(ShadowDeferDefault(4, true) == 0, "a Deck with AMDVLK (4): off");
+    CHECK(ShadowDeferDefault(0, true, false) == 0, "a Deck with no driver id (Vulkan below 1.2): off");
+    CHECK(ShadowDeferDefault(1, true, false) == 0, "a Deck with AMD's proprietary driver (1): off");
+    CHECK(ShadowDeferDefault(4, true, false) == 0, "a Deck with AMDVLK (4): off");
     // Other drivers: off.
-    CHECK(ShadowDeferDefault(0, false) == 0, "no driver id: off");
-    CHECK(ShadowDeferDefault(6, false) == 0, "Intel's Mesa driver (6): off");
-    CHECK(ShadowDeferDefault(19, false) == 0, "V3DV (19, a Raspberry Pi): off");
-    CHECK(ShadowDeferDefault(20, false) == 0, "PanVK (20, Mali): off");
-    CHECK(ShadowDeferDefault(26, false) == 0, "Honeykrisp (26, Asahi): off");
-    static_assert(gpu::ShadowDeferDefault(gpu::kDriverMesaTurnip, false) == 1 && gpu::ShadowDeferDefault(3, true) == 1 &&
-        gpu::ShadowDeferDefault(3, false) == 0, "constexpr");
+    CHECK(ShadowDeferDefault(0, false, false) == 0, "no driver id: off");
+    CHECK(ShadowDeferDefault(6, false, false) == 0, "Intel's Mesa driver (6) without the Intel integrated flag (Arc): off");
+    CHECK(ShadowDeferDefault(19, false, false) == 0, "V3DV (19, a Raspberry Pi): off");
+    CHECK(ShadowDeferDefault(20, false, false) == 0, "PanVK (20, Mali): off");
+    CHECK(ShadowDeferDefault(26, false, false) == 0, "Honeykrisp (26, Asahi): off");
+    static_assert(gpu::ShadowDeferDefault(gpu::kDriverMesaTurnip, false, false) == 1 && gpu::ShadowDeferDefault(3, true, false) == 1 &&
+        gpu::ShadowDeferDefault(3, false, false) == 0 && gpu::ShadowDeferDefault(6, false, true) == 1, "constexpr");
     // The log's reasons: Turnip's text byte for byte as the first rule logged it (the Frame's checks match it).
-    CHECK(std::string(ShadowDeferWhy(18, false)) == "Turnip: on by default", "Turnip's reason unchanged: %s", ShadowDeferWhy(18, false));
-    CHECK(std::string(ShadowDeferWhy(18, true)) == "Turnip: on by default", "Turnip's reason with a Deck flag: %s", ShadowDeferWhy(18, true));
-    CHECK(std::string(ShadowDeferWhy(3, true)) == "a Steam Deck with RADV: on by default", "the Deck's reason: %s", ShadowDeferWhy(3, true));
-    CHECK(std::string(ShadowDeferWhy(3, false)) == "not Turnip, not a Steam Deck with RADV: off by default", "RADV elsewhere: %s",
-        ShadowDeferWhy(3, false));
-    CHECK(std::string(ShadowDeferWhy(6, true)) == "not Turnip, not a Steam Deck with RADV: off by default", "a Deck on another driver: %s",
-        ShadowDeferWhy(6, true));
+    CHECK(std::string(ShadowDeferWhy(18, false, false)) == "Turnip: on by default", "Turnip's reason unchanged: %s", ShadowDeferWhy(18, false, false));
+    CHECK(std::string(ShadowDeferWhy(18, true, false)) == "Turnip: on by default", "Turnip's reason with a Deck flag: %s", ShadowDeferWhy(18, true, false));
+    CHECK(std::string(ShadowDeferWhy(3, true, false)) == "a Steam Deck with RADV: on by default", "the Deck's reason: %s", ShadowDeferWhy(3, true, false));
+    CHECK(std::string(ShadowDeferWhy(3, false, false)) == "not Turnip, not a Steam Deck with RADV: off by default", "RADV elsewhere: %s",
+        ShadowDeferWhy(3, false, false));
+    CHECK(std::string(ShadowDeferWhy(6, true, false)) == "not Turnip, not a Steam Deck with RADV: off by default", "a Deck on another driver: %s",
+        ShadowDeferWhy(6, true, false));
+    // Each reason says on exactly when the default is on.
+    // An Intel integrated GPU (the presenter's integratedGpuDefaults: integrated, vendor 0x8086): on, whatever the driver
+    // (#121: Mesa's ANV, VkDriverId 6) and the machine, with its own reason; Turnip's and the Deck's reasons first.
+    CHECK(ShadowDeferDefault(6, false, true) == 1, "an Intel integrated GPU with ANV (6): on");
+    CHECK(ShadowDeferDefault(0, false, true) == 1, "an Intel integrated GPU, no driver id: on");
+    CHECK(ShadowDeferDefault(22, false, true) == 1, "an Intel integrated GPU through Venus (22): on");
+    CHECK(ShadowDeferDefault(6, true, true) == 1, "an Intel integrated GPU, a Deck flag set: on");
+    CHECK(ShadowDeferDefault(6, false, false) == 0, "ANV without the flag (Intel Arc, discrete): off, as before");
+    CHECK(std::string(ShadowDeferWhy(6, false, true)) == "an Intel integrated GPU: on by default", "the Intel reason: %s", ShadowDeferWhy(6, false, true));
+    CHECK(std::string(ShadowDeferWhy(6, true, true)) == "an Intel integrated GPU: on by default", "with a Deck flag (not RADV): %s",
+        ShadowDeferWhy(6, true, true));
+    CHECK(std::string(ShadowDeferWhy(6, false, false)) == "not Turnip, not a Steam Deck with RADV: off by default",
+        "the off reason unchanged (Intel Arc, the Steam Machine): %s", ShadowDeferWhy(6, false, false));
+    // Without the flag, every answer as before the Intel case (the table above, every driver and machine).
+    for (uint32_t id : { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 13u, 18u, 19u, 20u, 22u, 24u, 26u })
+        for (bool deck : { false, true })
+            CHECK(ShadowDeferDefault(id, deck, false) == (id == 18 || (id == 3 && deck) ? 1 : 0), "without the flag: driver %u, deck %d as before",
+                id, int(deck));
     // Each reason says on exactly when the default is on.
     for (uint32_t id : { 0u, 1u, 3u, 4u, 6u, 18u, 19u, 20u, 26u })
         for (bool deck : { false, true })
-            CHECK((std::string(ShadowDeferWhy(id, deck)).find(": on by default") != std::string::npos) == (ShadowDeferDefault(id, deck) == 1),
-                "the reason and the default agree (driver %u, deck %d)", id, int(deck));
+            for (bool intel : { false, true })
+                CHECK((std::string(ShadowDeferWhy(id, deck, intel)).find(": on by default") != std::string::npos) ==
+                          (ShadowDeferDefault(id, deck, intel) == 1),
+                    "the reason and the default agree (driver %u, deck %d, Intel %d)", id, int(deck), int(intel));
     // The machine (video/steam_device.h): a Deck is Valve's Jupiter (LCD) or Galileo (OLED) on x86-64; the Steam Machine
     // (Fremont) and anything else is not; arm64 Linux is the Frame.
     using video::SteamDevice;
@@ -154,26 +175,32 @@ static void TestRenderer(const char* path)
     if (at != std::string::npos && old != std::string::npos)
     {
         const std::string block = code.substr(at, old - at);
-        CHECK(block.find("\nvoidShadowDeferForDevice(uint32_tdriverId)\n{\n"
+        CHECK(block.find("\nvoidShadowDeferForDevice(uint32_tdriverId,boolintelIntegrated)\n{\n"
             "constbooldeck=video::ThisSteamDevice()==video::SteamDevice::Deck;\n"
-            "s_shadowDefer=gpu::ShadowDeferValue(std::getenv(\"NFSMW_SHADOW_DEFER\"),gpu::ShadowDeferDefault(driverId,deck));\n") !=
-            std::string::npos, "ShadowDeferForDevice applies the rule with the driver and video::ThisSteamDevice() == Deck (the variable wins)");
+            "s_shadowDefer=gpu::ShadowDeferValue(std::getenv(\"NFSMW_SHADOW_DEFER\"),gpu::ShadowDeferDefault(driverId,deck,intelIntegrated));\n") !=
+            std::string::npos,
+            "ShadowDeferForDevice applies the rule with the driver, video::ThisSteamDevice() == Deck and the Intel flag (the variable wins)");
         CHECK(block.find("fprintf(stderr,\"[renderer]shadowdefer%s(%s;NFSMW_SHADOW_DEFERoverrides)\\n\",\n"
-            "s_shadowDefer==2?\"alt\":s_shadowDefer?\"on\":\"off\",gpu::ShadowDeferWhy(driverId,deck));\n") != std::string::npos,
+            "s_shadowDefer==2?\"alt\":s_shadowDefer?\"on\":\"off\",gpu::ShadowDeferWhy(driverId,deck,intelIntegrated));\n") != std::string::npos,
             "the log line keeps the Frame's log format and takes the rule's own reason");
         CHECK(Count(block, "deck") == 3, "the Deck flag: computed once from ThisSteamDevice(), used by the rule and its reason, nowhere else: %zu",
             Count(block, "deck"));
+        CHECK(Count(block, "intelIntegrated") == 3, "the Intel flag: the parameter, given to the rule and its reason, nowhere else: %zu",
+            Count(block, "intelIntegrated"));
     }
     CHECK(Assignments(code, "s_shadowDefer") == 1, "s_shadowDefer is assigned once after its declaration (ShadowDeferForDevice): %zu",
         Assignments(code, "s_shadowDefer"));
-    // Initialize calls it once, on Linux arm64 only, with the device's driver, before the first frame.
+    // Initialize calls it once, on desktop Linux only, with the device's driver and the presenter's Intel flag, before the
+    // first frame and after PassDefaultsForDevice.
     const std::string call = linuxArm64 + "{\nVkPhysicalDevicePropertiesprops;\nvkGetPhysicalDeviceProperties(s_vk->physical,&props);\n"
-        "ShadowDeferForDevice(DriverId(props));\n}\n#endif\n";
+        "ShadowDeferForDevice(DriverId(props),s_vk->integratedGpuDefaults);\n}\n#endif\n";
     size_t init = code.find("\nboolInitialize(constuint32_t*regs)\n{\n");
     CHECK(init != std::string::npos, "Initialize found");
     size_t c = code.find(call);
-    CHECK(c != std::string::npos && init != std::string::npos && c > init && c < init + 600,
-        "Initialize calls ShadowDeferForDevice(DriverId(props)) under the Linux (not Android) #if, at its start");
+    CHECK(c != std::string::npos && init != std::string::npos && c > init && c < init + 700,
+        "Initialize calls ShadowDeferForDevice(DriverId(props), s_vk->integratedGpuDefaults) under the Linux (not Android) #if, at its start");
+    size_t pd = code.find("\nPassDefaultsForDevice();\n");
+    CHECK(pd != std::string::npos && init != std::string::npos && pd > init && pd < c, "after PassDefaultsForDevice (its lines first)");
     CHECK(Count(code, "ShadowDeferForDevice(") == 2, "ShadowDeferForDevice is defined once and called once: %zu",
         Count(code, "ShadowDeferForDevice("));
     CHECK(code.find(linuxArm64 + "#include\"shadow_defer_default.h\"\n#endif\n") != std::string::npos,

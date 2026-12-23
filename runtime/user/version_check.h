@@ -177,6 +177,30 @@ namespace version
         return word.size() >= 2 && word.front() == '#' && word[1] >= '0' && word[1] <= '9';
     }
 
+    // "Settings", "Controls,", "(Options": a word that starts with a capital
+    // letter (after an opening parenthesis or quote mark, if any).
+    inline bool IsCapitalised(std::string_view word)
+    {
+        while (!word.empty() && (word.front() == '(' || word.front() == '"'))
+            word.remove_prefix(1);
+        return !word.empty() && word.front() >= 'A' && word.front() <= 'Z';
+    }
+
+    // "Frame", "Rate", "(UHD": a word of a name, as settings and products
+    // have them: a capital letter, then letters only (after an opening
+    // parenthesis or quote mark, if any). Not "M1", "C#", "iPhone" or "Pro,".
+    inline bool IsNameWord(std::string_view word)
+    {
+        while (!word.empty() && (word.front() == '(' || word.front() == '"'))
+            word.remove_prefix(1);
+        if (!IsCapitalised(word))
+            return false;
+        for (char c : word)
+            if ((c < 'A' || c > 'Z') && (c < 'a' || c > 'z'))
+                return false;
+        return true;
+    }
+
     // The spaces a line keeps (a no-break space instead):
     // - between a number and its unit ("about 1 ms");
     // - through a range that has a unit ("9 to 21 %", "0.5 to 1.5 ms": v0.2.6's
@@ -185,7 +209,16 @@ namespace version
     // - between a word and a parenthesis that closes in the word it opens
     //   ("Auto (3600x1600)", "hot ("serious")"). One that goes on is a place
     //   to break like any other: holding "GPU (reported with ..." ended the
-    //   line before it a word early.
+    //   line before it a word early;
+    // - through a menu path: both sides of a lone ">" between two
+    //   capitalised words ("Settings > Controls > Controller": v0.2.8's
+    //   ended a line at "Settings" at 1280x800; not "2 > 1");
+    // - between a name and a number after it that has no unit: a setting
+    //   and its value, a product and its number ("Frame Rate 60": v0.2.8's
+    //   ended a line at "Frame Rate" at 1920x1080; "PlayStation 3"). The
+    //   name is the capitalised words before the number (IsNameWord); "Mac 4
+    //   to 12 %" is a range, held by the rule above, not "Mac 4".
+    // A group wider than the line still breaks, at its own spaces (WrapNote).
     inline std::string KeepTogether(std::string_view text)
     {
         // The text's spaces: plain ones, and those a `code` span holds already.
@@ -212,6 +245,19 @@ namespace version
             return text.substr(start, (n == spaces.size() ? text.size() : spaces[n].at) - start);
         };
 
+        // A number with a unit after it, or a range with one ("4 to 12 %").
+        auto quantity = [&](size_t n) {
+            return IsNumber(word(n)) && (IsUnit(word(n + 1)) || (word(n + 1) == "to" && IsNumber(word(n + 2)) && IsUnit(word(n + 3))));
+        };
+        // A number, with the punctuation after it ("60", "3,", "620)."), not
+        // one that opens a parenthesis ("Deck (2 of 3 runs)": the rule
+        // above for those).
+        auto value = [](std::string_view w) {
+            while (!w.empty() && std::string_view(".,;:!?)\"").find(w.back()) != std::string_view::npos)
+                w.remove_suffix(1);
+            return !w.empty() && w.front() != '(' && w.front() != '"' && IsNumber(w);
+        };
+
         std::vector<bool> held(spaces.size(), false);
         for (size_t n = 0; n < spaces.size(); n++)
         {
@@ -224,6 +270,16 @@ namespace version
                 held[n] = true;
             if (IsNumber(left) && right == "to" && IsNumber(word(n + 2)) && IsUnit(word(n + 3)))
                 held[n] = held[n + 1] = true;  // the unit's own space: by the rule above
+            if (right == ">" && IsCapitalised(left) && IsCapitalised(word(n + 2)))
+                held[n] = held[n + 1] = true;  // a menu path
+            if (IsNameWord(left) && value(right) && !quantity(n + 1))
+            {
+                // A name and its number: back through the name's words, to
+                // the first, or to one that opens a parenthesis or a quote.
+                held[n] = true;
+                for (size_t m = n; m > 0 && IsNameWord(word(m - 1)) && word(m).front() != '(' && word(m).front() != '"'; m--)
+                    held[m - 1] = true;
+            }
         }
 
         std::string out;
@@ -306,8 +362,10 @@ namespace version
     // path stays whole ("~/.local/share/...": ImGui's own wrapping also
     // breaks after a '.' or a quote mark before a letter), and never at a
     // no-break space. A word wider than the line alone breaks at its
-    // no-break spaces, then wherever it must; nothing is dropped but the
-    // spaces where lines end. `measure(text)`: the width text is drawn.
+    // no-break spaces (a menu path after a ">" rather than before one, when
+    // it can: no line starts "> Controls"), then wherever it must; nothing
+    // is dropped but the spaces where lines end. `measure(text)`: the width
+    // text is drawn.
     template <typename Measure>
     std::string WrapNote(std::string_view text, float width, const Measure& measure)
     {
@@ -331,8 +389,9 @@ namespace version
         size_t start = 0;
         auto fits = [&](size_t end) { return measure(all.substr(start, end - start)) <= width; };
         // The last point in `points` after `start` and before `limit` whose
-        // line fits (the first space of a run: no line ends in a space).
-        auto lastFit = [&](const std::vector<size_t>& points, size_t limit) {
+        // line fits (the first space of a run: no line ends in a space), and
+        // with `notBeforeArrow`, not a space just before a ">".
+        auto lastFit = [&](const std::vector<size_t>& points, size_t limit, bool notBeforeArrow = false) {
             size_t best = std::string_view::npos;
             for (size_t p : points)
             {
@@ -340,6 +399,8 @@ namespace version
                     continue;
                 if (p >= limit || !fits(p))
                     break;
+                if (notBeforeArrow && p + 1 < all.size() && all[p + 1] == '>')
+                    continue;
                 best = p;
             }
             return best;
@@ -362,7 +423,9 @@ namespace version
                         wordEnd = p;
                         break;
                     }
-                at = lastFit(held, wordEnd);
+                at = lastFit(held, wordEnd, true);
+                if (at == std::string_view::npos)
+                    at = lastFit(held, wordEnd);
             }
             if (at == std::string_view::npos)
             {

@@ -398,9 +398,18 @@ namespace install
             info.available = *space + reclaimable;
             if (info.available >= info.required)
                 return {};
+#ifdef __ANDROID__
+            // The app's own storage is the only place the game can go: no
+            // folder worth naming (nor as the result's file), no other drive
+            // to choose.
+            return Fail(Error::NotEnoughSpace, std::format("Not enough free space on this device: the game needs {}, and there's "
+                "{} free. Free up {} in Android's Settings > Storage, then choose Back and pick the image again.",
+                FormatSize(info.required), FormatSize(info.available), FormatSize(info.required - info.available)));
+#else
             return Fail(Error::NotEnoughSpace, std::format("Not enough disk space: the game needs {}, and {} has {} free. "
                 "Free up {} or choose another drive.", FormatSize(info.required), folder.string(),
                 FormatSize(info.available), FormatSize(info.required - info.available)), folder.string());
+#endif
         }
 
         // One install at a time per parent folder: an exclusive flock on the

@@ -5,9 +5,15 @@
 // callback submits the mixed frame with XAudioSubmitRenderDriverFrame
 // (256 samples x 6 channels, planar big-endian float).
 //
-// Frames go to an SDL3 audio stream (5.1 float; SDL downmixes to whatever
+// Frames go to an SDL3 audio stream (5.1 float; SDL converts for whatever
 // the device has; with Settings > Audio > 7.1 Speakers, 7.1 on an 8-channel
-// device: apu/speaker_layout.h). The callback runs like the hardware's: one
+// device: apu/speaker_layout.h), or, where SDL would mix them down to stereo
+// itself (a 1- or 2-channel device, whatever the setting says), mixed down
+// here at the game's own level with a peak limiter (apu/stereo_downmix.h:
+// SDL's own mixdown played the game about 10 dB quiet, Carbon's GitHub issue
+// #15). On Android the output is always asked for in stereo (OpenDevice):
+// given 5.1, Android plays the first two channels and drops the rest. The
+// callback runs like the hardware's: one
 // frame every 5.33 ms, evenly (the game's voices hold only a couple of frames of
 // decoded audio). Calling it in
 // bursts of whatever the device pulls at once (1024+ samples on PipeWire)
@@ -18,7 +24,9 @@
 // (apu/audio_cadence.h): all of the game's sound, its sound commands
 // included, runs on this callback, so a device that stops taking audio must
 // not stop it (GitHub issue #20: the sound stopped for good, then the game
-// hung after the race). What such a device can't take is dropped, and the
+// hung after the race). A callback that would find the game's mix not there
+// yet waits for it as long as that queue can spare the time (apu/ea_mixer.h).
+// What such a device can't take is dropped, and the
 // log says when it stopped and started taking audio again. NFSMW_MUTE=1
 // (or no audio device) keeps the same cadence with no output. The driver
 // handle and wrapped argument follow Xenia.
@@ -31,10 +39,13 @@
 #include <stdafx.h>
 #include "audio.h"
 #include "audio_cadence.h"
+#include "ea_mixer.h"
 #include "speaker_layout.h"
+#include "stereo_downmix.h"
 #include <kernel/function.h>
 #include <cpu/guest_thread.h>
 #include <cpu/guest_time.h>
+#include <cpu/host_cpu.h>
 #include <platform/timer.h>
 #include <SDL3/SDL.h>
 #include <utility>
@@ -62,11 +73,13 @@ namespace
     // a suspension can't slip between the check and the start.
     std::mutex s_streamMutex;
     SDL_AudioStream* s_stream = nullptr;
-    // What the stream takes (apu/speaker_layout.h): 5.1, or 7.1 with 7.1
-    // Speakers on and an 8-channel device. The audio thread sets it (and
-    // OpenDevice before that thread starts); s_channels and
-    // s_deviceChannels are read from any thread (QueuedMs, the menu).
+    // What the stream takes (apu/speaker_layout.h): 5.1, 7.1 with 7.1
+    // Speakers on and an 8-channel device, or stereo mixed down here on a 1-
+    // or 2-channel device. The audio thread sets it (and OpenDevice before
+    // that thread starts), and owns the stereo mixdown's limiter; s_channels
+    // and s_deviceChannels are read from any thread (QueuedMs, the menu).
     apu::SpeakerLayout s_layout = apu::SpeakerLayout::Game51;
+    apu::StereoLimiter s_limiter;
     std::atomic<uint32_t> s_channels{ CHANNELS };
     std::atomic<int> s_deviceChannels{ 0 };  // 0: no device (yet)
     int FrameBytes() { return int(SAMPLES_PER_FRAME * s_channels.load(std::memory_order_relaxed) * sizeof(float)); }
@@ -88,13 +101,28 @@ namespace
 
     // The stream's layout for its device's channels and the 7.1 Speakers
     // setting (apu/speaker_layout.h): when it changes (the setting, or a
-    // device with other channels), the stream takes the new layout from
-    // the next frame on; what is queued plays out in the old one (SDL keeps
-    // each format's data apart). Off, or not 7.1, it stays 5.1 as before.
+    // device with other channels: headphones out, a 5.1 receiver in), the
+    // stream takes the new layout from the next frame on; what is queued
+    // plays out in the old one (SDL keeps each format's data apart). Off, or
+    // not 7.1, it stays 5.1 as before, except on a 1- or 2-channel device,
+    // where the 5.1 is mixed down to stereo here (apu/stereo_downmix.h).
     void LogWide()
     {
         fprintf(stderr, "[audio] 7.1 Speakers: 7.1 output, the game's two surround channels on the back and side pairs (%.1f dB each)\n",
             20.0 * std::log10(double(apu::kSurroundShare)));
+    }
+
+    void LogStereo(int deviceChannels)
+    {
+        fprintf(stderr, "[audio] the output has %d channel%s: the game's 5.1 is mixed down to stereo here (front 0 dB, "
+            "centre and surrounds -3 dB, LFE left out; a peak limiter above -3 dBFS), not by SDL (-10.6 dB)\n",
+            deviceChannels, deviceChannels == 1 ? "" : "s");
+    }
+
+    // For the output lines: the layout, and for stereo where it was mixed down.
+    const char* LayoutName()
+    {
+        return s_layout == apu::SpeakerLayout::Stereo ? "stereo (the game's 5.1 mixed down here)" : apu::SpeakerLayoutName(s_layout);
     }
 
     void FollowLayout(int deviceChannels)
@@ -104,23 +132,35 @@ namespace
         static int noted = -1;  // the device channels last logged about
         if (layout != s_layout)
         {
+            // 7.1 Speakers' lines as before; the stereo mixdown's are its own.
+            const bool wide = layout == apu::SpeakerLayout::Wide71 || s_layout == apu::SpeakerLayout::Wide71;
             const SDL_AudioSpec spec{ SDL_AUDIO_F32, int(apu::ChannelsOf(layout)), int(SAMPLE_RATE) };
             if (!SDL_SetAudioStreamFormat(s_stream, &spec, nullptr))
             {
                 static bool logged = false;  // it's tried again every second: say so once
                 if (!std::exchange(logged, true))
-                    fprintf(stderr, "[audio] 7.1 Speakers: couldn't switch the output to %s: %s (staying %s)\n",
+                    fprintf(stderr, "[audio] %scouldn't switch the output to %s: %s (staying %s)\n", wide ? "7.1 Speakers: " : "",
                         apu::SpeakerLayoutName(layout), SDL_GetError(), apu::SpeakerLayoutName(s_layout));
                 return;
             }
             s_layout = layout;
             s_channels.store(apu::ChannelsOf(layout), std::memory_order_relaxed);
             noted = deviceChannels;
-            if (layout == apu::SpeakerLayout::Wide71)
+            if (layout == apu::SpeakerLayout::Stereo)
+            {
+                s_limiter.Reset();
+                LogStereo(deviceChannels);
+                if (on)
+                    fprintf(stderr, "[audio] 7.1 Speakers is on, but the output has %d channel%s, not 8: stereo\n",
+                        deviceChannels, deviceChannels == 1 ? "" : "s");
+            }
+            else if (layout == apu::SpeakerLayout::Wide71)
                 LogWide();
-            else
+            else if (wide)
                 fprintf(stderr, "[audio] 7.1 Speakers: 5.1 output as before (%s, the device has %d channels)\n",
                     on ? "on" : "off", deviceChannels);
+            else
+                fprintf(stderr, "[audio] the output has %d channels: the game's 5.1 as it is\n", deviceChannels);
             return;
         }
         // Once per device: 7.1 in use; an 8-channel output with the setting
@@ -138,6 +178,8 @@ namespace
             else if (on && layout == apu::SpeakerLayout::Game51)
                 fprintf(stderr, "[audio] 7.1 Speakers is on, but the output has %d channels, not 8: 5.1 as before\n",
                     deviceChannels);
+            else if (layout == apu::SpeakerLayout::Stereo)
+                LogStereo(deviceChannels);
         }
     }
 
@@ -161,7 +203,7 @@ namespace
         s_deviceFrames = deviceFrames;
         s_targetFrames = std::max(4, (2 * deviceFrames + int(SAMPLES_PER_FRAME) - 1) / int(SAMPLES_PER_FRAME));
         fprintf(stderr, "[audio] %s: %s, %s float at %u Hz (device %d ch, %s at %d Hz; device buffer %d samples, queue target %.1f ms)\n",
-            opening ? "output" : "output now", SDL_GetAudioDeviceName(device), apu::SpeakerLayoutName(s_layout), SAMPLE_RATE, deviceSpec.channels,
+            opening ? "output" : "output now", SDL_GetAudioDeviceName(device), LayoutName(), SAMPLE_RATE, deviceSpec.channels,
             SDL_GetAudioFormatName(deviceSpec.format), deviceSpec.freq, deviceFrames,
             1000.0 * s_targetFrames * SAMPLES_PER_FRAME / SAMPLE_RATE);
     }
@@ -193,14 +235,30 @@ namespace
         }
         // 7.1 Speakers on and a default device with 8 channels: ask for 7.1
         // (the stream's format, and what the device is opened with where the
-        // system lets the app choose). Otherwise 5.1, as before.
+        // system lets the app choose). Otherwise 5.1, as before, never stereo:
+        // a system that mixes down itself (macOS and iOS, SteamOS's PipeWire)
+        // opens the device at the 5.1 asked for, even where it reports stereo
+        // before; FollowDevice mixes down here only where the device turned
+        // out to have 1 or 2 channels (Windows' shared-mode format with
+        // stereo speakers or headphones).
+#ifdef __ANDROID__
+        // Android: always stereo, mixed down here. It opens 5.1 too, but SDL
+        // gives AAudio only the number of channels, not which is which, and
+        // Android then plays the first two and drops the others: the centre,
+        // which carries most of a race (the player's engine), and the
+        // surrounds. A 7.1 output gets stereo as well (7.1 Speakers' row in
+        // the settings says that nothing changes).
+        const apu::SpeakerLayout layout = apu::SpeakerLayout::Stereo;
+#else
         apu::SpeakerLayout layout = apu::SpeakerLayout::Game51;
         if (settings::GetBool(settings::Id::Speakers71))
         {
             SDL_AudioSpec deviceSpec{};
-            if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &deviceSpec, nullptr))
-                layout = apu::SpeakerLayoutFor(true, deviceSpec.channels);
+            if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &deviceSpec, nullptr) &&
+                apu::SpeakerLayoutFor(true, deviceSpec.channels) == apu::SpeakerLayout::Wide71)
+                layout = apu::SpeakerLayout::Wide71;
         }
+#endif
         SDL_AudioSpec spec{ SDL_AUDIO_F32, int(apu::ChannelsOf(layout)), int(SAMPLE_RATE) };
         SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
         if (!stream)
@@ -229,6 +287,45 @@ namespace
             ctx.ppcContext.r3.u64 = s_callbackArgPtr;
             g_memory.FindFunction(callback)(ctx.ppcContext, g_memory.base);
         }
+    }
+
+    // Before each callback: the game's mix for it, waited for when it isn't
+    // there yet and the queue can spare the time (apu/ea_mixer.h).
+    // The audio thread only; the last wait's end is for its pacing line.
+    int64_t s_waitEndNs = 0;
+    void WaitForMixer()
+    {
+        static const bool on = [] { const char* v = std::getenv("NFSMW_MIXER_WAIT"); return !v || v[0] != '0'; }();
+        static const bool logAll = std::getenv("NFSMW_AUDIO_LOG") != nullptr;
+        static uint32_t late = 0, silent = 0;
+        static double worstMs = 0;
+        static int64_t logged = SteadyNs();
+        const int64_t from = SteadyNs();
+        // At most every 10 s, and only when a callback played silence (a
+        // crackle): a player's log shows where it came from.
+        if (from - logged >= 10'000'000'000 && (silent || (logAll && late)))
+        {
+            fprintf(stderr, "[audio] the game's mix was late for %u callbacks in %.0f s: waited up to %.1f ms, %u of them played "
+                "5 ms of silence\n", late, double(from - logged) / 1e9, worstMs, silent);
+            late = silent = 0;
+            worstMs = 0;
+            logged = from;
+        }
+        if (!s_stream || s_cadence.Stalled() || !apu::ea_mixer::VoiceIsEmpty())
+            return;
+        late++;
+        if (on)
+            hostcpu::TightenTimerSlack();
+        int64_t now = from;
+        while (on && !guesttime::Suspended() && apu::ea_mixer::Wait(apu::ea_mixer::VoiceIsEmpty(),
+            std::max(0, SDL_GetAudioStreamQueued(s_stream)) / FrameBytes(), s_targetFrames, now - from))
+        {
+            platform::SleepUntil(now + 200'000);
+            now = SteadyNs();
+        }
+        s_waitEndNs = now;
+        worstMs = std::max(worstMs, double(now - from) / 1e6);
+        silent += apu::ea_mixer::VoiceIsEmpty();
     }
 
     void AudioThread()
@@ -287,7 +384,10 @@ namespace
             {
                 const auto woke = steady_clock::now();
                 const double lateMs = duration<double, std::milli>(woke - next).count();
-                if (lateMs >= duration<double, std::milli>(INTERVAL).count())
+                // (A tick that fell due while a callback waited for the game's
+                // mix isn't the timer's.)
+                if (lateMs >= duration<double, std::milli>(INTERVAL).count() &&
+                    duration_cast<nanoseconds>(next.time_since_epoch()).count() > s_waitEndNs)
                 {
                     lateTicks++;
                     worstLateMs = std::max(worstLateMs, lateMs);
@@ -371,6 +471,9 @@ namespace
             }
             for (int i = 0; i < frames && !guesttime::Suspended(); i++)
             {
+                WaitForMixer();
+                if (guesttime::Suspended())
+                    break;
                 RenderFrame(ctx);
                 s_rendered.fetch_add(1, std::memory_order_relaxed);
                 s_lastRenderNs.store(SteadyNs(), std::memory_order_relaxed);
@@ -409,7 +512,9 @@ namespace apu
         if (!s_stream)
             return text + "Output device: none (muted by NFSMW_MUTE, or no device).\n";
         const int64_t stalled = s_deviceStalledNs.load();
-        text += std::format("Output device: {:.1f} ms queued (target {:.1f} ms); {}; {} frames dropped in all.\n", QueuedMs(),
+        text += std::format("Output device: {}; {:.1f} ms queued (target {:.1f} ms); {}; {} frames dropped in all.\n",
+            s_channels.load(std::memory_order_relaxed) == 2 ? "stereo, mixed down here"
+                : s_channels.load(std::memory_order_relaxed) == 8 ? "7.1, the surrounds on both pairs" : "5.1", QueuedMs(),
             1000.0 * s_targetFrames * SAMPLES_PER_FRAME / SAMPLE_RATE,
             stalled ? std::format("not taking audio for {:.1f} s", double(now - stalled) / 1e9) : std::string("taking audio"),
             s_dropped.load());
@@ -530,11 +635,13 @@ uint32_t XAudioSubmitRenderDriverFrame(uint32_t driver, void* samples)
             }
         }
     }
-    // The frame as the stream takes it: 5.1 as the game mixed it, or 7.1
-    // with the surrounds on both pairs (apu/speaker_layout.h).
+    // The frame: 5.1 as the game mixed it, or 7.1 with the surrounds on both
+    // pairs (apu/speaker_layout.h); for a stereo layout the 5.1, mixed down
+    // below.
+    const apu::SpeakerLayout frameLayout = apu::InterleavedLayout(s_layout);
     float out[SAMPLES_PER_FRAME * apu::kMaxChannels];
-    const uint32_t outFloats = SAMPLES_PER_FRAME * apu::ChannelsOf(s_layout);
-    apu::InterleaveFrame(static_cast<const uint32_t*>(samples), SAMPLES_PER_FRAME, s_layout, out);
+    const uint32_t outFloats = SAMPLES_PER_FRAME * apu::ChannelsOf(frameLayout);
+    apu::InterleaveFrame(static_cast<const uint32_t*>(samples), SAMPLES_PER_FRAME, frameLayout, out);
     // Cut-out detection: the device ran dry, or the game's frames stopped.
     // Gaps in guest time, so a suspension (the device paused with it) isn't
     // one, even for a frame that was under way as it began.
@@ -571,12 +678,24 @@ uint32_t XAudioSubmitRenderDriverFrame(uint32_t driver, void* samples)
         s_dropped.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
-    SDL_PutAudioStreamData(s_stream, out, int(outFloats * sizeof(float)));
+    // A 1- or 2-channel device: mixed down to stereo here, then the limiter
+    // (apu/stereo_downmix.h). Otherwise the frame as above, as before.
+    const bool stereo = s_layout == apu::SpeakerLayout::Stereo;
+    float mixed[SAMPLES_PER_FRAME * 2];
+    if (stereo)
+    {
+        apu::DownmixToStereo(out, SAMPLES_PER_FRAME, mixed);
+        s_limiter.Process(mixed, SAMPLES_PER_FRAME);
+        SDL_PutAudioStreamData(s_stream, mixed, sizeof(mixed));
+    }
+    else
+        SDL_PutAudioStreamData(s_stream, out, int(outFloats * sizeof(float)));
 
-    // NFSMW_AUDIO_DUMP=<file>: the final mix as raw interleaved float (48 kHz)
-    // as the stream takes it: 6 channels, or 8 while 7.1 Speakers is in use
-    // (a switch mid-dump changes it from there); from NFSMW_AUDIO_DUMP_FROM
-    // seconds for NFSMW_AUDIO_DUMP_SECONDS (default 30).
+    // NFSMW_AUDIO_DUMP=<file>: the final mix as raw interleaved float (48 kHz):
+    // 6 channels (the game's 5.1, before any stereo mixdown here), or 8 while
+    // 7.1 Speakers is in use (as the stream takes it; a switch mid-dump
+    // changes it from there); from NFSMW_AUDIO_DUMP_FROM seconds for
+    // NFSMW_AUDIO_DUMP_SECONDS (default 30).
     {
         static const char* dumpPath = std::getenv("NFSMW_AUDIO_DUMP");
         static const double from = [] { const char* v = std::getenv("NFSMW_AUDIO_DUMP_FROM"); return v ? std::atof(v) : 0.0; }();
@@ -602,26 +721,45 @@ uint32_t XAudioSubmitRenderDriverFrame(uint32_t driver, void* samples)
         }
     }
 
-    // NFSMW_AUDIO_LOG=1: level meter every ~2 s.
+    // NFSMW_AUDIO_LOG=1: level meter every ~2 s (the frame above; with a
+    // stereo device, what the stream got too, and the limiter's work).
     static const bool logLevels = std::getenv("NFSMW_AUDIO_LOG") != nullptr;
     if (logLevels)
     {
-        static double sumSquares = 0;
-        static float peak = 0;
-        static uint32_t frames = 0;
+        static double sumSquares = 0, stereoSquares = 0;
+        static float peak = 0, stereoPeak = 0;
+        static uint32_t frames = 0, stereoFrames = 0;
         for (uint32_t k = 0; k < outFloats; k++)
         {
             const float v = out[k];
             sumSquares += double(v) * v;
             peak = std::max(peak, std::fabs(v));
         }
+        if (stereo)
+        {
+            for (float v : mixed)
+            {
+                stereoSquares += double(v) * v;
+                stereoPeak = std::max(stereoPeak, std::fabs(v));
+            }
+            stereoFrames++;
+        }
         if (++frames == 375)
         {
-            fprintf(stderr, "[audio] level: peak %.3f, rms %.4f\n", peak,
-                std::sqrt(sumSquares / (375.0 * outFloats)));
-            sumSquares = 0;
-            peak = 0;
-            frames = 0;
+            if (stereoFrames)
+            {
+                const apu::StereoLimiter::Stats st = s_limiter.TakeStats();
+                fprintf(stderr, "[audio] level: peak %.3f, rms %.4f; stereo out: peak %.3f, rms %.4f, limiter on %.1f%% of it "
+                    "(lowest gain %.3f)\n", peak, std::sqrt(sumSquares / (375.0 * outFloats)), stereoPeak,
+                    std::sqrt(stereoSquares / (double(stereoFrames) * SAMPLES_PER_FRAME * 2)),
+                    100.0 * double(st.reduced) / (double(stereoFrames) * SAMPLES_PER_FRAME), st.lowest);
+            }
+            else
+                fprintf(stderr, "[audio] level: peak %.3f, rms %.4f\n", peak,
+                    std::sqrt(sumSquares / (375.0 * outFloats)));
+            sumSquares = stereoSquares = 0;
+            peak = stereoPeak = 0;
+            frames = stereoFrames = 0;
         }
     }
     return 0;

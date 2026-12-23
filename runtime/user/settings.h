@@ -63,6 +63,7 @@ namespace settings
         ShadowEdges,     // the sun shadow's edges: Smooth (PCF) or Classic (gpu/shadow_auto.h ShadowEdgesSmooth)
         SharpUi,         // Sharper UI: the front end's magnified art reconstructed (gpu/sharp_ui.h)
         MovieUpscaling,  // how movies are enlarged while they play at 1x (video/upscale.h MoviePass)
+        MotionBlur,    // the game's blur pass (gpu/renderer's ShaderOverride): Original or Off
         WindowWidth,   // hidden: the window's size, remembered between runs
         WindowHeight,  // hidden
         // Hidden: 1 once MigrateShadowResolution turned a pre-v0.2.4 file's
@@ -177,6 +178,10 @@ namespace settings
         // Game (the [game] table)
         GameLanguage,  // game/language.cpp: the game's language, game::language's ids (English = 0)
         BlackEdition,  // game/black_edition.h: the disc's Black Edition content (GitHub #100); at launch
+        // How much of the AI's catch-up the races keep (game/catch_up.h): 1 the
+        // game's own weights, 0.5 half of the help and the lift. Live: read
+        // where the weight is used.
+        CatchUp,
         Count
     };
     constexpr size_t kCount = size_t(Id::Count);
@@ -215,6 +220,9 @@ namespace settings
     // 360 did; Auto is Classic on a Steam Deck, Smooth everywhere else
     // (gpu/shadow_auto.h).
     enum class ShadowEdgesMode : int32_t { Auto = 0, Smooth = 1, Classic = 2 };
+    // Motion Blur: the game's own (1) or none (0).
+    constexpr int32_t kMotionBlurOriginal = 1;
+    constexpr int32_t kMotionBlurOff = 0;
     // Auto: a screen of another shape is filled (video/picture_fit), the HUD
     // kept in a centred 16:9 block: a wider one with a wider view (Hor+), a
     // narrower one (16:10: the Steam Deck, 1280x800 Macs; 3:2, 4:3) with a
@@ -293,6 +301,11 @@ namespace settings
 
     // The option table, in Id order.
     std::span<const Option> Options();
+    // Every option, in the order the settings menu shows a page's rows: Id
+    // order, except that Internal Resolution heads the Graphics page (the
+    // setting players look for first there). The menu's order only: the
+    // file keeps Id order (Save), with the same keys.
+    std::span<const Id> MenuOrder();
     const Option& Info(Id id);
     const Option* Find(std::string_view table, std::string_view key);
     const char* CategoryName(Category category);
@@ -452,4 +465,10 @@ namespace settings
     // RecordRefreshNotice does; any thread.
     bool RumbleNoteShown();
     bool RecordRumbleNote();
+
+    // The hint for opening the settings (ui/menu_hint.h) was closed, or the
+    // settings were opened: [app] menu_hint in settings.toml. Record sets
+    // it, in memory and in the file, as RecordRefreshNotice does; any thread.
+    bool MenuHintRecorded();
+    bool RecordMenuHint();
 }

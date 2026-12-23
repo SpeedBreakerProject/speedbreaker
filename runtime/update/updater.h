@@ -23,6 +23,9 @@
 //     (ui/update_dialog.cpp), whatever the setting says.
 //   - Either way, a newer version puts "Update to v0.2.5" first in the
 //     Settings menu's footer (FooterLabel), which opens the dialog with it.
+//   - Neither on Android's beta (check.h CheckOffered): no Settings row and
+//     no check at all, whatever the setting or the NFSMW_UPDATE_* hooks say
+//     (the app has no network permission).
 //
 // Test hooks (environment variables):
 //   NFSMW_TEST_VERSION=0.0.9    compare as this version instead of the

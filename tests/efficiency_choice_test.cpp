@@ -2,13 +2,17 @@
 // with. Without NFSMW_EFFICIENCY: all four on Apple, and PR #93's four there too; cpspin and lateguard on a Steam Deck (the DMI names
 // video/steam_device.h reads), gpuwait and sleep0 off there; cpspin, sleep0 and lateguard on the Steam Machine (Valve
 // "Fremont"), gpuwait off there; none on the Steam Frame, other Linux and the rest; PR #93's four (cpsync, d3dsync,
-// regmemsync, yieldsync) off everywhere but Apple. With it: exactly what it names, on any machine ("0" none, "1"/"all" all,
-// "sync" PR #93's four), or with a leading "+" the machine's defaults and what it names. The [efficiency] line's states
+// regmemsync, yieldsync) off everywhere but Apple. Android's own row (cpu/efficiency_android.h, added on top of Other's
+// Choose on Android only): kAndroidDefaults (d3dsync, regmemsync, yieldsync) when NFSMW_EFFICIENCY is unset or starts
+// with "+". With it: exactly what it names, on any machine ("0" none, "1"/"all" all, "sync" PR #93's four), or with a
+// leading "+" the machine's defaults and what it names. The [efficiency] line's states
 // (StateText): d3dsync says it has no effect where the GPU-wait back-off is off. Then cpu/efficiency.cpp (the path in argv[1]) is read to check it takes its
-// start state from Choose, the Deck from ThisSteamDevice and the Steam Machine from its DMI names, and its line's states from StateText. From the repo root:
+// start state from Choose, the Deck from ThisSteamDevice and the Steam Machine from its DMI names, Android's row under
+// __ANDROID__ only, and its line's states from StateText. From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/efficiency_choice_test.cpp -o build/efficiency_choice_test
 //   build/efficiency_choice_test runtime/cpu/efficiency.cpp
 #include <cpu/efficiency_choice.h>
+#include <cpu/efficiency_android.h>
 #include <video/steam_device.h>
 
 #include <cstdio>
@@ -40,6 +44,17 @@ static std::string Chosen(const char* setting, Machine m)
     return Text(on);
 }
 
+// What a run on Android starts with: cpu/efficiency.cpp's Choose with the machine Other, then Android's row.
+static std::string ChosenAndroid(const char* setting)
+{
+    bool on[kChoiceCount];
+    for (bool& b : on)
+        b = true;
+    Choose(setting, Machine::Other, on);
+    AddAndroidDefaults(setting, on);
+    return Text(on);
+}
+
 // The machine as cpu/efficiency.cpp decides it on Linux, from DMI names.
 static Machine LinuxMachine(bool arm64, const char* vendor, const char* product)
 {
@@ -54,6 +69,9 @@ static void Defaults()
     CHECK(Chosen(nullptr, Machine::SteamDeck) == "cpspin+lateguard", "%s", Chosen(nullptr, Machine::SteamDeck).c_str());
     CHECK(Chosen(nullptr, Machine::SteamMachine) == "cpspin+sleep0+lateguard", "%s", Chosen(nullptr, Machine::SteamMachine).c_str());
     CHECK(Chosen(nullptr, Machine::Other) == "none", "%s", Chosen(nullptr, Machine::Other).c_str());
+    // Android: its row, kAndroidDefaults read as NFSMW_EFFICIENCY would be: PR #93's waits without cpsync.
+    CHECK(ChosenAndroid(nullptr) == "d3dsync+regmemsync+yieldsync", "Android: %s", ChosenAndroid(nullptr).c_str());
+    CHECK(ChosenAndroid(nullptr) == Chosen(kAndroidDefaults, Machine::Other), "Android's row is kAndroidDefaults");
     // The machines by their DMI names (the Steam Machine and the Deck as read on them, 2026-11-15).
     CHECK(Chosen(nullptr, LinuxMachine(false, "Valve", "Galileo")) == "cpspin+lateguard", "Deck OLED");
     CHECK(Chosen(nullptr, LinuxMachine(false, "Valve", "Jupiter")) == "cpspin+lateguard", "Deck LCD");
@@ -84,6 +102,12 @@ static void Overrides()
         CHECK(Chosen("", m) == "none", "set but empty on machine %d", int(m));
         CHECK(Chosen("cpspinx,gpu", m) == "none", "no exact name on machine %d", int(m));
     }
+    // Android: a setting without "+" means exactly what it names there too.
+    CHECK(ChosenAndroid("0") == "none", "0 on Android");
+    CHECK(ChosenAndroid("1") == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "1 on Android");
+    CHECK(ChosenAndroid("sync") == "cpsync+d3dsync+regmemsync+yieldsync", "sync on Android: %s", ChosenAndroid("sync").c_str());
+    CHECK(ChosenAndroid("gpuwait") == "gpuwait", "gpuwait on Android: %s", ChosenAndroid("gpuwait").c_str());
+    CHECK(ChosenAndroid("") == "none", "set but empty on Android");
 }
 
 // cpu/efficiency.cpp uses this choice, with the Deck and the Steam Machine from video/steam_device.h.
@@ -95,6 +119,9 @@ static void Additions()
     CHECK(Chosen("+yieldsync,regmemsync", Machine::SteamDeck) == "cpspin+lateguard+regmemsync+yieldsync", "%s",
         Chosen("+yieldsync,regmemsync", Machine::SteamDeck).c_str());
     CHECK(Chosen("+d3dsync", Machine::Other) == "d3dsync", "+d3dsync elsewhere");
+    CHECK(ChosenAndroid("+cpspin") == "cpspin+d3dsync+regmemsync+yieldsync", "+cpspin on Android: %s", ChosenAndroid("+cpspin").c_str());
+    CHECK(ChosenAndroid("+cpsync") == "cpsync+d3dsync+regmemsync+yieldsync", "+cpsync on Android: %s", ChosenAndroid("+cpsync").c_str());
+    CHECK(ChosenAndroid("+") == ChosenAndroid(nullptr), "+ alone on Android: its defaults");
     CHECK(Chosen("+", Machine::SteamMachine) == "cpspin+sleep0+lateguard", "+ alone: the defaults");
     CHECK(Chosen("+0", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "+0 adds nothing");
     CHECK(Chosen("cpspin,gpuwait,sleep0,lateguard", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard", "Apple without PR #93's four: name #71's");
@@ -132,6 +159,11 @@ static void Source(const char* path)
         "the Steam Machine by its DMI names");
     CHECK(s.find("#if defined(__APPLE__)\n            return Machine::Apple;") != std::string::npos, "Apple first");
     CHECK(s.find("#elif defined(__linux__) && !defined(__ANDROID__)") != std::string::npos, "Linux but not Android");
+    CHECK(s.find("Choose(std::getenv(\"NFSMW_EFFICIENCY\"), ThisMachine(), on);\n#if defined(__ANDROID__)\n"
+                 "                AddAndroidDefaults(std::getenv(\"NFSMW_EFFICIENCY\"), on);") != std::string::npos,
+        "Android's row added after Choose, on Android only");
+    CHECK(s.find("#if defined(__ANDROID__)\n#include \"efficiency_android.h\"\n#endif") != std::string::npos,
+        "efficiency_android.h included on Android only");
     CHECK(s.find("const bool gpuWaitBackOff = backoff::Enabled(backoff::kGpuWait);") != std::string::npos
             && s.find("+ StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitBackOff);") != std::string::npos,
         "Describe gives each state by StateText, with the GPU-wait back-off's switch");

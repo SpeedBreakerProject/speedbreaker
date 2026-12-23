@@ -15,8 +15,8 @@
 //   checks it, twice: started from here (it may attach this test's console,
 //   when it has one), and through a relay without a console (NUL). Without
 //   the reopen the child's line never reaches the pipe.
-// (The console's code page needs a real console: the work notes' script
-// p2_console.py runs SpeedBreaker in one and reads what it shows.)
+// (The console's code page needs a real console, which this test can't make:
+// it was checked by running SpeedBreaker in one and reading what it shows.)
 #include <platform/startup.h>
 #include <platform/os.h>
 

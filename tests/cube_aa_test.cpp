@@ -51,6 +51,25 @@ static void TestParse()
     }
 }
 
+// The default (unset): ss, and msaa on Android (since 2026-12-12); msaa
+// without 4-sample attachments falls back to ss, never to off.
+static void TestDefault()
+{
+    CHECK(DefaultMode(false) == Mode::Supersample, "the default isn't ss");
+    CHECK(DefaultMode(true) == Mode::Msaa, "Android's default isn't msaa");
+#ifdef __ANDROID__
+    CHECK(kDefault == Mode::Msaa, "this build's default (Android) isn't msaa");
+#else
+    CHECK(kDefault == Mode::Supersample, "this build's default isn't ss");
+#endif
+    CHECK(WithoutMsaa(Mode::Msaa) == Mode::Supersample, "msaa without 4 samples isn't ss");
+    CHECK(WithoutMsaa(Mode::Supersample) == Mode::Supersample && WithoutMsaa(Mode::Off) == Mode::Off, "ss or off changed");
+    // Both defaults keep the game's four samples a pixel wherever they fall back.
+    for (bool android : { false, true })
+        CHECK(WithoutMsaa(DefaultMode(android)) == Mode::Supersample, "the %s default falls back to %s", android ? "Android" : "other",
+            ModeName(WithoutMsaa(DefaultMode(android))));
+}
+
 static void TestApplies()
 {
     // Off: no target, so every target is made as before.
@@ -245,12 +264,18 @@ static void TestRenderer(const char* path)
     ss << f.rdbuf();
     const std::string text = ss.str();
     auto has = [&](const char* what) { return text.find(what) != std::string::npos; };
-    // The switch, ss unless set (operator 2026-11-13), and its names.
-    CHECK(has("gpu::cube_aa::Mode s_cubeAA = gpu::cube_aa::Mode::Supersample;"), "the default isn't ss");
-    // The default takes the same checks as a set value: the untiled
-    // fallback and the start line run whether NFSMW_CUBE_AA is set or not.
-    CHECK(has("            }\n            // (Set or not: the default is ss.)\n            {\n                if (s_cubeAA == gpu::cube_aa::Mode::Msaa || s_cubeAAAlt)"),
+    // The switch, kDefault unless set (ss; msaa on Android), and its names.
+    CHECK(has("gpu::cube_aa::Mode s_cubeAA = gpu::cube_aa::kDefault;"), "the default isn't kDefault");
+    // The default takes the same checks as a set value: the 4-sample check,
+    // the untiled fallback and the start line run whether NFSMW_CUBE_AA is
+    // set or not.
+    CHECK(has("            }\n            // (Set or not: the default is kDefault, msaa on Android.)\n            {\n"
+              "                if (s_cubeAA == gpu::cube_aa::Mode::Msaa || s_cubeAAAlt)"),
         "the checks only run when NFSMW_CUBE_AA is set");
+    // Without 4-sample attachments msaa becomes ss (WithoutMsaa), not off.
+    CHECK(has("                            s_cubeAA = gpu::cube_aa::WithoutMsaa(s_cubeAA);\n                            s_cubeAAMsaaOk = false;"),
+        "msaa without 4 samples doesn't fall back with WithoutMsaa");
+    CHECK(!has("s_cubeAA = gpu::cube_aa::Mode::Off;\n                            s_cubeAAMsaaOk = false;"), "msaa without 4 samples still drops to off");
     CHECK(has("std::getenv(\"NFSMW_CUBE_AA\")") && has("gpu::cube_aa::ParseMode(v, s_cubeAA)"), "NFSMW_CUBE_AA isn't read");
     // Which target, its size, its factor.
     CHECK(has("rt->cube = gpu::cube_aa::Applies(s_cubeAA, pitch, wide);"), "CreateTarget doesn't use Applies");
@@ -287,6 +312,7 @@ static void TestRenderer(const char* path)
 int main(int argc, char** argv)
 {
     TestParse();
+    TestDefault();
     TestApplies();
     TestSurfaceRows();
     TestTargetSize();

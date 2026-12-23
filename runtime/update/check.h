@@ -126,7 +126,7 @@ namespace update
 
     // What the running build is, all known when it was compiled (never
     // guessed from the system): ThisDevice(). Tests pass any.
-    enum class Platform : uint8_t { MacOS, Linux, Windows, IOS, Other };
+    enum class Platform : uint8_t { MacOS, Linux, Windows, IOS, Android, Other };
     enum class Arch : uint8_t { Arm64, X86_64, Other };
     struct Device
     {
@@ -143,7 +143,13 @@ namespace update
     //   Windows x64          <prefix>-<version>-windows-x64-beta.zip in a beta; in a release
     //                        <prefix>-<version>-windows-x64.zip, or the -beta one
     //   iPhone, iPad         <prefix>-<version>-ios.ipa (a notice and a link only)
+    //   Android              none yet (CheckOffered)
     std::vector<std::string> DeviceAssetNames(const Device& device, std::string_view version, bool windowsBeta);
+    // Whether the device has Check for Updates at all (its Settings row, the
+    // startup check, any fetch): not Android's beta, which has no network
+    // permission and no file the check would know (a later beta adds
+    // <prefix>-android-arm64.apk, a transport and the permission).
+    bool CheckOffered(const Device& device);
 
     // A newer release counts only if it is complete for this device: its
     // file and the file's .sha256 are both among its assets, "uploaded",

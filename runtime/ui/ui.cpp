@@ -19,6 +19,9 @@
 // FeedWheelNav: the input events the backend has queued this frame; on iOS also DragToScroll (the window under a
 // touch, its scroll and the active item).
 #include <imgui_internal.h>
+#ifdef __ANDROID__
+#include <gpu/tiler2.h>
+#endif
 #if defined(__APPLE__) && TARGET_OS_IOS
 #include <platform/ios_ui.h>
 #endif
@@ -104,7 +107,17 @@ namespace ui
             constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                 ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
-            if (ImGui::Begin("##toast", nullptr, flags))
+            const bool shown = ImGui::Begin("##toast", nullptr, flags);
+            // In front of every panel, every frame. A panel takes the focus,
+            // and with it the front, whenever it lacks it, so a toast window
+            // made earlier in the session (the startup's no-controller or
+            // crash notice) was drawn under the settings menu. Where the work
+            // area is shorter than the screen (Android's and iPhone's safe
+            // area, a Mac window's title strip) the panel reaches the toast's
+            // line: the toast then covers that strip of it while it shows
+            // (NoInputs: taps and clicks still reach the panel).
+            ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+            if (shown)
             {
                 // (A window-local x: the text wraps where the window's
                 // right padding starts at its widest.)
@@ -390,6 +403,27 @@ namespace ui
             }
             return s_touches.multi && !ScreenClear(e.common.timestamp);
         }
+
+#ifdef __ANDROID__
+        // Android: the touch's mouse moves to where it presses, first. Back
+        // from another app's screen (Android's file picker), ImGui's backend
+        // has been told the mouse left the window and dropped its position,
+        // while SDL sends no motion for a tap where the last one was (a
+        // position it already has): that press landed nowhere, so after the
+        // picker was closed with Back, Browse for image... did nothing until
+        // a tap somewhere else. The motion SDL would send, made from the press.
+        SDL_Event TouchMotionAt(const SDL_Event& press)
+        {
+            SDL_Event at{};
+            at.motion.type = SDL_EVENT_MOUSE_MOTION;
+            at.motion.timestamp = press.button.timestamp;
+            at.motion.windowID = press.button.windowID;
+            at.motion.which = press.button.which;
+            at.motion.x = press.button.x;
+            at.motion.y = press.button.y;
+            return at;
+        }
+#endif
 
 #if defined(__APPLE__) && TARGET_OS_IOS
         // ImGui scrolls a list with a wheel or its scrollbar, and a
@@ -718,6 +752,8 @@ namespace ui
         // three-finger swipe for undo), cancelling the touches.
         platform::ios::DisableSystemEditGestures(window);
         fprintf(stderr, "[ui] ready (Dear ImGui %s): View + Menu or a three-finger tap opens the settings\n", IMGUI_VERSION);
+#elif defined(__ANDROID__)
+        fprintf(stderr, "[ui] ready (Dear ImGui %s): a three-finger tap or Back + Start opens the settings\n", IMGUI_VERSION);
 #else
         fprintf(stderr, "[ui] ready (Dear ImGui %s): F1 or Back + Start opens the settings\n", IMGUI_VERSION);
 #endif
@@ -847,6 +883,10 @@ namespace ui
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
+#ifdef __ANDROID__
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.which == SDL_TOUCH_MOUSEID)
+                ProcessEvent(TouchMotionAt(e));  // (the same way as SDL's own motion: held or not)
+#endif
             // Held only where the tap can act: under a modal it toggles
             // nothing, and a touch there is the mouse at once (so on iOS a
             // drag in the installer's list scrolls after its own 10 points).
@@ -1171,6 +1211,43 @@ namespace ui
         return s_frameBuilt;
     }
 
+#ifdef __ANDROID__
+    // NFSMW_PRE_ROTATE: the swapchain's quarter turns (SetTurn).
+    uint32_t s_turn = 0;
+
+    void SetTurn(uint32_t rotation)
+    {
+        s_turn = rotation;
+    }
+
+    // The frame's draw data turned as the swapchain's images are: each
+    // vertex and clip rectangle (display units, from DisplayPos) where
+    // gpu::tiler2::RotatePoint puts it, the display size and framebuffer
+    // scale swapped (the backend's viewport is then the turned image's).
+    void TurnDrawData(ImDrawData* dd)
+    {
+        if (!dd || !s_turn)
+            return;
+        const float w = dd->DisplaySize.x, h = dd->DisplaySize.y;
+        const ImVec2 pos = dd->DisplayPos;
+        for (ImDrawList* list : dd->CmdLists)
+        {
+            for (ImDrawVert& v : list->VtxBuffer)
+                gpu::tiler2::RotatePoint(s_turn, w, h, v.pos.x - pos.x, v.pos.y - pos.y, v.pos.x, v.pos.y);
+            for (ImDrawCmd& c : list->CmdBuffer)
+            {
+                float x0, y0, x1, y1;
+                gpu::tiler2::RotatePoint(s_turn, w, h, c.ClipRect.x - pos.x, c.ClipRect.y - pos.y, x0, y0);
+                gpu::tiler2::RotatePoint(s_turn, w, h, c.ClipRect.z - pos.x, c.ClipRect.w - pos.y, x1, y1);
+                c.ClipRect = ImVec4(std::min(x0, x1), std::min(y0, y1), std::max(x0, x1), std::max(y0, y1));
+            }
+        }
+        dd->DisplayPos = ImVec2(0.0f, 0.0f);
+        dd->DisplaySize = ImVec2(h, w);
+        dd->FramebufferScale = ImVec2(dd->FramebufferScale.y, dd->FramebufferScale.x);
+    }
+#endif
+
     void Draw(VkCommandBuffer cmd)
     {
         if (!s_frameBuilt)
@@ -1178,6 +1255,9 @@ namespace ui
         s_frameBuilt = false;
         // Font uploads submit and wait on the shared queue.
         std::lock_guard lock(*s_target.queueMutex);
+#ifdef __ANDROID__
+        TurnDrawData(ImGui::GetDrawData());  // NFSMW_PRE_ROTATE
+#endif
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
     }
 
@@ -1219,6 +1299,10 @@ namespace ui
         // As the 360's Guide does: the game pauses (a race doesn't carry on
         // under the menu).
         XamNotifySystemUi(true);
+        // The player found the settings: the hint for opening them
+        // (ui/menu_hint.h) isn't shown, now or later.
+        if (!settings::MenuHintRecorded() && settings::RecordMenuHint())
+            fprintf(stderr, "[ui] menu hint: the settings were opened: recorded in settings.toml (not shown)\n");
     }
 
     void CloseSettings()

@@ -266,6 +266,13 @@ namespace update
 
         void Start(Kind kind)
         {
+            // A device without Check for Updates (check.h CheckOffered:
+            // Android's beta): no check and no fetch, whatever asks for one.
+            if (!CheckOffered(ThisDevice()))
+            {
+                fprintf(stderr, "[update] no check: Check for Updates isn't offered on this device\n");
+                return;
+            }
             static const bool exitHandler = (std::atexit(NoteExit), true);
             (void)exitHandler;
             Shared& state = State();
@@ -389,7 +396,12 @@ namespace update
             const char* feedVar = std::getenv("NFSMW_UPDATE_FEED");
             const char* urlVar = std::getenv("NFSMW_UPDATE_URL");
             const bool feed = (feedVar && *feedVar) || (urlVar && *urlVar);  // (an unusable feed fails: never GitHub)
-            if (s_afterUpdate)
+            if (!CheckOffered(ThisDevice()))
+            {
+                fprintf(stderr, "[update] startup check: none (Check for Updates isn't offered on this device)\n");
+                s_startupSettled = true;
+            }
+            else if (s_afterUpdate)
             {
                 fprintf(stderr, "[update] startup check: skipped (the game just restarted after an update)\n");
                 s_startupSettled = true;

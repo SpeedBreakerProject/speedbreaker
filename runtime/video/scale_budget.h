@@ -3,7 +3,9 @@
 // Internal Resolution's Auto on iPhones and iPads: how many host pixels per
 // guest pixel (sx x sy, video::AutoRenderScale's budget) the GPU gets, chip
 // by chip. A pure function of the GPU's name, for tests/scale_budget_test.cpp.
-// And on desktop Linux by the GPU's kind and maker (DeviceScaleBudget, below).
+// And on desktop Linux by the GPU's kind and maker (DeviceScaleBudget, below),
+// with the rule for which GPUs take Windows' Intel integrated-GPU defaults
+// (IntelIntegratedDefaults).
 //
 // Only chips measured to hold a race at 60 fps with headroom, and to stay out
 // of serious thermal throttling over a long session, get more than 1x1. Any
@@ -44,6 +46,30 @@ namespace video
 
     inline constexpr uint32_t kIntelVendor = 0x8086;
 
+    // Whether a GPU of Vulkan device type `type` (VkPhysicalDeviceType's
+    // values: 1 integrated, 2 discrete, 3 virtual, 4 CPU) and PCI vendor
+    // `vendor` on `system` takes Windows' defaults for an Intel integrated
+    // GPU: an integrated GPU of vendor 0x8086 on Windows or desktop Linux.
+    // On Windows, all of them (video/presenter.cpp IntegratedGpuDefaults,
+    // which keeps its own check of the same GPUs): fewer and lighter render
+    // passes, the shadow map's copy, Internal Resolution Auto at 1x,
+    // Anti-Aliasing Off and Anisotropic Filtering 2x. On desktop Linux the
+    // renderer's part only (the presenter's integratedGpuDefaults: the five
+    // pass toggles and the shadow map's copy, renderer.cpp
+    // PassDefaultsForDevice; deferred shadow resolves, gpu/
+    // shadow_defer_default.h; Auto at 1x, DeviceScaleBudget below), measured
+    // on an Arrow Lake laptop with Mesa's ANV (GitHub #121: GPU executing
+    // -1.3 to -2.6 ms a race frame, 46.2 -> 50.7 fps); not Anti-Aliasing or
+    // Anisotropic Filtering, which change the picture and weren't tried
+    // there. Intel's discrete GPUs (Arc), AMD's and NVIDIA's (the Steam Deck,
+    // the Steam Machine) and Qualcomm's (the Steam Frame) don't; nor does
+    // anything on Android, macOS or iOS. Vulkan-free, for
+    // tests/intel_defaults_test.cpp.
+    constexpr bool IntelIntegratedDefaults(int type, uint32_t vendor, System system)
+    {
+        return type == 1 && vendor == kIntelVendor && (system == System::Windows || system == System::Linux);
+    }
+
     // Internal Resolution Auto's budget for a GPU of Vulkan device type
     // `type` (VkPhysicalDeviceType's values: 1 integrated, 2 discrete, 3
     // virtual, 4 CPU) and PCI vendor `vendor` on `system`, before a chip's
@@ -56,20 +82,19 @@ namespace video
     // there, with the other defaults it sets). On Linux an Arrow Lake laptop
     // (Core Ultra 5 225U, Mesa 26.0.2's ANV) took 2x2 for its 1920x1200
     // screen and raced at 26-32 fps, the GPU busy 31-38 ms a frame (GitHub
-    // #121). Only Internal Resolution on Linux: Windows' other defaults for
-    // these GPUs (Anti-Aliasing, Anisotropic Filtering, the render passes)
-    // wait for a measurement on Linux's Intel driver. Intel's discrete GPUs
-    // (Arc), AMD's and NVIDIA's (the Steam Deck, the Steam Machine) and
-    // Qualcomm's (the Steam Frame) keep 6 or 4. A value in settings.toml and
-    // NFSMW_RENDER_SCALE win over Auto, as everywhere.
-    // Only desktop Linux calls it (renderer.cpp ReadRenderScale, and
-    // presenter.cpp's log line); Windows keeps its own check of the same GPUs
+    // #121). Those GPUs are IntelIntegratedDefaults' (above), which says
+    // what else they take on Linux. Intel's discrete GPUs (Arc), AMD's and
+    // NVIDIA's (the Steam Deck, the Steam Machine) and Qualcomm's (the Steam
+    // Frame) keep 6 or 4. A value in settings.toml and NFSMW_RENDER_SCALE win
+    // over Auto, as everywhere.
+    // Only desktop Linux calls it (renderer.cpp ReadRenderScale; presenter.cpp
+    // asks IntelIntegratedDefaults for its log line and the renderer's other
+    // defaults); Windows keeps its own check of the same GPUs
     // (IntegratedGpuDefaults), and the other systems the plain 6 or 4.
     // Vulkan-free, for tests/scale_budget_test.cpp.
     constexpr uint32_t DeviceScaleBudget(int type, uint32_t vendor, System system)
     {
-        const bool intelIntegrated = type == 1 && vendor == kIntelVendor;
-        if (intelIntegrated && (system == System::Windows || system == System::Linux))
+        if (IntelIntegratedDefaults(type, vendor, system))
             return 1;
         return type == 2 ? 6 : 4;
     }

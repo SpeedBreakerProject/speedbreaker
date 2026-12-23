@@ -35,7 +35,14 @@
 #include "fsr1.h"
 #include "upscale.h"
 #include "ui_mask_use.h"
+#ifdef __ANDROID__
+#include <gpu/tiler_passes.h>
+#include <gpu/tiler2.h>
+#include <platform/android.h>
+#include "frame_rate_vote.h"
+#endif
 #include <ui/ui.h>
+#include <ui/menu_hint.h>
 #if defined(__APPLE__) && TARGET_OS_IOS
 #include <platform/ios_ui.h>
 #endif
@@ -122,6 +129,45 @@ namespace video
         // in SDR, or the 8-bit offscreen targets in HDR.
         VkFormat TargetFormat() { return s_swapHdr ? kSdrFormat : s_swapFormat; }
         VkExtent2D s_swapExtent{};
+#ifdef __ANDROID__
+        // NFSMW_PRE_ROTATE (gpu/tiler2.h; Android, off unless set): the
+        // swapchain's quarter turns (0: none, as before; set where it is
+        // made), and NFSMW_PRE_ROTATE_VERIFY. s_swapExtent stays the
+        // landscape picture's size, which every layout counts in; the
+        // swapchain's images are SwapImageExtent(), and what is drawn into
+        // them goes through PreRotateRect. s_drawLandscape: draws not turned
+        // (the verify's, into an image of the landscape size).
+        const bool s_preRotate = [] { const char* v = std::getenv("NFSMW_PRE_ROTATE"); return v && v[0] == '1'; }();
+        const bool s_preRotateVerify = [] { const char* v = std::getenv("NFSMW_PRE_ROTATE_VERIFY"); return v && v[0] == '1'; }();
+        uint32_t s_rotation = 0;
+        bool s_drawLandscape = false;
+        uint32_t DrawRotation() { return s_drawLandscape ? 0u : s_rotation; }
+        VkExtent2D SwapImageExtent() { return s_rotation ? VkExtent2D{ s_swapExtent.height, s_swapExtent.width } : s_swapExtent; }
+        VkRect2D PreRotateRect(VkRect2D r)
+        {
+            const gpu::tiler2::Rect o = gpu::tiler2::RotateRect(DrawRotation(), s_swapExtent.width, s_swapExtent.height,
+                { r.offset.x, r.offset.y, r.extent.width, r.extent.height });
+            return { { o.x, o.y }, { o.w, o.h } };
+        }
+        VkViewport PreRotateViewport(VkViewport v)
+        {
+            if (!DrawRotation())
+                return v;
+            const VkRect2D r = PreRotateRect({ { int32_t(v.x), int32_t(v.y) }, { uint32_t(v.width), uint32_t(v.height) } });
+            return { float(r.offset.x), float(r.offset.y), float(r.extent.width), float(r.extent.height), v.minDepth, v.maxDepth };
+        }
+        // Things not drawn turned: logged once each.
+        void PreRotateSkip(const char* what)
+        {
+            static std::string said;
+            if (said.find(what) != std::string::npos)
+                return;
+            said += what;
+            fprintf(stderr, "[tiler] NFSMW_PRE_ROTATE: %s\n", what);
+        }
+        void InvalidateTurnedPipelines();
+        VkPipeline LandscapePipeline(int kind);
+#endif
         // The last swapchain's extent (width << 32 | height), for FrameRegion
         // on other threads: the renderer's Auto internal resolution follows it.
         std::atomic<uint64_t> s_regionExtent{ 0 };
@@ -780,7 +826,7 @@ namespace video
                 // vblanks gave it, in the panel's own refreshes (SDL's rate;
                 // the fit's period without one): a 144 Hz panel shows a 60 fps
                 // frame for 2 or 3 refreshes, 13.9 or 20.8 ms against 16.7,
-                // and each 3 counts one (the judder: the work notes' 144HZ-NOTE.md);
+                // and each 3 counts one (the 3s are the judder);
                 // 1/60 s rounded both to one period, so it counted none.
                 // At 60 Hz this is the count it always was (video/repeats.h).
                 double panelNs = s_panelPeriodNs.load(std::memory_order_relaxed);
@@ -840,6 +886,39 @@ namespace video
                     OnScreen(t, now, now - start > 50'000);
             }
         }
+
+#ifdef __ANDROID__
+        // The swapchain is made with an IDENTITY transform while the display
+        // is rotated (landscape on a portrait panel; the compositor turns
+        // the picture): Android then answers every acquire and present with
+        // VK_SUBOPTIMAL_KHR, which is no reason to rebuild it. Android's
+        // current extent is the window's own (landscape) size already.
+        bool s_suboptimalIsRotation = false;
+        // Android destroys the window's native surface when the app goes to
+        // the background (and a VK_ERROR_SURFACE_LOST_KHR says so too): the
+        // VkSurfaceKHR made on it is dead, and the swapchain with it. The
+        // next CheckSwapchain in the foreground makes both again
+        // (RecreateSurface).
+        std::atomic<bool> s_surfaceLost{ false };
+        // The acquire's or the present's result as the swapchain policy
+        // reads it: a VK_SUBOPTIMAL_KHR that only says the picture is
+        // rotated by the compositor is a success.
+        VkResult WithoutRotation(VkResult r)
+        {
+            return r == VK_SUBOPTIMAL_KHR && s_suboptimalIsRotation ? VK_SUCCESS : r;
+        }
+        // The game's frame rate, told to the display (video/frame_rate_vote.h;
+        // NFSMW_FRAME_RATE_VOTE): asked again on each new surface, counted
+        // here (main thread).
+        uint64_t s_surfaceGeneration = 0;
+        FrameRateVote s_frameRateVote(FrameRateVote::Parse(std::getenv("NFSMW_FRAME_RATE_VOTE")),
+            FrameRateVote::ParseRate(std::getenv("NFSMW_FRAME_RATE_VOTE")));
+        // The display's modes (the rate asked for at 60 fps) are read again
+        // for a new surface (the generation they were read for differs) or
+        // after a display event (the event loop sets this; main thread).
+        uint64_t s_displayModesGeneration = 0;
+        bool s_displayChanged = false;
+#endif
 
         // The surface's extent: Vulkan's current extent, else (Wayland: the
         // swapchain decides) the window's pixels.
@@ -1138,13 +1217,51 @@ namespace video
                 info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
             info.imageFormat = s_swapFormat;
             info.imageColorSpace = s_swapColorSpace;
+#ifdef __ANDROID__
+            {
+                // NFSMW_PRE_ROTATE: the images in the panel's orientation (SDR
+                // only); the pipelines that draw into them made again for it.
+                const uint32_t rotation = gpu::tiler2::PreRotation(s_preRotate && !s_swapHdr, uint32_t(caps.currentTransform));
+                if (rotation != s_rotation || rotation)
+                    InvalidateTurnedPipelines();  // (a turned one: the picture's size is in its constants)
+                s_rotation = rotation;
+                ui::SetTurn(s_rotation);
+                if (s_preRotate)
+                    fprintf(stderr, "[tiler] NFSMW_PRE_ROTATE: surface transform 0x%x: %s\n", unsigned(caps.currentTransform),
+                        s_rotation ? std::format("swapchain images {}x{} drawn turned {} degrees", SwapImageExtent().width,
+                            SwapImageExtent().height, s_rotation * 90).c_str()
+                                   : s_swapHdr ? "HDR: not turned" : "not turned");
+            }
+            info.imageExtent = SwapImageExtent();
+#else
             info.imageExtent = s_swapExtent;
+#endif
             info.imageArrayLayers = 1;
             info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                 (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);  // NFSMW_CHECK_PRESENT_SEC captures
             s_swapReadable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
             info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+#ifdef __ANDROID__
+            // Not pre-rotated (M1): the compositor rotates the landscape
+            // picture to the panel. Rendering rotated would save it that.
+            info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+                ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
+            if (s_rotation)
+                info.preTransform = caps.currentTransform;  // NFSMW_PRE_ROTATE: drawn turned
+            s_suboptimalIsRotation = info.preTransform != caps.currentTransform;
+            {
+                static uint32_t s_loggedTransform = 0;
+                if (s_loggedTransform != uint32_t(caps.currentTransform))
+                {
+                    s_loggedTransform = uint32_t(caps.currentTransform);
+                    fprintf(stderr, "[video] surface transform 0x%x, current extent %ux%u: swapchain %ux%u, IDENTITY\n",
+                        unsigned(caps.currentTransform), caps.currentExtent.width, caps.currentExtent.height,
+                        s_swapExtent.width, s_swapExtent.height);
+                }
+            }
+#else
             info.preTransform = caps.currentTransform;
+#endif
             info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
             // V-Sync off: mailbox (no tearing, newest frame) where there is
             // one, else immediate.
@@ -1345,6 +1462,9 @@ namespace video
             VkDeviceMemory memory = VK_NULL_HANDLE;
             uint32_t width = 0, height = 0;
             VkFormat format = VK_FORMAT_UNDEFINED;
+#ifdef __ANDROID__
+            uint32_t rotation = 0;  // NFSMW_PRE_ROTATE: copied from the turned image (FinishRegionCapture turns it back)
+#endif
         };
 
         // Records a copy of `rect` of `image` (in `layout`, last written at
@@ -1405,6 +1525,25 @@ namespace video
                 frame.width = c.width;
                 frame.height = c.height;
                 frame.rgb.resize(size_t(c.width) * c.height * 3);
+#ifdef __ANDROID__
+                if (c.rotation)
+                {
+                    // NFSMW_PRE_ROTATE: the landscape picture (its pixel x, y
+                    // where gpu::tiler2::RotatePixel put it in the copy).
+                    frame.width = c.height;
+                    frame.height = c.width;
+                    for (uint32_t y = 0; y < frame.height; y++)
+                        for (uint32_t x = 0; x < frame.width; x++)
+                        {
+                            uint32_t ox, oy;
+                            gpu::tiler2::RotatePixel(c.rotation, frame.width, frame.height, x, y, ox, oy);
+                            const uint8_t* s = px + (size_t(oy) * c.width + ox) * 4;
+                            for (int k = 0; k < 3; k++)
+                                frame.rgb[(size_t(y) * frame.width + x) * 3 + k] = s[bgr ? 2 - k : k];
+                        }
+                }
+                else
+#endif
                 for (size_t i = 0, n = size_t(c.width) * c.height; i < n; i++)
                     for (int k = 0; k < 3; k++)
                         frame.rgb[i * 3 + k] = px[i * 4 + (bgr ? 2 - k : k)];
@@ -2038,6 +2177,9 @@ void main()
             VkPipeline aa = VK_NULL_HANDLE, scale = VK_NULL_HANDLE;
             VkFormat scaleFormat = VK_FORMAT_UNDEFINED;
             VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+#ifdef __ANDROID__
+            VkShaderModule vsRot = VK_NULL_HANDLE;  // NFSMW_PRE_ROTATE: the triangle turned (gpu/tiler2.h)
+#endif
             PFN_vkCmdPushDescriptorSetKHR pushDescriptorSet = nullptr;
             // The anti-aliased frame, at the game's resolution.
             VkImage aaImage = VK_NULL_HANDLE;
@@ -2545,6 +2687,21 @@ void main()
             rci.colorAttachmentCount = 1;
             const VkFormat targetFormat = TargetFormat();
             rci.pColorAttachmentFormats = &targetFormat;
+#ifdef __ANDROID__
+            // NFSMW_PRE_ROTATE: drawn turned, the turned triangle, with the
+            // turns and the picture's size as specialization constants 0-2
+            // (a fragment shader made by FragCoordGlsl reads them; others
+            // have none, and the entries do nothing).
+            const int32_t turn[3] = { int32_t(DrawRotation()), int32_t(s_swapExtent.width), int32_t(s_swapExtent.height) };
+            const VkSpecializationMapEntry turnEntries[3] = { { 0, 0, 4 }, { 1, 4, 4 }, { 2, 8, 4 } };
+            const VkSpecializationInfo turnSpec{ 3, turnEntries, sizeof(turn), turn };
+            if (DrawRotation() && s_post.vsRot)
+            {
+                stages[0].module = s_post.vsRot;
+                stages[0].pSpecializationInfo = &turnSpec;
+                stages[1].pSpecializationInfo = &turnSpec;
+            }
+#endif
             VkGraphicsPipelineCreateInfo gpci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
             gpci.pNext = &rci;
             gpci.stageCount = 2;
@@ -2618,6 +2775,10 @@ void main()
 
             VkShaderModule cs = PostModule(kAaCs, 2);
             s_post.vs = PostModule(kFullscreenVs, 0);
+#ifdef __ANDROID__
+            if (s_preRotate)
+                s_post.vsRot = PostModule(gpu::tiler2::RotatedFullscreenVsGlsl(), 0);
+#endif
             s_post.fs = PostModule(s_fastScale ? kScaleFastFs : kScaleFs, 1);
             if (!cs || !s_post.vs || !s_post.fs)
                 return false;
@@ -2675,6 +2836,414 @@ void main()
             s_post.aaHeight = height;
         }
 
+#ifdef __ANDROID__
+        // NFSMW_POST_AA_FRAG (gpu/tiler_passes.h; Android, on by default; =0 off):
+        // the anti-aliasing as a fragment pass (gpu::tiler::AaFragmentGlsl:
+        // kAaCs's own text as a fragment shader) into an image that is only
+        // a colour attachment and sampled, so the driver may compress it
+        // (no storage use) and the pass stays with the scaling pass's
+        // fragment work, without a compute pass between them. alt: the CP's
+        // [perf] windows in turn (GetPostTiming ends each), odd ones on.
+        const gpu::tiler::Switch s_aaFragSwitch = gpu::tiler::SwitchFromEnv("NFSMW_POST_AA_FRAG", gpu::tiler::kPostAaFragDefault);
+        std::atomic<uint64_t> s_aaFragWindow{ 0 };  // [perf] windows ended
+        struct AaFrag
+        {
+            bool tried = false, ready = false;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            VkImage image = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+            uint32_t width = 0, height = 0;
+        } s_aaFrag;
+
+        // Whether this frame's anti-aliasing is the fragment pass (its
+        // pipeline made the first time).
+        bool AaFragNow()
+        {
+            if (!gpu::tiler::LevelAt(s_aaFragSwitch, s_aaFragWindow.load() * gpu::tiler::kAltWindow))
+                return false;
+            if (s_aaFrag.tried)
+                return s_aaFrag.ready;
+            s_aaFrag.tried = true;
+            const std::string fs = gpu::tiler::AaFragmentGlsl(kAaCs);
+            VkShaderModule module = fs.empty() ? VK_NULL_HANDLE : PostModule(fs.c_str(), 1);
+            if (!module)
+            {
+                fprintf(stderr, "[tiler] NFSMW_POST_AA_FRAG: the fragment anti-aliasing shader couldn't be made: the compute pass as before\n");
+                return false;
+            }
+            VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+            VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.bindingCount = 1;
+            dslci.pBindings = &binding;
+            vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_aaFrag.set);
+            VkPushConstantRange range{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32 };  // kAaCs's
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = 1;
+            plci.pSetLayouts = &s_aaFrag.set;
+            plci.pushConstantRangeCount = 1;
+            plci.pPushConstantRanges = &range;
+            vkCreatePipelineLayout(s_device, &plci, nullptr, &s_aaFrag.layout);
+            VkPipelineShaderStageCreateInfo stages[2] = {
+                { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, s_post.vs, "main", nullptr },
+                { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, module, "main", nullptr },
+            };
+            VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+            vp.viewportCount = 1;
+            vp.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = VK_CULL_MODE_NONE;
+            rs.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineColorBlendAttachmentState att{};
+            att.colorWriteMask = 0xF;
+            VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            cb.attachmentCount = 1;
+            cb.pAttachments = &att;
+            VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+            VkPipelineDynamicStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+            ds.dynamicStateCount = 2;
+            ds.pDynamicStates = dyn;
+            const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;  // the compute pass's image's
+            VkPipelineRenderingCreateInfoKHR rci{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR };
+            rci.colorAttachmentCount = 1;
+            rci.pColorAttachmentFormats = &format;
+            VkGraphicsPipelineCreateInfo gpci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            gpci.pNext = &rci;
+            gpci.stageCount = 2;
+            gpci.pStages = stages;
+            gpci.pVertexInputState = &vi;
+            gpci.pInputAssemblyState = &ia;
+            gpci.pViewportState = &vp;
+            gpci.pRasterizationState = &rs;
+            gpci.pMultisampleState = &ms;
+            gpci.pColorBlendState = &cb;
+            gpci.pDynamicState = &ds;
+            gpci.layout = s_aaFrag.layout;
+            s_aaFrag.ready = s_aaFrag.set && s_aaFrag.layout &&
+                vkCreateGraphicsPipelines(s_device, VK_NULL_HANDLE, 1, &gpci, nullptr, &s_aaFrag.pipeline) == VK_SUCCESS;
+            vkDestroyShaderModule(s_device, module, nullptr);
+            fprintf(stderr, "[tiler] NFSMW_POST_AA_FRAG: anti-aliasing as a fragment pass%s\n",
+                !s_aaFrag.ready ? ": its pipeline couldn't be made, the compute pass as before"
+                : s_aaFragSwitch.alt ? " in odd [perf] windows (alt)" : "");
+            return s_aaFrag.ready;
+        }
+
+        // Its image: a colour attachment that is sampled, nothing else.
+        void EnsureAaFragImage(uint32_t width, uint32_t height)
+        {
+            if (s_aaFrag.image && s_aaFrag.width == width && s_aaFrag.height == height)
+                return;
+            WaitIdle();
+            if (s_aaFrag.image)
+            {
+                vkDestroyImageView(s_device, s_aaFrag.view, nullptr);
+                vkDestroyImage(s_device, s_aaFrag.image, nullptr);
+                vkFreeMemory(s_device, s_aaFrag.memory, nullptr);
+            }
+            VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ii.imageType = VK_IMAGE_TYPE_2D;
+            ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ii.extent = { width, height, 1 };
+            ii.mipLevels = 1;
+            ii.arrayLayers = 1;
+            ii.samples = VK_SAMPLE_COUNT_1_BIT;
+            ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            vkCreateImage(s_device, &ii, nullptr, &s_aaFrag.image);
+            VkMemoryRequirements req;
+            vkGetImageMemoryRequirements(s_device, s_aaFrag.image, &req);
+            VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            ai.allocationSize = req.size;
+            ai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            vkAllocateMemory(s_device, &ai, nullptr, &s_aaFrag.memory);
+            vkBindImageMemory(s_device, s_aaFrag.image, s_aaFrag.memory, 0);
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = s_aaFrag.image;
+            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCreateImageView(s_device, &vci, nullptr, &s_aaFrag.view);
+            s_aaFrag.width = width;
+            s_aaFrag.height = height;
+        }
+
+        // NFSMW_PRE_ROTATE_VERIFY=1 (gpu/tiler2.h): the landscape image the
+        // picture is drawn into again (the swapchain's format and the
+        // picture's size), the pictures compared so far, and the comparison
+        // of a turned and a landscape copy (after the frame's fence).
+        struct PreRotateVerify
+        {
+            VkImage image = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+            uint32_t width = 0, height = 0;
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            uint64_t frames = 0, pictures = 0, pixels = 0, differ = 0;
+            uint32_t maxDiff = 0;
+        } s_rotVerify;
+        bool EnsurePreRotateVerifyImage()
+        {
+            if (s_rotVerify.image && s_rotVerify.width == s_swapExtent.width && s_rotVerify.height == s_swapExtent.height &&
+                s_rotVerify.format == TargetFormat())
+                return true;
+            WaitIdle();
+            if (s_rotVerify.image)
+            {
+                vkDestroyImageView(s_device, s_rotVerify.view, nullptr);
+                vkDestroyImage(s_device, s_rotVerify.image, nullptr);
+                vkFreeMemory(s_device, s_rotVerify.memory, nullptr);
+                s_rotVerify.image = VK_NULL_HANDLE;
+            }
+            VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ii.imageType = VK_IMAGE_TYPE_2D;
+            ii.format = TargetFormat();
+            ii.extent = { s_swapExtent.width, s_swapExtent.height, 1 };
+            ii.mipLevels = 1;
+            ii.arrayLayers = 1;
+            ii.samples = VK_SAMPLE_COUNT_1_BIT;
+            ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ii.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            if (vkCreateImage(s_device, &ii, nullptr, &s_rotVerify.image) != VK_SUCCESS)
+                return false;
+            VkMemoryRequirements req;
+            vkGetImageMemoryRequirements(s_device, s_rotVerify.image, &req);
+            VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            ai.allocationSize = req.size;
+            ai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            vkAllocateMemory(s_device, &ai, nullptr, &s_rotVerify.memory);
+            vkBindImageMemory(s_device, s_rotVerify.image, s_rotVerify.memory, 0);
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = s_rotVerify.image;
+            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vci.format = TargetFormat();
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCreateImageView(s_device, &vci, nullptr, &s_rotVerify.view);
+            s_rotVerify.width = s_swapExtent.width;
+            s_rotVerify.height = s_swapExtent.height;
+            s_rotVerify.format = TargetFormat();
+            return true;
+        }
+        // The turned copy (the whole swapchain image) against the landscape
+        // one (the verify image): every pixel, all four bytes; both freed.
+        void PreRotateCompare(RegionCapture& turned, RegionCapture& flat)
+        {
+            void* a = nullptr;
+            void* b = nullptr;
+            if (turned.width == flat.height && turned.height == flat.width &&
+                vkMapMemory(s_device, turned.memory, 0, VK_WHOLE_SIZE, 0, &a) == VK_SUCCESS &&
+                vkMapMemory(s_device, flat.memory, 0, VK_WHOLE_SIZE, 0, &b) == VK_SUCCESS)
+            {
+                const uint8_t* pa = static_cast<const uint8_t*>(a);
+                const uint8_t* pb = static_cast<const uint8_t*>(b);
+                uint64_t differ = 0;
+                uint32_t worst = 0;
+                for (uint32_t y = 0; y < flat.height; y++)
+                    for (uint32_t x = 0; x < flat.width; x++)
+                    {
+                        uint32_t ox, oy;
+                        gpu::tiler2::RotatePixel(turned.rotation, flat.width, flat.height, x, y, ox, oy);
+                        const uint8_t* sa = pa + (size_t(oy) * turned.width + ox) * 4;
+                        const uint8_t* sb = pb + (size_t(y) * flat.width + x) * 4;
+                        uint32_t d = 0;
+                        for (int k = 0; k < 4; k++)
+                            d = std::max<uint32_t>(d, uint32_t(std::abs(int(sa[k]) - int(sb[k]))));
+                        differ += d != 0;
+                        worst = std::max(worst, d);
+                    }
+                s_rotVerify.pictures++;
+                // NFSMW_PRE_ROTATE_VERIFY_DUMP=<n>[,<m>...]: those pictures,
+                // the landscape one, the turned one turned back and where they
+                // differ (white), as PPMs in <external files>/prerotate/.
+                static const std::string dumps = [] { const char* v = std::getenv("NFSMW_PRE_ROTATE_VERIFY_DUMP"); return v ? "," + std::string(v) + "," : std::string(); }();
+                if (!dumps.empty() && dumps.find("," + std::to_string(s_rotVerify.pictures) + ",") != std::string::npos &&
+                    !platform::android::GameFolder().empty())
+                {
+                    const std::filesystem::path dir = platform::android::GameFolder().parent_path() / "prerotate";
+                    std::error_code ec;
+                    std::filesystem::create_directories(dir, ec);
+                    const bool bgr = flat.format == VK_FORMAT_B8G8R8A8_UNORM || flat.format == VK_FORMAT_B8G8R8A8_SRGB;
+                    std::vector<uint8_t> landscape(size_t(flat.width) * flat.height * 3), turnedBack(landscape.size()), where(landscape.size());
+                    for (uint32_t y = 0; y < flat.height; y++)
+                        for (uint32_t x = 0; x < flat.width; x++)
+                        {
+                            uint32_t ox, oy;
+                            gpu::tiler2::RotatePixel(turned.rotation, flat.width, flat.height, x, y, ox, oy);
+                            const uint8_t* sa = pa + (size_t(oy) * turned.width + ox) * 4;
+                            const uint8_t* sb = pb + (size_t(y) * flat.width + x) * 4;
+                            const size_t o = (size_t(y) * flat.width + x) * 3;
+                            bool d = false;
+                            for (int k = 0; k < 3; k++)
+                            {
+                                landscape[o + k] = sb[bgr ? 2 - k : k];
+                                turnedBack[o + k] = sa[bgr ? 2 - k : k];
+                                d = d || sa[k] != sb[k];
+                            }
+                            d = d || sa[3] != sb[3];
+                            where[o] = where[o + 1] = where[o + 2] = d ? 255 : 0;
+                        }
+                    for (const auto& [name, px] : { std::pair<const char*, const std::vector<uint8_t>*>{ "landscape", &landscape },
+                             { "turned", &turnedBack }, { "differ", &where } })
+                    {
+                        const std::string path = (dir / std::format("picture{}_{}.ppm", s_rotVerify.pictures, name)).string();
+                        if (FILE* f = fopen(path.c_str(), "wb"))
+                        {
+                            fprintf(f, "P6\n%u %u\n255\n", flat.width, flat.height);
+                            fwrite(px->data(), 1, px->size(), f);
+                            fclose(f);
+                        }
+                    }
+                    fprintf(stderr, "[tiler] NFSMW_PRE_ROTATE_VERIFY: picture %llu written to %s\n", (unsigned long long)s_rotVerify.pictures,
+                        dir.string().c_str());
+                }
+                s_rotVerify.pixels += uint64_t(flat.width) * flat.height;
+                s_rotVerify.differ += differ;
+                s_rotVerify.maxDiff = std::max(s_rotVerify.maxDiff, worst);
+                if (s_rotVerify.pictures <= 3 || s_rotVerify.pictures % 20 == 0 || differ)
+                    fprintf(stderr, "[tiler] NFSMW_PRE_ROTATE_VERIFY: picture %llu (%ux%u, turned %u): %llu pixels differ (max %u levels) | all so far: "
+                        "%llu pictures, %llu pixels compared, %llu differ, max %u levels\n", (unsigned long long)s_rotVerify.pictures, flat.width,
+                        flat.height, turned.rotation * 90, (unsigned long long)differ, worst, (unsigned long long)s_rotVerify.pictures,
+                        (unsigned long long)s_rotVerify.pixels, (unsigned long long)s_rotVerify.differ, s_rotVerify.maxDiff);
+            }
+            else
+                fprintf(stderr, "[tiler] NFSMW_PRE_ROTATE_VERIFY: the copies couldn't be compared (%ux%u against %ux%u)\n", turned.width,
+                    turned.height, flat.width, flat.height);
+            if (a)
+                vkUnmapMemory(s_device, turned.memory);
+            if (b)
+                vkUnmapMemory(s_device, flat.memory);
+            for (RegionCapture* c : { &turned, &flat })
+                if (c->buffer)
+                {
+                    vkDestroyBuffer(s_device, c->buffer, nullptr);
+                    vkFreeMemory(s_device, c->memory, nullptr);
+                    *c = {};
+                }
+        }
+
+        // NFSMW_POST_AA_FRAG_VERIFY=1: each frame the fragment pass draws,
+        // the compute pass runs too (into its own image, unread), and
+        // gpu::tiler::AaVerifyGlsl compares the two; a [tiler] line every 120
+        // frames compared.
+        struct AaFragVerifyState
+        {
+            const bool on = [] { const char* v = std::getenv("NFSMW_POST_AA_FRAG_VERIFY"); return v && v[0] == '1'; }();
+            bool tried = false, ready = false;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            VkBuffer buffer = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            volatile uint32_t* counts = nullptr;  // (GPU) texels that differ, the most levels apart
+            uint64_t frames = 0, texels = 0;
+        } s_aaFragVerify;
+
+        void AaFragVerify(VkCommandBuffer cmd, VkImageView source, uint32_t w, uint32_t h, const FrameBand& band, bool bandOn)
+        {
+            AaFragVerifyState& v = s_aaFragVerify;
+            if (!v.tried)
+            {
+                v.tried = true;
+                VkShaderModule cs = PostModule(gpu::tiler::AaVerifyGlsl(), 2);
+                VkDescriptorSetLayoutBinding b[3] = {
+                    { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                    { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                };
+                VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+                dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                dslci.bindingCount = 3;
+                dslci.pBindings = b;
+                vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &v.set);
+                VkPushConstantRange range{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 };
+                VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+                plci.setLayoutCount = 1;
+                plci.pSetLayouts = &v.set;
+                plci.pushConstantRangeCount = 1;
+                plci.pPushConstantRanges = &range;
+                vkCreatePipelineLayout(s_device, &plci, nullptr, &v.layout);
+                VkComputePipelineCreateInfo cpci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                cpci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr };
+                cpci.layout = v.layout;
+                const bool made = cs && vkCreateComputePipelines(s_device, VK_NULL_HANDLE, 1, &cpci, nullptr, &v.pipeline) == VK_SUCCESS;
+                VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+                bci.size = 256;
+                bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                vkCreateBuffer(s_device, &bci, nullptr, &v.buffer);
+                VkMemoryRequirements req;
+                vkGetBufferMemoryRequirements(s_device, v.buffer, &req);
+                VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                void* map = nullptr;
+                v.ready = made && vkAllocateMemory(s_device, &mai, nullptr, &v.memory) == VK_SUCCESS &&
+                    vkBindBufferMemory(s_device, v.buffer, v.memory, 0) == VK_SUCCESS &&
+                    vkMapMemory(s_device, v.memory, 0, VK_WHOLE_SIZE, 0, &map) == VK_SUCCESS;
+                if (v.ready)
+                {
+                    memset(map, 0, 256);
+                    v.counts = static_cast<volatile uint32_t*>(map);
+                }
+                if (cs)
+                    vkDestroyShaderModule(s_device, cs, nullptr);
+                fprintf(stderr, "[tiler] NFSMW_POST_AA_FRAG_VERIFY: %s\n", v.ready ? "each fragment anti-aliasing compared with the compute pass's"
+                    : "its compare couldn't be made: off");
+            }
+            if (!v.ready)
+                return;
+            // The compute pass, as the frame would have drawn it.
+            EnsureAaImage(w, h);
+            Barrier(cmd, s_post.aaImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            VkDescriptorImageInfo in{ s_post.sampler, source, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo out{ VK_NULL_HANDLE, s_post.aaView, VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet writes[2] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out, nullptr, nullptr },
+            };
+            struct
+            {
+                int32_t width, height;
+                float subpixel;
+                uint32_t bandOn;
+                int32_t band[4];
+            } pc = { int32_t(w), int32_t(h), 0.5f, bandOn ? 1u : 0u, { band.x0, band.x1, band.y0, band.y1 } };
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_post.aa);
+            s_post.pushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_post.aaLayout, 0, 2, writes);
+            vkCmdPushConstants(cmd, s_post.aaLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+            Barrier(cmd, s_post.aaImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            // The two compared (the fragment pass's image is GENERAL and
+            // visible to fragment and compute reads by then: its caller's barrier).
+            VkDescriptorImageInfo a{ VK_NULL_HANDLE, s_post.aaView, VK_IMAGE_LAYOUT_GENERAL }, f{ VK_NULL_HANDLE, s_aaFrag.view, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorBufferInfo bi{ v.buffer, 0, 8 };
+            VkWriteDescriptorSet cw[3] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &a, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &f, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr },
+            };
+            const uint32_t size[2] = { w, h };
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.pipeline);
+            s_post.pushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.layout, 0, 3, cw);
+            vkCmdPushConstants(cmd, v.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(size), size);
+            vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+            v.frames++;
+            v.texels += uint64_t(w) * h;
+            if (v.frames % 120 == 0)
+                fprintf(stderr, "[tiler] NFSMW_POST_AA_FRAG_VERIFY: %llu frames compared (%llu texels): %u texels differ, at most %u levels apart "
+                    "(all so far, a frame or two behind)\n", (unsigned long long)v.frames, (unsigned long long)v.texels, v.counts[0], v.counts[1]);
+        }
+
+#endif
         // The tone pipeline's pieces, made the first time Brightness or the
         // 360's display gamma is in use (the gamma is on by default, so
         // usually on the first frame).
@@ -3033,11 +3602,20 @@ void main()
         {
             VkViewport viewport{ float(dx), float(dy), float(dw), float(dh), 0.0f, 1.0f };
             VkRect2D scissor{ { dx, dy }, { uint32_t(dw), uint32_t(dh) } };
+#ifdef __ANDROID__
+            viewport = PreRotateViewport(viewport);  // NFSMW_PRE_ROTATE (drawn turned: where the turned image has it)
+            scissor = PreRotateRect(scissor);
+#endif
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
             const bool fsr = pass == upscale::Pass::Fsr1;
             const VkPipelineLayout layout = fsr ? s_fsr.rcasLayout : tone ? s_tone.layout : s_post.scaleLayout;
+#ifdef __ANDROID__
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_drawLandscape && !fsr ? LandscapePipeline(tone ? 1 : 0)  // (the verify's)
+                                                                                         : fsr ? rcas : tone ? s_tone.pipeline : s_post.scale);
+#else
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fsr ? rcas : tone ? s_tone.pipeline : s_post.scale);
+#endif
             VkDescriptorImageInfo in{ s_post.sampler, fsr ? s_fsr.view : scaleInput, VK_IMAGE_LAYOUT_GENERAL };
             VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1,
                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr };
@@ -3110,6 +3688,9 @@ void main()
             VkDescriptorSetLayout set = VK_NULL_HANDLE;
             VkPipelineLayout layout = VK_NULL_HANDLE;
             VkShaderModule fs = VK_NULL_HANDLE, toneFs = VK_NULL_HANDLE;
+#ifdef __ANDROID__
+            VkShaderModule fsRot = VK_NULL_HANDLE, toneFsRot = VK_NULL_HANDLE;  // NFSMW_PRE_ROTATE: its pixel coordinates turned back
+#endif
             VkPipeline plain = VK_NULL_HANDLE, tone = VK_NULL_HANDLE;
             VkFormat format = VK_FORMAT_UNDEFINED;
         } s_ui;
@@ -3155,6 +3736,15 @@ void main()
                     Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_ui.layout), "UI pass layout") &&
                     (s_ui.fs = PostModule(glsl.c_str(), 1)) && !toneGlsl.empty() && (s_ui.toneFs = PostModule(toneGlsl.c_str(), 1));
                 fprintf(stderr, "[video] UI pass (Sharper UI, EASU over the UI mask): %s\n", s_ui.ready ? "ready" : "unavailable");
+#ifdef __ANDROID__
+                if (s_ui.ready && s_preRotate)
+                {
+                    const std::string turned = gpu::tiler2::FragCoordGlsl(glsl), toneTurned = gpu::tiler2::FragCoordGlsl(toneGlsl);
+                    s_ui.fsRot = turned.empty() ? VK_NULL_HANDLE : PostModule(turned.c_str(), 1);
+                    s_ui.toneFsRot = toneTurned.empty() ? VK_NULL_HANDLE : PostModule(toneTurned.c_str(), 1);
+                    s_ui.ready = s_ui.fsRot && s_ui.toneFsRot;
+                }
+#endif
             }
             if (!s_ui.ready)
                 return VK_NULL_HANDLE;
@@ -3162,11 +3752,57 @@ void main()
             {
                 // (A new format: the old pipelines may be in flight; kept. Rare.)
                 s_ui.format = TargetFormat();
+#ifdef __ANDROID__
+                s_ui.plain = MakeScalePipeline(DrawRotation() ? s_ui.fsRot : s_ui.fs, s_ui.layout, true);  // (NFSMW_PRE_ROTATE)
+                s_ui.tone = MakeScalePipeline(DrawRotation() ? s_ui.toneFsRot : s_ui.toneFs, s_ui.layout, true);
+#else
                 s_ui.plain = MakeScalePipeline(s_ui.fs, s_ui.layout, true);
                 s_ui.tone = MakeScalePipeline(s_ui.toneFs, s_ui.layout, true);
+#endif
             }
             return tone ? s_ui.tone : s_ui.plain;
         }
+
+#ifdef __ANDROID__
+        // NFSMW_PRE_ROTATE: the pipelines that draw into the swapchain made
+        // again at their next use (a new turn or picture size: made by
+        // MakeScalePipeline with it), and NFSMW_PRE_ROTATE_VERIFY's landscape
+        // ones (the caller is idle: a new swapchain).
+        struct LandscapePipelines
+        {
+            VkPipeline pipeline[4] = {};  // the scale pass, with the tone, the UI pass, with the tone
+            VkFormat format = VK_FORMAT_UNDEFINED;
+        } s_landscape;
+        void InvalidateTurnedPipelines()
+        {
+            s_post.scaleFormat = VK_FORMAT_UNDEFINED;
+            s_tone.format = VK_FORMAT_UNDEFINED;
+            s_ui.format = VK_FORMAT_UNDEFINED;
+            s_fsr.rcasFormat = s_fsr.rcasToneFormat = VK_FORMAT_UNDEFINED;
+            s_landscape.format = VK_FORMAT_UNDEFINED;
+        }
+        // The verify's pipeline for kind (0 scale, 1 scale with the tone, 2
+        // the UI pass, 3 with the tone), not turned; null if it can't be made.
+        VkPipeline LandscapePipeline(int kind)
+        {
+            if (s_landscape.format != TargetFormat())
+            {
+                s_landscape = {};  // (the old ones kept: rare)
+                s_landscape.format = TargetFormat();
+            }
+            VkPipeline& pipeline = s_landscape.pipeline[kind];
+            if (!pipeline)
+            {
+                const bool was = s_drawLandscape;
+                s_drawLandscape = true;
+                pipeline = kind == 0 ? MakeScalePipeline(s_post.fs, s_post.scaleLayout)
+                    : kind == 1 ? (s_tone.fs ? MakeScalePipeline(s_tone.fs, s_tone.layout) : VK_NULL_HANDLE)
+                    : (kind == 2 ? s_ui.fs : s_ui.toneFs) ? MakeScalePipeline(kind == 2 ? s_ui.fs : s_ui.toneFs, s_ui.layout, true) : VK_NULL_HANDLE;
+                s_drawLandscape = was;
+            }
+            return pipeline;
+        }
+#endif
 
         // Whether the pass applies to this picture.
         bool UiPassApplies(VkImageView mask, upscale::Pass pass, bool /*bandOn: followed (the pass keeps its spans)*/, uint32_t w, uint32_t h,
@@ -3181,10 +3817,18 @@ void main()
             int32_t dw, int32_t dh, const video::FrameBand& band, bool bandOn)
         {
             VkPipeline pipeline = UiPassPipeline(tone);
+#ifdef __ANDROID__
+            if (pipeline && s_drawLandscape)
+                pipeline = LandscapePipeline(tone ? 3 : 2);  // NFSMW_PRE_ROTATE_VERIFY's
+#endif
             if (!pipeline)
                 return;
             VkViewport viewport{ float(dx), float(dy), float(dw), float(dh), 0.0f, 1.0f };
             VkRect2D scissor{ { dx, dy }, { uint32_t(dw), uint32_t(dh) } };
+#ifdef __ANDROID__
+            viewport = PreRotateViewport(viewport);  // NFSMW_PRE_ROTATE
+            scissor = PreRotateRect(scissor);
+#endif
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -3748,7 +4392,7 @@ void main()
         // on one: a ThinkPad T14 Gen 1's UHD 620 (Gen9.5, driver 101.2135) on
         // AC power, where after ~90 s of load the whole chip is held at 11.9 W
         // (the GPU gets ~6 W). A race at 1x in its 1280x720 window ran 20.4
-        // fps, GPU-bound at 49 ms a frame (P4 tuning, 2026-10-07: 35
+        // fps, GPU-bound at 49 ms a frame (tuning, 2026-10-07: 35
         // interleaved runs, base runs within 0.19 fps of each other). Race and
         // intro cinematic, frames a second:
         //   - fewer and lighter render passes (the renderer, as on Apple but
@@ -3817,7 +4461,7 @@ void main()
         // refresh rate decides how the game's 60 fps shows: at 120 or 240 Hz
         // the guest vblank locks to every 2nd or 4th refresh (with present
         // timing: video/refresh_multiple.h), at 144 Hz each frame stays for 2
-        // or 3 refreshes (the work notes' 144HZ-NOTE.md), and the repeat
+        // or 3 refreshes (video/repeats.h), and the repeat
         // count measures in its refreshes (OnScreen). It passes the rate on
         // for the refresh multiple (UpdateRefreshMultiple), so a rate changed
         // in Windows' settings while the game runs counts too. The one notice
@@ -3853,6 +4497,90 @@ void main()
                               "come unevenly unless G-SYNC/FreeSync is on ([perf] \"repeated\" counts the long ones)", hz / 60.0f);
             fprintf(stderr, "[video] display %s: %dx%d at %.2f Hz%s (%s)%s\n", name ? name : "?", w, h, hz,
                 testHz > 0.0f ? " (NFSMW_TEST_DISPLAY_HZ)" : "", why, cadence.c_str());
+        }
+#endif
+
+#ifdef __ANDROID__
+        // NFSMW_AFBC_PROBE=1 (a diagnostic, Android): with
+        // VK_EXT_image_compression_control enabled for it (Initialize), one
+        // [tiler] line a kind of image the renderer and the presenter make,
+        // made with their usage and asked whether the driver compresses it
+        // (Mali: AFBC). Unset, the device is made exactly as without it.
+        bool AfbcProbeWanted()
+        {
+            static const bool on = [] { const char* v = std::getenv("NFSMW_AFBC_PROBE"); return v && v[0] == '1'; }();
+            return on;
+        }
+        void AfbcProbe()
+        {
+            auto layout2 = reinterpret_cast<PFN_vkGetImageSubresourceLayout2EXT>(vkGetDeviceProcAddr(s_device, "vkGetImageSubresourceLayout2EXT"));
+            if (!layout2)
+            {
+                fprintf(stderr, "[tiler] NFSMW_AFBC_PROBE: no vkGetImageSubresourceLayout2EXT\n");
+                return;
+            }
+            struct Kind { const char* name; VkFormat format; VkImageUsageFlags usage; VkImageCreateFlags flags; VkSampleCountFlagBits samples; };
+            const VkImageUsageFlags target = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            const Kind kinds[] = {
+                { "a depth target (D32_SFLOAT_S8_UINT, the renderer's)", VK_FORMAT_D32_SFLOAT_S8_UINT, target | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, VK_SAMPLE_COUNT_1_BIT },
+                { "a depth target as D24_UNORM_S8_UINT", VK_FORMAT_D24_UNORM_S8_UINT, target | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, VK_SAMPLE_COUNT_1_BIT },
+                { "a depth target as D32_SFLOAT", VK_FORMAT_D32_SFLOAT, target | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, VK_SAMPLE_COUNT_1_BIT },
+                { "a colour target (RGBA8, the renderer's)", VK_FORMAT_R8G8B8A8_UNORM, target | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, VK_SAMPLE_COUNT_1_BIT },
+                { "a texture (RGBA8 sampled + storage, mutable: the texture cache's)", VK_FORMAT_R8G8B8A8_UNORM,
+                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                  VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT, VK_SAMPLE_COUNT_1_BIT },
+                { "the presenter's AA image (storage + sampled)", VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0,
+                  VK_SAMPLE_COUNT_1_BIT },
+                { "NFSMW_POST_AA_FRAG's (colour attachment + sampled)", VK_FORMAT_R8G8B8A8_UNORM,
+                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, VK_SAMPLE_COUNT_1_BIT },
+                { "the cube's 4-sample depth (NFSMW_CUBE_AA=msaa)", VK_FORMAT_D32_SFLOAT_S8_UINT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0,
+                  VK_SAMPLE_COUNT_4_BIT },
+                { "the cube's 4-sample colour", VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, VK_SAMPLE_COUNT_4_BIT },
+                { "NFSMW_BLOOM_HALF's H (RGBA32F storage + sampled)", VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  0, VK_SAMPLE_COUNT_1_BIT },
+            };
+            for (const Kind& k : kinds)
+            {
+                VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+                ii.flags = k.flags;
+                ii.imageType = VK_IMAGE_TYPE_2D;
+                ii.format = k.format;
+                ii.extent = { 256, 256, 1 };
+                ii.mipLevels = 1;
+                ii.arrayLayers = 1;
+                ii.samples = k.samples;
+                ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+                ii.usage = k.usage;
+                VkImage image = VK_NULL_HANDLE;
+                if (vkCreateImage(s_device, &ii, nullptr, &image) != VK_SUCCESS)
+                {
+                    fprintf(stderr, "[tiler] NFSMW_AFBC_PROBE: %s: not made\n", k.name);
+                    continue;
+                }
+                VkMemoryRequirements req;
+                vkGetImageMemoryRequirements(s_device, image, &req);
+                VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                ai.allocationSize = req.size;
+                ai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                VkDeviceMemory memory = VK_NULL_HANDLE;
+                const bool bound = vkAllocateMemory(s_device, &ai, nullptr, &memory) == VK_SUCCESS && vkBindImageMemory(s_device, image, memory, 0) == VK_SUCCESS;
+                const bool depth = k.format == VK_FORMAT_D32_SFLOAT_S8_UINT || k.format == VK_FORMAT_D24_UNORM_S8_UINT || k.format == VK_FORMAT_D32_SFLOAT;
+                VkImageCompressionPropertiesEXT cp{ VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT };
+                VkSubresourceLayout2EXT sl{ VK_STRUCTURE_TYPE_SUBRESOURCE_LAYOUT_2_EXT };
+                sl.pNext = &cp;
+                VkImageSubresource2EXT sub{ VK_STRUCTURE_TYPE_IMAGE_SUBRESOURCE_2_EXT };
+                sub.imageSubresource = { VkImageAspectFlags(depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0 };
+                layout2(s_device, image, &sub, &sl);
+                const char* how = cp.imageCompressionFlags == VK_IMAGE_COMPRESSION_DISABLED_EXT ? "NOT compressed"
+                    : cp.imageCompressionFlags == VK_IMAGE_COMPRESSION_DEFAULT_EXT ? "compressed (the driver's default, lossless)"
+                    : "fixed-rate compressed";
+                fprintf(stderr, "[tiler] NFSMW_AFBC_PROBE: %s: %s (flags 0x%x, fixed-rate 0x%x, %llu bytes%s)\n", k.name, how,
+                    unsigned(cp.imageCompressionFlags), unsigned(cp.imageCompressionFixedRateFlags), (unsigned long long)req.size,
+                    bound ? "" : ", memory not bound");
+                vkDestroyImage(s_device, image, nullptr);
+                if (memory)
+                    vkFreeMemory(s_device, memory, nullptr);
+            }
         }
 #endif
 
@@ -4045,6 +4773,9 @@ void main()
             fprintf(stderr, "[video] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
             return false;
         }
+#ifdef __ANDROID__
+        s_surfaceGeneration++;  // (VoteFrameRate)
+#endif
 #if defined(__APPLE__) && TARGET_OS_IOS
         // Before the first swapchain: MoltenVK's surface extent follows the
         // layer's contentsScale.
@@ -4074,13 +4805,19 @@ void main()
 #ifdef _WIN32
         const bool integratedGpuDefaults = IntegratedGpuDefaults(props);  // before anything reads those settings
 #elif defined(__linux__) && !defined(__ANDROID__)
-        // Desktop Linux on an Intel integrated GPU: Internal Resolution Auto
-        // at 1x, the renderer's budget (video/scale_budget.h,
-        // DeviceScaleBudget), and none of Windows' other defaults for it.
-        if (video::DeviceScaleBudget(props.deviceType, props.vendorID, video::System::Linux) == 1)
-            fprintf(stderr, "[video] %s is an Intel integrated GPU: Internal Resolution Auto at 1x by default (a screen taller than 16:9 "
-                "with the 1x entry's own rows), as on Windows (Auto would take 2x2 for a 1080p screen or larger); every other default as "
-                "on other GPUs (settings.toml and NFSMW_RENDER_SCALE win)\n",
+        // Desktop Linux on an Intel integrated GPU (video/scale_budget.h,
+        // IntelIntegratedDefaults): Windows' renderer defaults for it, the
+        // render passes, the shadow map's copy and deferred shadow resolves
+        // (the renderer's integratedGpuDefaults; GitHub #121: GPU executing
+        // -1.3 to -2.6 ms a race frame on an Arrow Lake laptop with ANV), and
+        // Internal Resolution Auto at 1x (the renderer's budget,
+        // DeviceScaleBudget); not Windows' Anti-Aliasing Off and Anisotropic
+        // Filtering 2x, which change the picture and weren't tried there.
+        const bool integratedGpuDefaults = video::IntelIntegratedDefaults(props.deviceType, props.vendorID, video::System::Linux);
+        if (integratedGpuDefaults)
+            fprintf(stderr, "[video] %s is an Intel integrated GPU: fewer and lighter render passes, the shadow map's copy, deferred shadow "
+                "resolves and Internal Resolution Auto at 1x by default (a screen taller than 16:9 with the 1x entry's own rows), as on "
+                "Windows; Anti-Aliasing and Anisotropic Filtering as on other GPUs (settings.toml and NFSMW_* variables win)\n",
                 props.deviceName);
 #endif
 
@@ -4261,6 +4998,20 @@ void main()
                 fprintf(stderr, "[video] NFSMW_OCCLUSION=1, but this device has no precise occlusion queries: not counted (zero samples, as without it)\n");
         }
 
+#ifdef __ANDROID__
+        // NFSMW_AFBC_PROBE=1: the extension and its feature, for AfbcProbe only.
+        VkPhysicalDeviceImageCompressionControlFeaturesEXT compressionControl{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_FEATURES_EXT };
+        bool probeCompression = false;
+        if (AfbcProbeWanted())
+            for (auto& e : avail)
+                if (strcmp(e.extensionName, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME) == 0)
+                {
+                    probeCompression = true;
+                    devExts.push_back(VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
+                    compressionControl.imageCompressionControl = VK_TRUE;
+                }
+#endif
         VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
         dci.pNext = &dynamicRendering;
         if (rateW)
@@ -4278,6 +5029,13 @@ void main()
             faultFeatures.pNext = const_cast<void*>(dci.pNext);
             dci.pNext = &faultFeatures;
         }
+#ifdef __ANDROID__
+        if (probeCompression)
+        {
+            compressionControl.pNext = const_cast<void*>(dci.pNext);
+            dci.pNext = &compressionControl;
+        }
+#endif
         dci.pEnabledFeatures = &features;
         dci.queueCreateInfoCount = 1;
         dci.pQueueCreateInfos = &qci;
@@ -4286,6 +5044,12 @@ void main()
         if (!Check(vkCreateDevice(s_physical, &dci, nullptr, &s_device), "vkCreateDevice"))
             return false;
         vkGetDeviceQueue(s_device, s_queueFamily, 0, &s_queue);
+#ifdef __ANDROID__
+        if (probeCompression)
+            AfbcProbe();
+        else if (AfbcProbeWanted())
+            fprintf(stderr, "[tiler] NFSMW_AFBC_PROBE: no VK_EXT_image_compression_control here\n");
+#endif
         if (s_hdrMetadataExt)
             s_setHdrMetadata = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(vkGetDeviceProcAddr(s_device, "vkSetHdrMetadataEXT"));
         if (!s_setHdrMetadata)
@@ -4372,7 +5136,7 @@ void main()
             (PFN_vkCmdBeginRenderingKHR)vkGetDeviceProcAddr(s_device, "vkCmdBeginRenderingKHR"),
             (PFN_vkCmdEndRenderingKHR)vkGetDeviceProcAddr(s_device, "vkCmdEndRenderingKHR"), rateW, rateH, occlusionCounting,
             hostQueryReset.hostQueryReset ? (PFN_vkResetQueryPool)vkGetDeviceProcAddr(s_device, "vkResetQueryPool") : nullptr };
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         s_context.integratedGpuDefaults = integratedGpuDefaults;
 #endif
         s_context.gpuMarkers = gpuMarkers;
@@ -4417,7 +5181,9 @@ void main()
                     VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
                     props2.pNext = &driverProps;
                     vkGetPhysicalDeviceProperties2(s_physical, &props2);
-                    driver = std::format("{} {}", driverProps.driverName, driverProps.driverInfo);
+                    // (Vulkan's names as C strings: the NDK's libc++ formats a
+                    // char array whole, NULs and the bytes after them too.)
+                    driver = std::format("{} {}", std::string_view(driverProps.driverName), std::string_view(driverProps.driverInfo));
                 }
                 // Issue #40: a discrete GPU's PCIe link (Linux: sysfs), which
                 // bounds it when guest memory is in system memory (gpu/pcie_link.h).
@@ -4439,7 +5205,7 @@ void main()
                 uint32_t loader = VK_API_VERSION_1_0;
                 vkEnumerateInstanceVersion(&loader);
                 report::SetSystemItem("GPU", std::format("{} ({}, {:04x}:{:04x}), {}, Vulkan {}.{}.{} (loader {}.{}.{}){}",
-                    props.deviceName, type, props.vendorID, props.deviceID, driver, VK_API_VERSION_MAJOR(props.apiVersion),
+                    std::string_view(props.deviceName), type, props.vendorID, props.deviceID, driver, VK_API_VERSION_MAJOR(props.apiVersion),
                     VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion), VK_API_VERSION_MAJOR(loader),
                     VK_API_VERSION_MINOR(loader), VK_API_VERSION_PATCH(loader), link.empty() ? std::string() : ", " + link));
                 UpdateDisplayItem();
@@ -4670,6 +5436,9 @@ void main()
                 // Suspended already, unless "will resign active" never came:
                 // Metal must be idle in the background either way.
                 SuspendGame();
+#ifdef __ANDROID__
+                s_surfaceLost.store(true, std::memory_order_release);
+#endif
                 [[fallthrough]];
             case SDL_EVENT_TERMINATING:
                 // The system may end a background app without another word.
@@ -4898,8 +5667,157 @@ void main()
         // Builds the swapchain again when the policy says so
         // (swapchain_policy.h), or (iOS) fits SDL's view back to its window.
         // Once a frame, before the acquire. Main thread.
+#ifdef __ANDROID__
+        // A new VkSurfaceKHR on the window's current native surface, and a
+        // swapchain on it (s_surfaceLost); false: not yet (no window yet).
+        bool RecreateSurface()
+        {
+            WaitIdle();
+            DestroySwapchain();
+            if (s_surface)
+                vkDestroySurfaceKHR(s_instance, s_surface, nullptr);
+            s_surface = VK_NULL_HANDLE;
+            if (!SDL_Vulkan_CreateSurface(s_window, s_instance, nullptr, &s_surface))
+            {
+                static int s_failures = 0;
+                if (s_failures++ < 5)
+                    fprintf(stderr, "[video] the window's surface is gone and can't be made again yet: %s\n", SDL_GetError());
+                s_surface = VK_NULL_HANDLE;
+                return false;
+            }
+            s_surfaceGeneration++;  // a new native window: its frame rate is asked again (VoteFrameRate)
+            VkBool32 supported = VK_FALSE;
+            vkGetPhysicalDeviceSurfaceSupportKHR(s_physical, s_queueFamily, s_surface, &supported);
+            s_swapReason = "the window's surface was made again (Android: back from the background)";
+            bool made = CreateSwapchain();
+            s_swapReason = nullptr;
+            fprintf(stderr, "[video] surface made again after the background: swapchain %ux%u%s\n", s_swapExtent.width,
+                s_swapExtent.height, supported && made ? "" : " (NOT presentable)");
+            return made && s_swapchain != VK_NULL_HANDLE;
+        }
+
+        // The display's modes, read through Java (platform/android.h), and
+        // what the game asks for at 60 fps from them (FrameRateVote::
+        // RateFor60), logged. Main thread, from VoteFrameRate: at the first
+        // frame, for a new window, after a display event; never on others.
+        void ReadDisplayModes(const char* why)
+        {
+            const platform::android::DisplayModes read = platform::android::GetDisplayModes();
+            if (read.modes.empty())
+            {
+                // Kept: the last rate chosen (60 until one is).
+                fprintf(stderr, "[pacing] the display's modes (%s) couldn't be read (%s): at 60 fps the game asks for %.0f Hz\n", why,
+                    read.error.empty() ? "none listed" : read.error.c_str(), s_frameRateVote.Rate60());
+                return;
+            }
+            std::vector<FrameRateVote::DisplayMode> modes;
+            for (const platform::android::DisplayMode& m : read.modes)
+                modes.push_back({ m.width, m.height, m.hz });
+            const FrameRateVote::DisplayMode current{ read.current.width, read.current.height, read.current.hz };
+            const float rate60 = s_frameRateVote.SetDisplayModes(modes, current);
+            // "1440x3120 at 60, 120 Hz; 1080x2340 at 60, 120 Hz": each size
+            // once, its rates in order, each once.
+            std::vector<std::pair<std::pair<int, int>, std::vector<float>>> sizes;
+            for (const FrameRateVote::DisplayMode& m : modes)
+            {
+                auto it = std::find_if(sizes.begin(), sizes.end(), [&](const auto& s) { return s.first == std::pair(m.width, m.height); });
+                if (it == sizes.end())
+                {
+                    sizes.push_back({ { m.width, m.height }, {} });
+                    it = sizes.end() - 1;
+                }
+                if (std::find(it->second.begin(), it->second.end(), m.hz) == it->second.end())
+                    it->second.insert(std::upper_bound(it->second.begin(), it->second.end(), m.hz), m.hz);
+            }
+            std::string text;
+            for (const auto& [size, rates] : sizes)
+            {
+                text += std::format("{}{}x{} at ", text.empty() ? "" : "; ", size.first, size.second);
+                for (size_t i = 0; i < rates.size(); i++)
+                    text += std::format("{}{:g}", i ? ", " : "", rates[i]);
+                text += " Hz";
+            }
+            text += std::format("; now {}x{} at {:g} Hz", current.width, current.height, current.hz);
+            static std::string s_lastText;
+            static float s_lastRate60 = 0.0f;
+            if (text == s_lastText && rate60 == s_lastRate60)
+            {
+                fprintf(stderr, "[pacing] the display's modes read again (%s): the same\n", why);
+                return;
+            }
+            s_lastText = text;
+            s_lastRate60 = rate60;
+            const FrameRateVote::Mode mode = s_frameRateVote.GetMode();
+            fprintf(stderr, "[pacing] the display's modes (%s): %s. At 60 fps the game asks for %.0f Hz (%s)%s\n", why, text.c_str(), rate60,
+                rate60 > 60.0f ? "the highest whole multiple of 60 up to 120 at this size" : "no 120 Hz mode at this size",
+                mode == FrameRateVote::Mode::Video  ? ", but NFSMW_FRAME_RATE_VOTE=fixed asks for the game's own rate"
+                : mode == FrameRateVote::Mode::Rate ? std::format(", but NFSMW_FRAME_RATE_VOTE asks for {:.0f}", s_frameRateVote.RateHz()).c_str()
+                                                    : "");
+        }
+
+        // Once a frame with a swapchain (main thread): the game's frame rate
+        // (Frame Rate's 60 or 30, or Auto's; at 60 the display's rate for it,
+        // ReadDisplayModes) to the display, when it or the window changed
+        // (video/frame_rate_vote.h). Each call is logged with its time on the
+        // steady clock (CLOCK_MONOTONIC, the compositor's).
+        void VoteFrameRate()
+        {
+            static bool s_said = false;
+            if (!std::exchange(s_said, true))
+                fprintf(stderr, "[pacing] the game's frame rate %s (NFSMW_FRAME_RATE_VOTE=%s%s)\n",
+                    s_frameRateVote.GetMode() == FrameRateVote::Mode::Off ? "isn't told to Android: the display picks its own rate"
+                    : s_frameRateVote.GetMode() == FrameRateVote::Mode::Video ? "is told to Android, as a video's (FIXED_SOURCE: 60 or 30)"
+                    : s_frameRateVote.GetMode() == FrameRateVote::Mode::Alt ? "is told to Android, and no preference, 10 s each in turn"
+                    : s_frameRateVote.GetMode() == FrameRateVote::Mode::Rate ? std::format("isn't told to Android: {:.0f} fps is, for a comparison",
+                          s_frameRateVote.RateHz()).c_str()
+                                                                            : "is told to Android (at 60 fps the display's highest whole multiple "
+                                                                              "of 60 up to 120 Hz; 30 at Frame Rate 30 or Auto's 30)",
+                    FrameRateVote::Name(s_frameRateVote.GetMode()), std::getenv("NFSMW_FRAME_RATE_VOTE") ? "" : ", the default");
+            if (s_frameRateVote.GetMode() == FrameRateVote::Mode::Off)
+                return;
+            if (s_displayModesGeneration != s_surfaceGeneration || s_displayChanged)
+            {
+                ReadDisplayModes(s_displayModesGeneration == 0 ? "at the start"
+                    : s_displayModesGeneration != s_surfaceGeneration ? "for a new window"
+                                                                      : "after a display event");
+                s_displayModesGeneration = s_surfaceGeneration;
+                s_displayChanged = false;
+            }
+            const int64_t now = NowNs();
+            const int rate = FrameRate();
+            FrameRateVote::Ask ask;
+            if (!s_frameRateVote.Update(s_surfaceGeneration, rate, now, ask))
+                return;
+            void* window = SDL_GetPointerProperty(SDL_GetWindowProperties(s_window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
+            if (!window)
+                return;  // not yet (asked on a later frame)
+            const char* call = nullptr;
+            const int result = platform::android::SetFrameRate(window, ask.hz, ask.compatibility, ask.strategy, call);
+            s_frameRateVote.Asked(result == 0);
+            static int s_failures = 0;
+            if (result == 0)
+                fprintf(stderr, "[pacing] asked Android for %s (the game's %d fps; %s, compatibility %s, only if seamless) at %.1f s (steady %lld ns)\n",
+                    ask.hz > 0 ? std::format("{:.0f} fps", ask.hz).c_str() : "no frame rate (the system's choice)", rate, call,
+                    ask.compatibility == FrameRateVote::kCompatibilityFixedSource ? "FIXED_SOURCE" : "DEFAULT", report::SessionSeconds(),
+                    (long long)now);
+            else if (result == 1 && s_failures++ == 0)
+                fprintf(stderr, "[pacing] this Android has no ANativeWindow_setFrameRate (Android 11 and later): the display picks its own rate\n");
+            else if (result < 0 && s_failures++ < 5)
+                fprintf(stderr, "[pacing] %s(%.0f) said %d (%s)\n", call ? call : "ANativeWindow_setFrameRate", ask.hz, result,
+                    strerror(-result));
+        }
+#endif
+
         void CheckSwapchain()
         {
+#ifdef __ANDROID__
+            if (s_surfaceLost.load(std::memory_order_acquire))
+            {
+                if (s_background.load(std::memory_order_acquire) || !RecreateSurface())
+                    return;
+                s_surfaceLost.store(false, std::memory_order_release);
+            }
+#endif
             SurfaceState state;
             state.active = !s_background.load(std::memory_order_acquire);
             state.swapchain = s_swapchain ? Extent{ s_swapExtent.width, s_swapExtent.height } : Extent{};
@@ -5093,6 +6011,65 @@ void main()
                 in.sessionSec, in.idleSec, in.platform == Notice::Platform::Mac ? "macOS says the screen's refresh is fixed"
                     : std::format("frames on a fixed {:.2f} Hz grid for {:.0f} s", s_modeHz, in.gridStableSec).c_str());
         }
+
+        // The one-time hint for opening the settings (ui/menu_hint.h), judged
+        // twice a second until it is shown or won't be this run; a line then,
+        // and for the first few reasons it waits. Main thread.
+        void MaybeMenuHint()
+        {
+            using Hint = ui::MenuHint;
+            static bool decided = false;
+            static int waitLines = 0;
+            static const char* lastWait = nullptr;
+            static auto lastCheck = std::chrono::steady_clock::time_point{};
+            const auto now = std::chrono::steady_clock::now();
+            if (decided || now - lastCheck < std::chrono::milliseconds(500) || !s_window)
+                return;
+            lastCheck = now;
+            static const int forced = Hint::Forced(std::getenv("NFSMW_MENU_HINT"));
+            static const char* scriptedBy = Hint::ScriptedBy();
+            Hint::Inputs in;
+            in.forced = forced;
+            in.scriptedBy = scriptedBy;
+            in.recorded = settings::MenuHintRecorded();
+            const bool frames = s_firstGameFrame != std::chrono::steady_clock::time_point{};
+            in.sessionSec = frames ? std::chrono::duration<double>(now - s_firstGameFrame).count() : 0.0;
+            in.flowingSec = frames && now - s_lastGameFrame <= std::chrono::duration<double, std::milli>(Hint::kGapMs)
+                ? std::chrono::duration<double>(now - s_flowingSince).count() : 0.0;
+            if (const int64_t movie = game::LastMovieFrameNs())
+                in.movieQuietSec = double(NowNs() - movie) / 1e9;
+            in.idleSec = hid::SecondsSinceInput();
+            in.uiBusy = ui::HasModal() || ui::SettingsOpen();
+            const Hint::Decision d = Hint::Decide(in);
+            switch (d.verdict)
+            {
+            case Hint::Verdict::Never:
+                decided = true;
+                fprintf(stderr, "[ui] menu hint: not shown: %s%s%s%s\n", d.reason, scriptedBy ? " (" : "", scriptedBy ? scriptedBy : "",
+                    scriptedBy ? " is set)" : "");
+                return;
+            case Hint::Verdict::Wait:
+                if (d.reason != lastWait && waitLines < 4)
+                {
+                    waitLines++;
+                    lastWait = d.reason;
+                    fprintf(stderr, "[ui] menu hint: not yet: %s (%.0f s in)\n", d.reason, in.sessionSec);
+                }
+                return;
+            case Hint::Verdict::Show:
+                break;
+            }
+            const Hint::Platform platform = Hint::ThisPlatform(s_gameMode);
+            const bool shown = ui::ShowNotice(Hint::kTitle, Hint::Text(platform), [](const char*) {
+                if (settings::RecordMenuHint())
+                    fprintf(stderr, "[ui] menu hint: recorded in settings.toml (not shown again)\n");
+            });
+            if (!shown)
+                return;
+            decided = true;
+            fprintf(stderr, "[ui] menu hint: shown (%s; %.0f s in, the controls idle %.1f s%s)\n", Hint::Name(platform), in.sessionSec,
+                in.idleSec, forced == 1 ? ", NFSMW_MENU_HINT=1" : "");
+        }
     }
 
     bool RunFrame()
@@ -5132,6 +6109,14 @@ void main()
             }
             if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)
                 UpdateRefreshMultiple(SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(s_window)));
+#ifdef __ANDROID__
+            // (SDL sets Android's desktop mode when the surface changes: a
+            // fold or unfold, a rotation.)
+            if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED ||
+                e.type == SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED || e.type == SDL_EVENT_DISPLAY_ADDED ||
+                e.type == SDL_EVENT_DISPLAY_REMOVED)
+                s_displayChanged = true;  // the display's modes are read again (VoteFrameRate)
+#endif
             if (e.type == SDL_EVENT_WINDOW_RESIZED)
                 RememberWindowSize();
             else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
@@ -5197,11 +6182,16 @@ void main()
         hid::Update();
         ApplySettings();
         MaybeRefreshNotice();
+        MaybeMenuHint();
         if (!s_swapchain && !CreateSwapchain())
         {
             SDL_Delay(16);
             return true;
         }
+#ifdef __ANDROID__
+        if (!s_surfaceLost.load(std::memory_order_acquire))
+            VoteFrameRate();
+#endif
         // Held until the frame that uses the renderer's image is submitted
         // (ReleaseFrontImage waits for it before that image is destroyed).
         std::unique_lock frontLock(s_frontUseMutex);
@@ -5318,6 +6308,9 @@ void main()
             captures.clear();
         }
         RegionCapture gameCapture;
+#ifdef __ANDROID__
+        RegionCapture rotVerifyTurned, rotVerifyFlat;  // NFSMW_PRE_ROTATE_VERIFY
+#endif
 
         Frame& f = s_frames[s_frameIndex];
         if (vkWaitForFences(s_device, 1, &f.inFlight, VK_TRUE, UINT64_MAX) == VK_ERROR_DEVICE_LOST)
@@ -5393,8 +6386,21 @@ void main()
             vkDestroyImageView(s_device, f.sourceView, nullptr);  // the last use of this frame slot has finished
             f.sourceView = VK_NULL_HANDLE;
         }
+#ifdef __ANDROID__
+        uint32_t imageIndex = 0;
+        // No swapchain (the surface not made again yet) is as out of date.
+        VkResult acquire = s_swapchain ? vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, f.imageAvailable, VK_NULL_HANDLE, &imageIndex)
+                                       : VK_ERROR_OUT_OF_DATE_KHR;
+        if (acquire == VK_ERROR_SURFACE_LOST_KHR)
+        {
+            s_surfaceLost.store(true, std::memory_order_release);
+            acquire = VK_ERROR_OUT_OF_DATE_KHR;
+        }
+        acquire = WithoutRotation(acquire);
+#else
         uint32_t imageIndex;
         VkResult acquire = vkAcquireNextImageKHR(s_device, s_swapchain, UINT64_MAX, f.imageAvailable, VK_NULL_HANDLE, &imageIndex);
+#endif
         if (acquire == VK_ERROR_DEVICE_LOST)
             gpu::renderer::ReportDeviceLost("vkAcquireNextImageKHR (the presenter)");
         // Either is for the next frame's CheckSwapchain, which runs before
@@ -5559,6 +6565,54 @@ void main()
                     f.timed = true;
                 }
 
+#ifdef __ANDROID__
+                if (AaEnabled() && AaFragNow())
+                {
+                    // NFSMW_POST_AA_FRAG: the same shader as a fragment pass
+                    // (every pixel written: nothing loaded).
+                    EnsureAaFragImage(w, h);
+                    Barrier(cmd, s_aaFrag.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+                    VkRenderingAttachmentInfoKHR aaAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR };
+                    aaAtt.imageView = s_aaFrag.view;
+                    aaAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                    aaAtt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                    aaAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                    VkRenderingInfoKHR aaRi{ VK_STRUCTURE_TYPE_RENDERING_INFO_KHR };
+                    aaRi.renderArea = { { 0, 0 }, { w, h } };
+                    aaRi.layerCount = 1;
+                    aaRi.colorAttachmentCount = 1;
+                    aaRi.pColorAttachments = &aaAtt;
+                    s_context.cmdBeginRendering(cmd, &aaRi);
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_aaFrag.pipeline);
+                    const VkViewport aaVp{ 0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f };
+                    const VkRect2D aaSc{ { 0, 0 }, { w, h } };
+                    vkCmdSetViewport(cmd, 0, 1, &aaVp);
+                    vkCmdSetScissor(cmd, 0, 1, &aaSc);
+                    VkDescriptorImageInfo in{ s_post.sampler, f.sourceView, VK_IMAGE_LAYOUT_GENERAL };
+                    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1,
+                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr };
+                    struct
+                    {
+                        int32_t width, height;
+                        float subpixel;
+                        uint32_t bandOn;
+                        int32_t band[4];
+                    } pc = { int32_t(w), int32_t(h), 0.5f, bandOn ? 1u : 0u, { band.x0, band.x1, band.y0, band.y1 } };  // the compute pass's
+                    static_assert(sizeof(pc) == 32);
+                    s_post.pushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_aaFrag.layout, 0, 1, &write);
+                    vkCmdPushConstants(cmd, s_aaFrag.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+                    vkCmdDraw(cmd, 3, 1, 0, 0);
+                    s_context.cmdEndRendering(cmd);
+                    Barrier(cmd, s_aaFrag.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | (s_aaFragVerify.on ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0));
+                    if (s_aaFragVerify.on)
+                        AaFragVerify(cmd, f.sourceView, w, h, band, bandOn);
+                    scaleInput = s_aaFrag.view;
+                }
+                else
+#endif
                 if (AaEnabled())
                 {
                     EnsureAaImage(w, h);
@@ -5605,6 +6659,15 @@ void main()
                 pass = upscale::Pass::Bicubic;
                 passSharpen = Sharpen();
             }
+#ifdef __ANDROID__
+            if (s_rotation && pass == upscale::Pass::Fsr1)
+            {
+                // NFSMW_PRE_ROTATE: FSR 1's RCAS pass isn't drawn turned.
+                PreRotateSkip("FSR 1 isn't drawn turned: bicubic upscaling instead");
+                pass = upscale::Pass::Bicubic;
+                passSharpen = Sharpen();
+            }
+#endif
             f.pass = pass;
             // NFSMW_UI_MASK_LAZY: tell the renderer whether this picture's
             // size takes the UI pass (with a diagnostic that draws other
@@ -5629,7 +6692,11 @@ void main()
             if (!haveSource)  // the installer, before the game: a dark backdrop
                 color.clearValue.color = { { 0.02f, 0.025f, 0.035f, 1.0f } };
             VkRenderingInfoKHR ri{ VK_STRUCTURE_TYPE_RENDERING_INFO_KHR };
+#ifdef __ANDROID__
+            ri.renderArea = { { 0, 0 }, SwapImageExtent() };  // (NFSMW_PRE_ROTATE: the turned image's)
+#else
             ri.renderArea = { { 0, 0 }, s_swapExtent };
+#endif
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
             ri.pColorAttachments = &color;
@@ -5647,9 +6714,17 @@ void main()
                     // the UI in its own pass below.
                     s_context.cmdEndRendering(cmd);
                     scenePassOpen = false;
+#ifdef __ANDROID__
+                    // (NFSMW_PRE_ROTATE: from where the turned image has it; turned back when finished.)
+                    gameCapture = RecordRegionCapture(cmd, dst, TargetFormat(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, PreRotateRect(pictureRect));
+                    gameCapture.rotation = s_rotation;
+#else
                     gameCapture = RecordRegionCapture(cmd, dst, TargetFormat(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, pictureRect);
+#endif
                     if (!s_swapHdr)
                     {
                         VkRenderingAttachmentInfoKHR resume = color;
@@ -5660,10 +6735,53 @@ void main()
                         scenePassOpen = true;
                     }
                 }
+#ifdef __ANDROID__
+                // NFSMW_PRE_ROTATE_VERIFY: every 60th picture drawn turned, the
+                // same draws again not turned into an image of the landscape
+                // size (cleared as the swapchain's), both copied out before the
+                // UI and compared once the frame's fence passes.
+                static uint64_t verifyPictures = 0;
+                if (s_rotation && s_preRotateVerify && scenePassOpen && s_swapReadable && verifyPictures++ % 60 == 0 &&
+                    EnsurePreRotateVerifyImage())
+                {
+                    s_context.cmdEndRendering(cmd);
+                    rotVerifyTurned = RecordRegionCapture(cmd, dst, TargetFormat(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        { { 0, 0 }, SwapImageExtent() });
+                    rotVerifyTurned.rotation = s_rotation;
+                    Barrier(cmd, s_rotVerify.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+                    VkRenderingAttachmentInfoKHR flatColor = color;
+                    flatColor.imageView = s_rotVerify.view;
+                    VkRenderingInfoKHR flatRi = ri;
+                    flatRi.renderArea = { { 0, 0 }, s_swapExtent };
+                    flatRi.pColorAttachments = &flatColor;
+                    s_context.cmdBeginRendering(cmd, &flatRi);
+                    s_drawLandscape = true;
+                    DrawPicture(cmd, pass, rcas, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, passSharpen);
+                    if (UiPassApplies(s_frameUiMask, pass, bandOn, w, h, dw, dh))
+                        DrawUiPass(cmd, tone, f.sourceView, s_frameUiMask, w, h, dx, dy, dw, dh, band, bandOn);
+                    s_drawLandscape = false;
+                    s_context.cmdEndRendering(cmd);
+                    rotVerifyFlat = RecordRegionCapture(cmd, s_rotVerify.image, TargetFormat(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, { { 0, 0 }, s_swapExtent });
+                    VkRenderingAttachmentInfoKHR resume = color;
+                    resume.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                    VkRenderingInfoKHR again = ri;
+                    again.pColorAttachments = &resume;
+                    s_context.cmdBeginRendering(cmd, &again);
+                }
+#endif
             }
             // NFSMW_LOG_COVERS=1: the picture as drawn, before the UI (the
             // settings menu is a dark box of its own), checked for a dark box
             // inside it (CoverCheckRecord, read back a frame later).
+#ifdef __ANDROID__
+            if (s_rotation && game::covers::Enabled() && haveSource)
+                PreRotateSkip("the cover check (NFSMW_LOG_COVERS) skipped: it reads the picture unturned");
+            else
+#endif
             if (game::covers::Enabled() && haveSource)
             {
                 if (s_swapHdr)
@@ -5772,6 +6890,14 @@ void main()
             // NFSMW_UI_KEYS "Shot": this frame, named apart from the timed ones
             // (taken even when it can't be saved: the keys after it wait for it).
             bool shot = !check && ui::TakeShot();
+#ifdef __ANDROID__
+            if (s_rotation && (check || shot))
+            {
+                // NFSMW_PRE_ROTATE: these copy the swapchain image as it is.
+                PreRotateSkip("NFSMW_CHECK_PRESENT_SEC and NFSMW_UI_KEYS shots skipped: the swapchain image is turned");
+                check = shot = false;
+            }
+#endif
             if (shot && !s_swapReadable)
                 fprintf(stderr, "[video] NFSMW_UI_KEYS Shot: this swapchain can't be read back\n");
             if (check && !s_swapReadable)
@@ -6120,6 +7246,13 @@ void main()
             for (auto& promise : captures)
                 promise.set_value(frame);
         }
+#ifdef __ANDROID__
+        if (rotVerifyTurned.buffer || rotVerifyFlat.buffer)
+        {
+            vkWaitForFences(s_device, 1, &f.inFlight, VK_TRUE, UINT64_MAX);
+            PreRotateCompare(rotVerifyTurned, rotVerifyFlat);  // NFSMW_PRE_ROTATE_VERIFY
+        }
+#endif
         if (captureBuffer)
         {
             vkWaitForFences(s_device, 1, &f.inFlight, VK_TRUE, UINT64_MAX);
@@ -6244,6 +7377,14 @@ void main()
             SaveCompare(compareShots, captureIndex);
         }
         // The next frame's CheckSwapchain builds again (before its acquire).
+#ifdef __ANDROID__
+        if (present == VK_ERROR_SURFACE_LOST_KHR)
+        {
+            s_surfaceLost.store(true, std::memory_order_release);
+            present = VK_ERROR_OUT_OF_DATE_KHR;
+        }
+        present = WithoutRotation(present);
+#endif
         if (present == VK_ERROR_OUT_OF_DATE_KHR || present == VK_SUBOPTIMAL_KHR)
             s_swapPolicy.Reported(present == VK_ERROR_OUT_OF_DATE_KHR ? SurfaceResult::OutOfDate : SurfaceResult::Suboptimal);
         s_frameIndex = (s_frameIndex + 1) % FRAMES_IN_FLIGHT;
@@ -6470,6 +7611,16 @@ void main()
 
     PostTiming GetPostTiming()
     {
+#ifdef __ANDROID__
+        // NFSMW_POST_AA_FRAG=alt: the command processor reads this for each
+        // [perf] line, so its windows are the alternation's.
+        if (s_aaFragSwitch.alt)
+        {
+            const uint64_t window = ++s_aaFragWindow;
+            fprintf(stderr, "[tiler] NFSMW_POST_AA_FRAG alt: the next [perf] window runs with %u\n",
+                gpu::tiler::LevelAt(s_aaFragSwitch, window * gpu::tiler::kAltWindow));
+        }
+#endif
         return { s_postFrames.load(), s_postAaNs.load(), s_postNs.load() };
     }
 
@@ -6490,9 +7641,10 @@ void main()
 
     bool FullscreenLocked()
     {
-#if defined(__APPLE__) && TARGET_OS_IOS
+#if (defined(__APPLE__) && TARGET_OS_IOS) || defined(__ANDROID__)
         // An iOS app has the whole screen: windowed, it only showed the
-        // status bar over the picture.
+        // status bar over the picture. On Android SDL's fullscreen window
+        // is immersive (no status or navigation bar).
         return true;
 #else
         return s_gameMode;

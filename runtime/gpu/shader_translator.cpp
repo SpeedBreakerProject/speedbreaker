@@ -182,6 +182,21 @@ float xmul(float a, float b)
     {
         const char* kComp = "xyzw";
 
+#ifdef __ANDROID__
+        // Android: programs with only forward jumps emitted structured
+        // (cfskip guards) rather than as a pc state machine, where the state
+        // machine could hang Mali's compiler; NFSMW_FORWARD_CF=0 turns it
+        // off.
+        bool ForwardJumpsStructured()
+        {
+            static const bool on = [] {
+                const char* v = std::getenv("NFSMW_FORWARD_CF");
+                return !(v && v[0] == '0');
+            }();
+            return on;
+        }
+#endif
+
         struct Translator
         {
             ShaderStage stage;
@@ -1464,6 +1479,38 @@ float xmul(float a, float b)
                     }
                 }
 
+#ifdef __ANDROID__
+                // Jumps, but only forward ones (no loops, calls or returns):
+                // emitted in order, each instruction guarded by where
+                // execution resumes (EmitForwardJumps), instead of the pc
+                // state machine. The same program; Mali's compiler never
+                // returned from some state machines (an 18-state front-end
+                // pixel shader: 5+ minutes at 100% of a core).
+                bool forwardOnly = !flat;
+                for (size_t i = 0; i < cf.size() && forwardOnly; i++)
+                {
+                    switch (cf[i].opcode())
+                    {
+                    case ControlFlowOpcode::kLoopStart:
+                    case ControlFlowOpcode::kLoopEnd:
+                    case ControlFlowOpcode::kCondCall:
+                    case ControlFlowOpcode::kReturn:
+                        forwardOnly = false;
+                        break;
+                    case ControlFlowOpcode::kCondJmp:
+                        forwardOnly = cf[i].cond_jmp.address() > i;
+                        break;
+                    default:
+                        break;
+                    }
+                }
+
+                if (forwardOnly && ForwardJumpsStructured())
+                {
+                    EmitForwardJumps(cf);
+                }
+                else
+#endif
                 if (flat)
                 {
                     for (auto& c : cf)
@@ -1516,6 +1563,43 @@ float xmul(float a, float b)
                     return false;
                 }
             }
+
+#ifdef __ANDROID__
+            // Forward jumps only: every CF instruction in order, run when
+            // execution hasn't jumped past it (cfskip, the index it resumes
+            // at) and hasn't ended.
+            void EmitForwardJumps(const std::vector<ControlFlowInstruction>& cf)
+            {
+                Line("int cfskip = 0;");
+                for (size_t i = 0; i < cf.size(); i++)
+                {
+                    const auto& c = cf[i];
+                    switch (c.opcode())
+                    {
+                    case ControlFlowOpcode::kNop:
+                    case ControlFlowOpcode::kAlloc:
+                    case ControlFlowOpcode::kMarkVsFetchDone:
+                        continue;
+                    default:
+                        break;
+                    }
+                    Line(std::format("if (cfskip <= {}) {{", i));
+                    indent++;
+                    if (c.opcode() == ControlFlowOpcode::kCondJmp)
+                    {
+                        std::string cond = c.cond_jmp.is_unconditional() ? "true"
+                            : c.cond_jmp.is_predicated()
+                                ? std::format("p0 == {}", c.cond_jmp.condition() ? "true" : "false")
+                                : std::format("boolConst({}u) == {}", c.cond_jmp.bool_address(), c.cond_jmp.condition() ? "true" : "false");
+                        Line(std::format("if ({}) cfskip = {};", cond, c.cond_jmp.address()));
+                    }
+                    else if (!EmitFlatCf(c))
+                        Line("cfskip = 0x7FFFFFFF;");  // the program's end
+                    indent--;
+                    Line("}");
+                }
+            }
+#endif
 
             // General control flow: a pc state machine over CF indices.
             void EmitStateMachine(const std::vector<ControlFlowInstruction>& cf)
@@ -1788,6 +1872,23 @@ vec3 cubeDirection(vec3 c)
             out += s[i];
         }
         return out;
+    }
+
+    bool ReplaceShaderStatement(std::string& glsl, std::string_view find, std::string_view replacement, uint32_t regCount)
+    {
+        std::string from(find), to(replacement);
+        if (glsl.find("vec4 r[R_COUNT];") == std::string::npos)
+        {
+            from = ScalarizeRegisters(from, regCount);
+            to = ScalarizeRegisters(to, regCount);
+            if (from.empty() || to.empty())
+                return false;
+        }
+        const size_t pos = glsl.find(from);
+        if (pos == std::string::npos)
+            return false;
+        glsl.replace(pos, from.size(), to);
+        return true;
     }
 
     TranslatedShader TranslateShader(ShaderStage stage, const uint32_t* ucode, size_t dwordCount)

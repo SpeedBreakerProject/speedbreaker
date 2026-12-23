@@ -4,12 +4,18 @@
 #include "placement.h"
 
 #include <user/paths.h>
+#ifdef __ANDROID__
+#include <platform/android.h>
+#endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <set>
 
 #ifdef _WIN32
@@ -50,6 +56,24 @@ namespace install
         }
 #endif
 
+        // default.xex in `dir`, as spelled on disk.
+        std::optional<fs::path> FindXex(const fs::path& dir)
+        {
+            std::error_code ec;
+            fs::path xex = dir / "default.xex";
+            if (fs::is_regular_file(xex, ec))
+                return xex;
+            // DEFAULT.XEX from a tool that upper-cases names, on a
+            // case-sensitive file system.
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            {
+                std::error_code fileEc;
+                if (PathEqualsIgnoreCase(it->path().filename().string(), "default.xex") && it->is_regular_file(fileEc))
+                    return it->path();
+            }
+            return std::nullopt;
+        }
+
         // default.xex in `dir` with the manifest's size (and, if asked, the
         // current marker beside it), as spelled on disk. For a compiled-in
         // manifest, any region's: `used` (if given) says which.
@@ -57,29 +81,14 @@ namespace install
             const Manifest** used = nullptr)
         {
             std::error_code ec;
-            fs::path xex = dir / "default.xex";
-            if (!fs::is_regular_file(xex, ec))
-            {
-                // DEFAULT.XEX from a tool that upper-cases names, on a
-                // case-sensitive file system.
-                xex.clear();
-                std::error_code listEc;
-                for (fs::directory_iterator it(dir, listEc), end; !listEc && it != end; it.increment(listEc))
-                {
-                    std::error_code fileEc;
-                    if (PathEqualsIgnoreCase(it->path().filename().string(), "default.xex") && it->is_regular_file(fileEc))
-                    {
-                        xex = it->path();
-                        break;
-                    }
-                }
-                if (xex.empty())
-                    return std::nullopt;
-            }
+            std::optional<fs::path> found = FindXex(dir);
+            if (!found)
+                return std::nullopt;
+            const fs::path& xex = *found;
             uint64_t size = fs::file_size(xex, ec);
             if (ec)
                 return std::nullopt;
-            const Manifest& manifest = Pick(requested, ManifestForXexSize(size));
+            const Manifest& manifest = Pick(requested, ManifestForXexFile(xex));
             if (size != manifest.Xex().size)
                 return std::nullopt;
             if (requireMarker && ReadInstallMarker(dir) != std::optional<std::string>(manifest.version))
@@ -150,6 +159,234 @@ namespace install
         }
     }
 
+    namespace
+    {
+        std::string LowerAscii(std::string_view text)
+        {
+            std::string out(text);
+            for (char& c : out)
+                if (c >= 'A' && c <= 'Z')
+                    c = char(c - 'A' + 'a');
+            return out;
+        }
+
+        // Every file under `dir` by its lower-case '/'-separated path, for a
+        // name that isn't there as spelled (CheckCopy). As the installer
+        // lists a folder: linked folders followed, hidden entries skipped,
+        // bounded so a folder that isn't a disc can't take long.
+        std::map<std::string, fs::path> ListFiles(const fs::path& dir)
+        {
+            std::map<std::string, fs::path> files;
+            std::error_code ec;
+            size_t entries = 0;
+            fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied
+                | fs::directory_options::follow_directory_symlink, ec), end;
+            for (; !ec && it != end && ++entries <= 100000; it.increment(ec))
+            {
+                if (Hidden(it->path()) || it.depth() >= 8)
+                {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                std::error_code typeEc;
+                if (it->is_regular_file(typeEc))
+                    files.emplace(LowerAscii(it->path().lexically_relative(dir).generic_string()), it->path());
+            }
+            return files;
+        }
+
+        // No default.xex, but a folder of the disc's (NFS/, Movies/: the
+        // first part of a path the manifests list): a copy cut short before
+        // default.xex arrived, not just a folder of that name.
+        bool HoldsDiscFolders(const fs::path& dir, const Manifest& requested)
+        {
+            std::set<std::string> folders;
+            const Manifest* self = &requested;
+            for (const Manifest* m : IsGameManifest(requested) ? GameManifests() : std::span<const Manifest* const>(&self, 1))
+                for (const ManifestFile& f : m->files)
+                    if (size_t slash = f.path.find('/'); slash != std::string_view::npos)
+                        folders.insert(LowerAscii(f.path.substr(0, slash)));
+            std::error_code ec;
+            for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+            {
+                std::error_code typeEc;
+                if (folders.contains(LowerAscii(it->path().filename().string())) && it->is_directory(typeEc))
+                    return true;
+            }
+            return false;
+        }
+
+        // A line said once a process: startup looks for the game twice (the
+        // disc's language default, then the game itself).
+        bool FirstTime(const std::string& line)
+        {
+            static std::mutex mutex;
+            static std::set<std::string> said;
+            std::lock_guard lock(mutex);
+            return said.insert(line).second;
+        }
+
+        // The check's result for the log: a whole copy in one line (with
+        // what the check took), one that isn't with every file it lacks.
+        void LogCopyCheck(const CopyCheck& check, const char* where)
+        {
+            const std::string folder = check.path.string();
+            if (!check.manifest)
+            {
+                std::string line = std::format("[install] {} ({}) holds the disc's folders but no default.xex: an "
+                    "incomplete copy, not used", where, folder);
+                if (FirstTime(line))
+                    fprintf(stderr, "%s\n", line.c_str());
+                return;
+            }
+            const std::string region = check.manifest->regionName.empty() ? "test" : std::string(check.manifest->regionName);
+            if (check.Whole())
+            {
+                std::string line = std::format("[install] {} ({}): all {} files of the {} disc there, with their sizes",
+                    where, folder, check.listed, region);
+                if (FirstTime(line))
+                    fprintf(stderr, "%s (checked in %.2f ms)\n", line.c_str(), check.milliseconds);
+                return;
+            }
+            std::string what = check.missing.empty() ? std::string()
+                : std::format("{} of its {} files missing", check.missing.size(), check.listed);
+            if (!check.wrongSize.empty())
+                what += what.empty() ? std::format("{} of its {} files the wrong size", check.wrongSize.size(), check.listed)
+                                     : std::format(", {} the wrong size", check.wrongSize.size());
+            std::string line = std::format("[install] {} ({}) is not a whole copy of the {} disc: {}; not used", where, folder,
+                region, what);
+            if (!FirstTime(line))
+                return;
+            fprintf(stderr, "%s\n", line.c_str());
+            for (const std::string& path : check.missing)
+                fprintf(stderr, "[install]   missing: %s\n", path.c_str());
+            for (const CopyCheck::WrongSize& w : check.wrongSize)
+                fprintf(stderr, "[install]   wrong size: %s is %llu bytes, should be %llu\n", w.path.c_str(),
+                    (unsigned long long)w.size, (unsigned long long)w.expected);
+        }
+
+        fs::path AbsoluteFolder(const fs::path& dir)
+        {
+            std::error_code ec;
+            fs::path absolute = fs::absolute(dir, ec);
+            return (ec ? dir : absolute).lexically_normal();
+        }
+    }
+
+    CopyCheck CheckCopy(const std::filesystem::path& dir, const Manifest& manifest)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        CopyCheck check;
+        check.path = dir;
+        check.manifest = &manifest;
+        check.listed = manifest.files.size();
+        std::optional<std::map<std::string, fs::path>> listing;  // only once a name isn't there as spelled
+        for (const ManifestFile& f : manifest.files)
+        {
+            platform::FileInfo info;
+            bool there = platform::InfoOf(dir / fs::path(f.path), info) == 0 && info.regular;
+            if (!there)
+            {
+                // Another case on a case-sensitive file system: the game's own
+                // lookups ignore case, so such a copy runs as it is.
+                if (!listing)
+                    listing = ListFiles(dir);
+                auto it = listing->find(LowerAscii(f.path));
+                there = it != listing->end() && platform::InfoOf(it->second, info) == 0 && info.regular;
+            }
+            if (!there)
+                check.missing.emplace_back(f.path);
+            else if (info.size != f.size)
+                check.wrongSize.push_back({ std::string(f.path), info.size, f.size });
+        }
+        check.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        return check;
+    }
+
+    std::string DescribeIncompleteCopy(const CopyCheck& check, const std::string& shown, bool installer)
+    {
+        if (check.manifest && check.Whole())
+            return {};
+        const size_t missing = check.missing.size(), wrong = check.wrongSize.size();
+        std::string what;
+        if (!check.manifest)
+            what = "default.xex is missing";
+        else if (missing && wrong)
+            what = std::format("{} of the disc's {} files are missing and {} {} the wrong size", missing, check.listed, wrong,
+                wrong == 1 ? "is" : "are");
+        else if (missing)
+            what = std::format("{} of the disc's {} files {} missing", missing, check.listed, missing == 1 ? "is" : "are");
+        else
+            what = std::format("{} of the disc's {} files {} the wrong size", wrong, check.listed, wrong == 1 ? "is" : "are");
+        const char* state = missing || !check.manifest ? "incomplete" : "damaged";
+        if (installer)
+            return std::format("The game copy in {} is {}: {}. Copy every file of the extracted disc there again, or install "
+                "the game here.", shown, state, what);
+        return std::format("The game copy in {} is {} ({}), so it wasn't used. Copy every file of the extracted disc there "
+            "again to play from it.", shown, state, what);
+    }
+
+    std::string ShownFolder(const std::filesystem::path& folder, const std::string& home, bool ios, std::string_view app)
+    {
+        // iOS spells the container /private/var/... in one place and
+        // /var/... in another: compare without the /private.
+        auto plain = [](std::string text)
+        {
+            if (text.starts_with("/private/"))
+                text.erase(0, 8);
+            while (text.size() > 1 && text.back() == '/')
+                text.pop_back();
+            return text;
+        };
+        const std::string path = plain(folder.generic_string());
+        const std::string h = plain(home);
+        auto under = [&](const std::string& base) {
+            return !base.empty() && base != "/" && path.starts_with(base) && (path.size() == base.size() || path[base.size()] == '/');
+        };
+        if (ios)
+        {
+            const std::string documents = h + "/Documents";
+            if (!h.empty() && under(documents))
+            {
+                std::string inside = fs::path(path.substr(documents.size())).relative_path().generic_string();
+                return std::format("{}({}'s folder in the Files app)", inside.empty() ? std::string() : inside + " ", app);
+            }
+            return folder.string();
+        }
+        if (under(h))
+            return "~" + path.substr(h.size());
+        return folder.string();
+    }
+
+    namespace
+    {
+        // A folder set up by hand (NFSMW_GAME_DIR, ./game/files): Found if it
+        // is a whole copy; otherwise nullopt, and `passedOver` gets it when
+        // it is a copy at all (a default.xex of a manifest's size, or the
+        // disc's folders without default.xex) with what it lacks.
+        std::optional<GameInstall> ByHand(const fs::path& dir, InstallOrigin origin, const char* where,
+            const Manifest& requested, std::vector<CopyCheck>* passedOver)
+        {
+            const Manifest* used = &requested;
+            std::optional<fs::path> xex = UsableXex(dir, false, requested, &used);
+            CopyCheck check;
+            if (xex)
+                check = CheckCopy(dir, *used);
+            else if (!FindXex(dir) && HoldsDiscFolders(dir, requested))
+                check.missing = { "default.xex" };
+            else
+                return std::nullopt;  // nothing there, or another default.xex: not this game's copy
+            check.path = AbsoluteFolder(dir);
+            check.origin = origin;
+            LogCopyCheck(check, where);
+            if (xex && check.Whole())
+                return Found(dir, *xex, origin, *used);
+            if (passedOver)
+                passedOver->push_back(std::move(check));
+            return std::nullopt;
+        }
+    }
+
     const Manifest* InstalledRegion(const std::filesystem::path& dir)
     {
         if (!ReadInstallMarker(dir))
@@ -165,20 +402,27 @@ namespace install
         return UsableXex(dir, requireMarker, manifest).has_value();
     }
 
-    std::optional<GameInstall> FindGameInstall(const Manifest& requested)
+    std::optional<GameInstall> FindGameInstall(const Manifest& requested, std::vector<CopyCheck>* passedOver)
     {
         const Manifest* manifest = &requested;
+        // Set up by hand: used only when whole (ByHand logs what isn't).
         if (const char* env = std::getenv("NFSMW_GAME_DIR"); env && *env)
         {
-            if (std::optional<fs::path> xex = UsableXex(env, false, requested, &manifest))
-                return Found(env, *xex, InstallOrigin::Environment, *manifest);
-            std::string sizes;
-            for (const Manifest* m : IsGameManifest(requested) ? GameManifests() : std::span<const Manifest* const>(&manifest, 1))
-                sizes += std::format("{}{}", sizes.empty() ? "" : " or ", m->Xex().size);
-            fprintf(stderr, "[install] NFSMW_GAME_DIR=%s has no default.xex of %s bytes; ignoring it\n", env, sizes.c_str());
+            std::vector<CopyCheck> incomplete;
+            if (std::optional<GameInstall> found = ByHand(env, InstallOrigin::Environment, "NFSMW_GAME_DIR", requested, &incomplete))
+                return found;
+            if (incomplete.empty())
+            {
+                std::string sizes;
+                for (const Manifest* m : IsGameManifest(requested) ? GameManifests() : std::span<const Manifest* const>(&manifest, 1))
+                    sizes += std::format("{}{}", sizes.empty() ? "" : " or ", m->Xex().size);
+                fprintf(stderr, "[install] NFSMW_GAME_DIR=%s has no default.xex of %s bytes; ignoring it\n", env, sizes.c_str());
+            }
+            else if (passedOver)
+                passedOver->insert(passedOver->end(), incomplete.begin(), incomplete.end());
         }
-        if (std::optional<fs::path> xex = UsableXex("game/files", false, requested, &manifest))
-            return Found("game/files", *xex, InstallOrigin::Development, *manifest);
+        if (std::optional<GameInstall> found = ByHand("game/files", InstallOrigin::Development, "./game/files", requested, passedOver))
+            return found;
 
         // An install the player put on another drive.
         if (std::optional<fs::path> recorded = RecordedInstallPath())
@@ -196,6 +440,22 @@ namespace install
             fprintf(stderr, "[install] the game was installed in %s, which %s\n", recorded->string().c_str(), why.c_str());
         }
 
+#ifdef __ANDROID__
+        // The game data in the app's external files folder (adb push, or a
+        // copy of an install made elsewhere: platform/android.h), with the
+        // installer's marker as for any install.
+        if (fs::path android = platform::android::GameFolder(); !android.empty())
+        {
+            if (std::optional<fs::path> xex = UsableXex(android, true, requested, &manifest))
+                return Found(android, *xex, InstallOrigin::User, *manifest);
+            std::error_code aec;
+            if (fs::exists(android / "default.xex", aec))
+            {
+                std::optional<std::string> marker = ReadInstallMarker(android);
+                fprintf(stderr, "[install] %s is not a current install (marker %s)\n", android.c_str(), marker ? marker->c_str() : "missing");
+            }
+        }
+#endif
         fs::path user = DefaultInstallPath();
         // A crash in the middle of a reinstall can leave the old install at
         // .previous, with nothing (or the new install) in its place.
