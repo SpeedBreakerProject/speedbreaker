@@ -18,6 +18,7 @@
 #include <format>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 namespace platform::android
@@ -235,6 +236,16 @@ namespace platform::android
         ssize_t n = readlink(std::format("/proc/self/fd/{}", fd).c_str(), link, sizeof(link) - 1);
         doc.where = n > 0 ? std::string(link, size_t(n)) : std::format("(readlink: {})", strerror(errno));
         return doc;
+    }
+
+    std::string DeviceLine()
+    {
+        auto property = [](const char* name) {
+            char value[PROP_VALUE_MAX] = {};
+            return std::string(__system_property_get(name, value) > 0 ? value : "?");
+        };
+        return std::format("Android {}, {} {}", property("ro.build.version.release"), property("ro.product.manufacturer"),
+            property("ro.product.model"));
     }
 
     std::string Prepare()

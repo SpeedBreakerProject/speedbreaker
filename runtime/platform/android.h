@@ -29,6 +29,10 @@ namespace platform::android
     // The above, first thing in main(); returns what it did for the log.
     std::string Prepare();
 
+    // "Android 15, samsung SM-X920", for a message a screenshot of which is
+    // the whole report (main.cpp: the graphics couldn't start).
+    std::string DeviceLine();
+
     // Where the game data is looked for (install/locate.cpp: with the
     // installer's marker, as for an install in the user folder); empty
     // before Prepare() or when Android has no external storage mounted.

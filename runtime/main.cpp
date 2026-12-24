@@ -50,6 +50,7 @@
 #ifdef __ANDROID__
 #include <SDL3/SDL_main.h>  // SDL's Java activity loads libmain.so and calls SDL_main
 #include <platform/android.h>
+#include <video/gpu_choice.h>  // why the graphics couldn't start
 #endif
 #ifdef _WIN32
 #include <install/game_shortcut.h>
@@ -449,6 +450,20 @@ int main(int argc, char** argv)
     // Ctrl+Break in a console build's console): before SDL starts, which
     // leaves them to us.
     quitsignals::Install();
+#ifdef __ANDROID__
+    // A return from main() ends the process, as the quit paths do. SDL's
+    // activity would only close, and the process stay in memory until the next
+    // tap on the app's icon, when SDL ends it and Android starts a new one.
+    // (Before the marker's guard below, so that it runs after it.)
+    struct EndProcessOnReturn
+    {
+        ~EndProcessOnReturn()
+        {
+            report::FlushLog();
+            std::_Exit(0);
+        }
+    } endProcessOnReturn;
+#endif
     // From here on a return from main() is a clean end too (an unknown
     // option, a cancelled install, a XEX that can't be read): the session's
     // crash marker goes (report.h). The quit paths' std::_Exit runs no
@@ -534,6 +549,22 @@ int main(int argc, char** argv)
             "driver: update your graphics driver and try again.\n\nThe game's log is in %LOCALAPPDATA%\\SpeedBreaker\\logs.",
             "SpeedBreaker", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
         fprintf(stderr, "[runtime] message box closed (%d)\n", answer);
+        return 1;
+    }
+#endif
+#ifdef __ANDROID__
+    // An app has no console either: without this it would close without a
+    // word (nothing installed yet), or play on behind a black screen.
+    // Android's own dialog, which needs none of the game's graphics, says
+    // what the phone lacks.
+    if (const char* headless = std::getenv("NFSMW_HEADLESS"); !windowed && !(headless && headless[0] == '1'))
+    {
+        const video::GpuProblemText message = video::DescribeGpuProblem(video::StartupProblem(), report::VersionString(),
+            platform::android::DeviceLine());
+        fprintf(stderr, "[runtime] no window: a message says so, then the game ends: %s. %s\n", message.title.c_str(), message.text.c_str());
+        report::FlushLog();
+        const bool shown = SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, message.title.c_str(), message.text.c_str(), nullptr);
+        fprintf(stderr, "[runtime] the message %s\n", shown ? "was closed" : SDL_GetError());
         return 1;
     }
 #endif

@@ -21,6 +21,7 @@
 #include "pass_area.h"
 #include "pipeline_cache_header.h"
 #include "pipeline_wait.h"
+#include "push_sets.h"
 #include "shader_translator.h"
 #include "zpd_report.h"
 #include "depth24_glsl.h"
@@ -806,6 +807,7 @@ namespace gpu::renderer
             VkCommandBuffer cmd = VK_NULL_HANDLE;
             VkFence fence = VK_NULL_HANDLE;
             bool inFlight = false;
+            gpu::pushsets::Arena pushSets;  // (a driver without push descriptors: gpu/push_sets.h)
             // A write whose `event` is set runs as soon as the GPU passes that
             // point of the command buffer (vkCmdSetEvent after the work it
             // follows); the rest run when the whole submission completes.
@@ -1232,6 +1234,7 @@ namespace gpu::renderer
             }
             vkResetFences(s_dev, 1, &sub.fence);
             vkResetCommandBuffer(sub.cmd, 0);
+            sub.pushSets.Begin(sub.cmd);
             s_cmd = sub.cmd;
             VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2798,7 +2801,7 @@ namespace gpu::renderer
             if (uiMask)
                 bindings.push_back({ 127, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr });
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = uint32_t(bindings.size());
             dslci.pBindings = bindings.data();
             Check(vkCreateDescriptorSetLayout(s_dev, &dslci, nullptr, &slot->set), "vkCreateDescriptorSetLayout(textures)");
@@ -2809,7 +2812,7 @@ namespace gpu::renderer
             plci.pSetLayouts = sets;
             plci.pushConstantRangeCount = 1;
             plci.pPushConstantRanges = &range;
-            Check(vkCreatePipelineLayout(s_dev, &plci, nullptr, &slot->pipeline), "vkCreatePipelineLayout");
+            Check(gpu::pushsets::CreatePipelineLayout(s_dev, &plci, nullptr, &slot->pipeline), "vkCreatePipelineLayout");
             return *slot;
         }
 
@@ -4016,7 +4019,7 @@ namespace gpu::renderer
             }
             VkDescriptorSetLayoutBinding b{ 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = 1;
             dslci.pBindings = &b;
             Check(vkCreateDescriptorSetLayout(s_dev, &dslci, nullptr, &s_carry.set), "carry set layout");
@@ -4026,7 +4029,7 @@ namespace gpu::renderer
             VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
             plci.setLayoutCount = 2;
             plci.pSetLayouts = sets;
-            Check(vkCreatePipelineLayout(s_dev, &plci, nullptr, &s_carry.layout), "carry pipeline layout");
+            Check(gpu::pushsets::CreatePipelineLayout(s_dev, &plci, nullptr, &s_carry.layout), "carry pipeline layout");
             VkShaderModule vs = CreateModule(vsSpv), fs = CreateModule(fsSpv);
             VkPipelineShaderStageCreateInfo stages[2] = {
                 { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr },
@@ -9755,7 +9758,7 @@ void main()
                 abort();
             }
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = bindingCount;
             dslci.pBindings = bindings;
             Check(vkCreateDescriptorSetLayout(s_dev, &dslci, nullptr, &setLayout), "compute set layout");
@@ -9765,7 +9768,7 @@ void main()
             plci.pSetLayouts = &setLayout;
             plci.pushConstantRangeCount = 1;
             plci.pPushConstantRanges = &range;
-            Check(vkCreatePipelineLayout(s_dev, &plci, nullptr, &layout), "compute pipeline layout");
+            Check(gpu::pushsets::CreatePipelineLayout(s_dev, &plci, nullptr, &layout), "compute pipeline layout");
             VkShaderModule module = CreateModule(spirv);
             VkComputePipelineCreateInfo cpci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
             cpci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -10626,7 +10629,7 @@ void main()
             };
             auto bindings = WithSharedParts(b, 6);
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = uint32_t(bindings.size());
             dslci.pBindings = bindings.data();
             Check(vkCreateDescriptorSetLayout(s_dev, &dslci, nullptr, &s_resolveSetLayout), "resolve set layout");
@@ -10636,7 +10639,7 @@ void main()
             plci.pSetLayouts = &s_resolveSetLayout;
             plci.pushConstantRangeCount = 1;
             plci.pPushConstantRanges = &range;
-            Check(vkCreatePipelineLayout(s_dev, &plci, nullptr, &s_resolveLayout), "resolve pipeline layout");
+            Check(gpu::pushsets::CreatePipelineLayout(s_dev, &plci, nullptr, &s_resolveLayout), "resolve pipeline layout");
             for (bool coalesced : { false, true })
                 MakeResolvePipeline(coalesced, 1, 1, coalesced ? &s_resolveCoalescedPipeline : &s_resolvePipeline);
             s_resolveDenPipelines[0][0][0] = s_resolvePipeline;
@@ -11776,8 +11779,7 @@ void main()
                 s_memoryBudget |= strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
         }
         vkGetPhysicalDeviceMemoryProperties(s_vk->physical, &s_memProps);
-        s_pushDescriptorSet = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(
-            vkGetDeviceProcAddr(s_dev, "vkCmdPushDescriptorSetKHR"));
+        s_pushDescriptorSet = gpu::pushsets::Function();
         if (!s_pushDescriptorSet)
         {
             fprintf(stderr, "[renderer] VK_KHR_push_descriptor is missing; rendering disabled\n");

@@ -16,6 +16,7 @@
 #include <gpu/covers.h>
 #include "gpu_choice.h"
 #include <gpu/pcie_link.h>
+#include <gpu/push_sets.h>
 #include "present_schedule.h"
 #include "hfr_schedule.h"
 #include <game/hfr.h>
@@ -214,6 +215,7 @@ namespace video
             void* stagingMapped = nullptr;
             VkDeviceSize stagingSize = 0;
             VkImageView sourceView = VK_NULL_HANDLE;  // this frame's view of the presented image
+            gpu::pushsets::Arena pushSets;            // (a driver without push descriptors: gpu/push_sets.h)
             bool timed = false;                       // wrote its post-processing timestamps
             upscale::Pass pass = upscale::Pass::Bicubic;  // the pass it drew with (NFSMW_UPSCALE_AB)
         } s_frames[FRAMES_IN_FLIGHT];
@@ -2411,7 +2413,7 @@ void main()
             }
             if (!s_hdrComposite.push)
             {
-                s_hdrComposite.push = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(vkGetDeviceProcAddr(s_device, "vkCmdPushDescriptorSetKHR"));
+                s_hdrComposite.push = gpu::pushsets::Function();
                 if (!s_hdrComposite.push)
                     return false;
             }
@@ -2431,7 +2433,7 @@ void main()
                     { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                 };
                 VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-                dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                dslci.flags = gpu::pushsets::LayoutFlags();
                 dslci.bindingCount = 3;
                 dslci.pBindings = bindings;
                 if (!Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_hdrComposite.set), "HDR set layout"))
@@ -2476,7 +2478,7 @@ void main()
                 plci.pSetLayouts = &s_hdrComposite.set;
                 plci.pushConstantRangeCount = 1;
                 plci.pPushConstantRanges = &range;
-                if (!Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_hdrComposite.layout), "HDR pipeline layout"))
+                if (!Check(gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_hdrComposite.layout), "HDR pipeline layout"))
                     return false;
             }
             if (!s_hdrComposite.vs)
@@ -2558,7 +2560,7 @@ void main()
                 { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
             };
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = 2;
             dslci.pBindings = bindings;
             if (!Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_hdrAverage.set), "HDR average set layout"))
@@ -2569,7 +2571,7 @@ void main()
             VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
             plci.setLayoutCount = 1;
             plci.pSetLayouts = &s_hdrAverage.set;
-            if (!Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_hdrAverage.layout), "HDR average pipeline layout"))
+            if (!Check(gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_hdrAverage.layout), "HDR average pipeline layout"))
             {
                 DestroyHdrAverage();
                 return false;
@@ -2739,8 +2741,7 @@ void main()
             if (s_post.tried)
                 return s_post.ready && EnsureScalePipeline();
             s_post.tried = true;
-            s_post.pushDescriptorSet = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(
-                vkGetDeviceProcAddr(s_device, "vkCmdPushDescriptorSetKHR"));
+            s_post.pushDescriptorSet = gpu::pushsets::Function();
             if (!s_post.pushDescriptorSet || !s_context.cmdBeginRendering)
                 return false;
             VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
@@ -2755,7 +2756,7 @@ void main()
             };
             VkDescriptorSetLayoutBinding scaleBinding = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = 2;
             dslci.pBindings = aaBindings;
             vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_post.aaSet);
@@ -2768,10 +2769,10 @@ void main()
             plci.pSetLayouts = &s_post.aaSet;
             plci.pushConstantRangeCount = 1;
             plci.pPushConstantRanges = &aaRange;
-            vkCreatePipelineLayout(s_device, &plci, nullptr, &s_post.aaLayout);
+            gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_post.aaLayout);
             plci.pSetLayouts = &s_post.scaleSet;
             plci.pPushConstantRanges = &scaleRange;
-            vkCreatePipelineLayout(s_device, &plci, nullptr, &s_post.scaleLayout);
+            gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_post.scaleLayout);
 
             VkShaderModule cs = PostModule(kAaCs, 2);
             s_post.vs = PostModule(kFullscreenVs, 0);
@@ -2876,7 +2877,7 @@ void main()
             }
             VkDescriptorSetLayoutBinding binding = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = 1;
             dslci.pBindings = &binding;
             vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_aaFrag.set);
@@ -2886,7 +2887,7 @@ void main()
             plci.pSetLayouts = &s_aaFrag.set;
             plci.pushConstantRangeCount = 1;
             plci.pPushConstantRanges = &range;
-            vkCreatePipelineLayout(s_device, &plci, nullptr, &s_aaFrag.layout);
+            gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_aaFrag.layout);
             VkPipelineShaderStageCreateInfo stages[2] = {
                 { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, s_post.vs, "main", nullptr },
                 { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, module, "main", nullptr },
@@ -3159,7 +3160,7 @@ void main()
                     { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
                 };
                 VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-                dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                dslci.flags = gpu::pushsets::LayoutFlags();
                 dslci.bindingCount = 3;
                 dslci.pBindings = b;
                 vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &v.set);
@@ -3169,7 +3170,7 @@ void main()
                 plci.pSetLayouts = &v.set;
                 plci.pushConstantRangeCount = 1;
                 plci.pPushConstantRanges = &range;
-                vkCreatePipelineLayout(s_device, &plci, nullptr, &v.layout);
+                gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &v.layout);
                 VkComputePipelineCreateInfo cpci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
                 cpci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr };
                 cpci.layout = v.layout;
@@ -3268,7 +3269,7 @@ void main()
                     { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                 };
                 VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-                dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                dslci.flags = gpu::pushsets::LayoutFlags();
                 dslci.bindingCount = 2;
                 dslci.pBindings = bindings;
                 VkPushConstantRange range{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 36 };  // the scale shaders' P
@@ -3278,7 +3279,7 @@ void main()
                 plci.pushConstantRangeCount = 1;
                 plci.pPushConstantRanges = &range;
                 if (!Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_tone.set), "tone set layout") ||
-                    !Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_tone.layout), "tone pipeline layout"))
+                    !Check(gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_tone.layout), "tone pipeline layout"))
                     return false;
                 s_tone.fs = PostModule(glsl.c_str(), 1);
                 if (!s_tone.fs)
@@ -3447,7 +3448,7 @@ void main()
                 { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
             };
             VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-            dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+            dslci.flags = gpu::pushsets::LayoutFlags();
             dslci.bindingCount = 2;
             dslci.pBindings = easuBindings;
             VkDescriptorSetLayoutCreateInfo rcasDslci = dslci;
@@ -3464,8 +3465,8 @@ void main()
             rcasPlci.pPushConstantRanges = &rcasRange;
             if (!Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_fsr.easuSet), "FSR 1 EASU set layout") ||
                 !Check(vkCreateDescriptorSetLayout(s_device, &rcasDslci, nullptr, &s_fsr.rcasSet), "FSR 1 RCAS set layout") ||
-                !Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_fsr.easuLayout), "FSR 1 EASU pipeline layout") ||
-                !Check(vkCreatePipelineLayout(s_device, &rcasPlci, nullptr, &s_fsr.rcasLayout), "FSR 1 RCAS pipeline layout"))
+                !Check(gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_fsr.easuLayout), "FSR 1 EASU pipeline layout") ||
+                !Check(gpu::pushsets::CreatePipelineLayout(s_device, &rcasPlci, nullptr, &s_fsr.rcasLayout), "FSR 1 RCAS pipeline layout"))
             {
                 fprintf(stderr, "[video] FSR 1 is off: its pipeline layouts couldn't be made; bicubic upscaling instead\n");
                 return false;
@@ -3721,7 +3722,7 @@ void main()
                     { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr },
                 };
                 VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-                dslci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+                dslci.flags = gpu::pushsets::LayoutFlags();
                 dslci.bindingCount = 3;
                 dslci.pBindings = bindings;
                 VkPushConstantRange range{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(UiPush) };
@@ -3733,7 +3734,7 @@ void main()
                 const std::string glsl = fsr1::UiEasuGlsl();
                 const std::string toneGlsl = ToneVariant(glsl.c_str());
                 s_ui.ready = Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_ui.set), "UI pass set layout") &&
-                    Check(vkCreatePipelineLayout(s_device, &plci, nullptr, &s_ui.layout), "UI pass layout") &&
+                    Check(gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_ui.layout), "UI pass layout") &&
                     (s_ui.fs = PostModule(glsl.c_str(), 1)) && !toneGlsl.empty() && (s_ui.toneFs = PostModule(toneGlsl.c_str(), 1));
                 fprintf(stderr, "[video] UI pass (Sharper UI, EASU over the UI mask): %s\n", s_ui.ready ? "ready" : "unavailable");
 #ifdef __ANDROID__
@@ -4586,10 +4587,60 @@ void main()
 
         // The device extensions the game can't start without: Initialize
         // enables them, and ChooseDevice puts a device with all of them first.
+        // (VK_KHR_push_descriptor isn't one: gpu/push_sets.h does without.)
         constexpr const char* kNeededDeviceExtensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME,
             VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME,
-            VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_MULTIVIEW_EXTENSION_NAME, VK_KHR_MAINTENANCE_2_EXTENSION_NAME,
-            VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+            VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_MULTIVIEW_EXTENSION_NAME, VK_KHR_MAINTENANCE_2_EXTENSION_NAME };
+
+#ifdef __ANDROID__
+        // Why Initialize gave up, for main's message (StartupProblem).
+        GpuProblem s_problem;
+
+        // The chosen GPU as the message names it, and every needed extension
+        // its driver doesn't have. Not rare on phones: of the Android devices
+        // reported to vulkan.gpuinfo.org in the year to December 2026 60%
+        // have VK_KHR_dynamic_rendering, of those with Vulkan 1.2 or newer
+        // 97.5%. NFSMW_TEST_GPU_LACKS=<extension>[,<extension>] counts those
+        // as missing.
+        void NoteProblemDevice(const VkPhysicalDeviceProperties& props)
+        {
+            s_problem.name = props.deviceName;
+            std::string driver = std::format("{}.{}.{}", VK_VERSION_MAJOR(props.driverVersion), VK_VERSION_MINOR(props.driverVersion),
+                VK_VERSION_PATCH(props.driverVersion));
+            if (props.apiVersion >= VK_API_VERSION_1_2)
+            {
+                VkPhysicalDeviceDriverProperties driverProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+                VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+                props2.pNext = &driverProps;
+                vkGetPhysicalDeviceProperties2(s_physical, &props2);
+                // The start of its first line: ARM's ends in a long hash,
+                // Qualcomm's goes on for several lines.
+                const std::string info = driverProps.driverInfo;
+                if (const std::string first = info.substr(0, std::min<size_t>(info.find('\n'), 32)); !first.empty())
+                    driver = first;
+            }
+            s_problem.driver = std::format("Vulkan {}.{}.{}, driver {}", VK_VERSION_MAJOR(props.apiVersion), VK_VERSION_MINOR(props.apiVersion),
+                VK_VERSION_PATCH(props.apiVersion), driver);
+            uint32_t count = 0;
+            vkEnumerateDeviceExtensionProperties(s_physical, nullptr, &count, nullptr);
+            std::vector<VkExtensionProperties> exts(count);
+            vkEnumerateDeviceExtensionProperties(s_physical, nullptr, &count, exts.data());
+            const char* test = std::getenv("NFSMW_TEST_GPU_LACKS");
+            const std::string lacking = test ? std::format(",{},", test) : std::string();
+            for (const char* needed : kNeededDeviceExtensions)
+                if (lacking.find(std::format(",{},", needed)) != std::string::npos || std::none_of(exts.begin(), exts.end(),
+                        [needed](const VkExtensionProperties& e) { return strcmp(e.extensionName, needed) == 0; }))
+                    s_problem.lacks.push_back(needed);
+        }
+#endif
+
+        // Initialize gives up at this step (Android: main's message has it).
+        void NoteProblem([[maybe_unused]] std::string failed)
+        {
+#ifdef __ANDROID__
+            s_problem.failed = std::move(failed);
+#endif
+        }
 
         // The Vulkan device to draw with (s_physical, s_queueFamily; left
         // null when none can present to the window), and the log's one line
@@ -4661,6 +4712,10 @@ void main()
         }
     }
 
+#ifdef __ANDROID__
+    const GpuProblem& StartupProblem() { return s_problem; }
+#endif
+
     bool Initialize()
     {
         if (const char* h = std::getenv("NFSMW_HEADLESS"); h && h[0] == '1')
@@ -4693,6 +4748,7 @@ void main()
         if (!SDL_Init(SDL_INIT_VIDEO))
         {
             fprintf(stderr, "[video] SDL_Init: %s\n", SDL_GetError());
+            NoteProblem(std::format("SDL_Init: {}", SDL_GetError()));
             return false;
         }
         SDL_AddEventWatch(OnAppEvent, nullptr);
@@ -4722,6 +4778,7 @@ void main()
         if (!s_window)
         {
             fprintf(stderr, "[video] SDL_CreateWindow: %s\n", SDL_GetError());
+            NoteProblem(std::format("SDL_CreateWindow: {}", SDL_GetError()));
             return false;
         }
 #if defined(__APPLE__) && !TARGET_OS_IOS
@@ -4766,11 +4823,15 @@ void main()
         ici.pApplicationInfo = &app;
         ici.enabledExtensionCount = uint32_t(exts.size());
         ici.ppEnabledExtensionNames = exts.data();
-        if (!Check(vkCreateInstance(&ici, nullptr, &s_instance), "vkCreateInstance"))
+        if (VkResult r = vkCreateInstance(&ici, nullptr, &s_instance); !Check(r, "vkCreateInstance"))
+        {
+            NoteProblem(std::format("vkCreateInstance: {}", int(r)));
             return false;
+        }
         if (!SDL_Vulkan_CreateSurface(s_window, s_instance, nullptr, &s_surface))
         {
             fprintf(stderr, "[video] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+            NoteProblem(std::format("SDL_Vulkan_CreateSurface: {}", SDL_GetError()));
             return false;
         }
 #ifdef __ANDROID__
@@ -4798,10 +4859,24 @@ void main()
         if (!s_physical)
         {
             fprintf(stderr, "[video] no Vulkan device can present to the window\n");
+            NoteProblem("no Vulkan device can draw to the screen");
             return false;
         }
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(s_physical, &props);
+#ifdef __ANDROID__
+        // vkCreateDevice would refuse the whole list without a word on which.
+        NoteProblemDevice(props);
+        if (!s_problem.lacks.empty())
+        {
+            std::string lacks;
+            for (const std::string& name : s_problem.lacks)
+                lacks += (lacks.empty() ? "" : ", ") + name;
+            fprintf(stderr, "[video] %s (%s) lacks %s, which the game needs: no graphics\n", s_problem.name.c_str(), s_problem.driver.c_str(),
+                lacks.c_str());
+            return false;
+        }
+#endif
 #ifdef _WIN32
         const bool integratedGpuDefaults = IntegratedGpuDefaults(props);  // before anything reads those settings
 #elif defined(__linux__) && !defined(__ANDROID__)
@@ -4830,6 +4905,7 @@ void main()
         std::vector<VkExtensionProperties> avail(extAvail);
         vkEnumerateDeviceExtensionProperties(s_physical, nullptr, &extAvail, avail.data());
         bool presentId = false, presentWait = false, hostImport = false, shadingRate = false, displayTiming = false;
+        bool pushDescriptor = false;
         bool pciBusInfo = false;  // (a property query only: not enabled)
         bool hdrMetadata = false;
         bool checkpoints = false, deviceFault = false;  // GPU markers' helpers (gpu/gpu_markers.h)
@@ -4842,6 +4918,7 @@ void main()
             if (strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
                 devExts.push_back("VK_KHR_portability_subset");
             hostImport |= strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) == 0;
+            pushDescriptor |= strcmp(e.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0;
             shadingRate |= strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0;
             presentId |= strcmp(e.extensionName, VK_KHR_PRESENT_ID_EXTENSION_NAME) == 0;
             presentWait |= strcmp(e.extensionName, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) == 0;
@@ -4867,6 +4944,9 @@ void main()
         }
         if (hostImport)
             devExts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
+        pushDescriptor = pushDescriptor && gpu::pushsets::Wanted();
+        if (pushDescriptor)
+            devExts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
         // GPU markers (NFSMW_GPU_MARKERS; gpu/gpu_markers.h): where the GPU
         // was when it stopped (GitHub #57, #99, #101). With them, the
         // driver's own reports where the device has them: checkpoints
@@ -5041,9 +5121,13 @@ void main()
         dci.pQueueCreateInfos = &qci;
         dci.enabledExtensionCount = uint32_t(devExts.size());
         dci.ppEnabledExtensionNames = devExts.data();
-        if (!Check(vkCreateDevice(s_physical, &dci, nullptr, &s_device), "vkCreateDevice"))
+        if (VkResult r = vkCreateDevice(s_physical, &dci, nullptr, &s_device); !Check(r, "vkCreateDevice"))
+        {
+            NoteProblem(std::format("vkCreateDevice: {}", int(r)));
             return false;
+        }
         vkGetDeviceQueue(s_device, s_queueFamily, 0, &s_queue);
+        gpu::pushsets::Init(s_device, pushDescriptor);
 #ifdef __ANDROID__
         if (probeCompression)
             AfbcProbe();
@@ -6427,6 +6511,7 @@ void main()
 
         VkCommandBuffer cmd = f.cmd;
         vkResetCommandBuffer(cmd, 0);
+        f.pushSets.Begin(cmd);
         VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);

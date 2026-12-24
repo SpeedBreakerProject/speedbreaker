@@ -21,6 +21,12 @@ namespace video
     // Main thread only (macOS requires windows there). Returns false if no
     // window could be created; the game then runs headless.
     bool Initialize();
+#ifdef __ANDROID__
+    // After Initialize returned false: why, for the message main shows
+    // (video/gpu_choice.h, DescribeGpuProblem).
+    struct GpuProblem;
+    const GpuProblem& StartupProblem();
+#endif
 
     // Any thread (the command processor): the front buffer to show next.
     // `fetch` is its texture fetch constant (6 dwords, host order).
