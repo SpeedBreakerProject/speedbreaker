@@ -956,6 +956,58 @@ static void CheckRendererPausedVelocity(const char* path)
     const std::string shotBlurBody = all.substr(shotBlur, all.find("returnsbWeight", shotBlur) - shotBlur);
     assert(shotBlurBody.find("sbStrength") == std::string::npos);
     assert(shotBlurBody.find("sbVelocityAt(sbUv,sbDepth0,sbIsObject,false)") != std::string::npos);
+    // NFSMW_MV_JFA (default on): the JFA velocity dilation of the picture's object velocities
+    // (640x360 grid, reach 1.0, perp 0.3, max trail 40 px, 5 flood passes) and the per-object blur
+    // that reads it (kPipelineVariantJfaBlur: the dilated map's trail over the background, faked
+    // transparency of the object gather at 0.5). One env switch turns all of it off for A/B runs
+    // (NFSMW_MV_JFA=0): the blur then draws the pre-JFA variant (PerObjectBlur without the JFA
+    // bit: the same shader, binding 31 only, the same pipeline) and no dilation runs at all.
+    assert(all.find("constexpruint32_tkPipelineVariantJfaBlur=64;") != std::string::npos);
+    assert(all.find("constexpruint32_tkPipelineMotionMask=0x7Fu<<kPipelineMotionShift;") != std::string::npos);
+    assert(all.find("key|=uint64_t(variant&0x7F)<<32;") != std::string::npos);
+    assert(all.find("staticconstboolenabled=[]{constchar*v=std::getenv(\"NFSMW_MV_JFA\");constboolon=!v||v[0]!='0';") != std::string::npos);
+    assert(all.find("constbooljfaBlurDraw=velocityViewDraw&&!shotBlurDraw&&JfaBlurEnabled();") != std::string::npos);
+    assert(all.find("constuint32_textraPs2D=jfaBlurDraw?(1u<<kVelocityTextureBinding)|(1u<<kVelocityDilationBinding):velocityViewDraw?1u<<kVelocityTextureBinding:0u;") != std::string::npos);
+    assert(all.find("if(jfaBlurDraw)motionVariant|=kPipelineVariantJfaBlur;") != std::string::npos);
+    // The blur shader: only the JFA variant declares binding 30 and gets the JFA helpers and
+    // replacement; the pre-JFA variant is patched exactly as before.
+    assert(all.find("constbooljfaBlur=!shot&&(variant&kPipelineVariantJfaBlur)!=0;") != std::string::npos);
+    assert(all.find("if(jfaBlur)glsl.insert(main,std::string(kVelocityTextureDeclaration)+std::string(kDilationTextureDeclaration));elseglsl.insert(main,kVelocityTextureDeclaration);") != std::string::npos);
+    assert(all.find("std::stringhelpers=PerObjectBlurHelpers(shot);if(jfaBlur)helpers+=kJfaBlurHelpers;glsl.insert(main,helpers);") != std::string::npos);
+    assert(all.find("elseif(jfaBlur)patch(kPerObjectBlurFind,JfaBlurReplacement((variant&kPipelineVariantLongShutter)!=0));elsepatch(kPerObjectBlurFind,PerObjectBlurReplacement((variant&kPipelineVariantLongShutter)!=0));") != std::string::npos);
+    // The dilation map (binding 30) is bound like the velocity target (the held pause's map stays).
+    assert(all.find("constexpruint32_tkVelocityDilationBinding=30;") != std::string::npos);
+    assert(all.find("if(d==0&&n==kVelocityDilationBinding){ii.imageView=s_dilation.output.view&&s_velocityTarget&&s_blurPause[0].CanSampleImage(gpu::FrameCount(),s_velocityClearedPicture)?s_dilation.output.view:s_dummyVelocity.view;continue;}") != std::string::npos);
+    // The JFA compute shader: the squared seed score, the trail's reach and sideways cone.
+    assert(all.find("constexpruint32_tkJfaGridDiv=2;constexprfloatkJfaReach=1.0f;constexprfloatkJfaPerp=0.3f;constexprfloatkJfaMaxTrail=40.0f;") != std::string::npos);
+    assert(all.find("floatsbSeedScore(vec4seed,vec2pGuest)") != std::string::npos);
+    assert(all.find("floatt=-dot(v,d)/v2;") != std::string::npos);
+    assert(all.find("if(t<0.0||t>p.reach)return1e9;") != std::string::npos);
+    assert(all.find("if(cr*cr>pt*pt*v2*v2)return1e9;") != std::string::npos);
+    assert(all.find("push.step=int32_t(1u<<(s_dilation.passes-1-i));") != std::string::npos);
+    // The dilation runs once per velocity picture, before the combine draw's pass starts.
+    assert(all.find("if(s_dilation.picture==picture)return;") != std::string::npos);
+    assert(all.find("if((motionVariant&kPipelineVariantJfaBlur)!=0&&((layout.psMasks[0]>>4u)&1u))RecordVelocityDilation(textureInfos[4].imageView);") != std::string::npos);
+    {
+        const size_t dilationCall = draw.find("RecordVelocityDilation(textureInfos[4].imageView);");
+        const size_t beginPass = draw.find("BeginPass(color,depth,scissor);");
+        assert(dilationCall != std::string::npos && beginPass != std::string::npos && dilationCall < beginPass);
+    }
+    // The JFA blur: a non-object pixel a covering object's trail reaches takes the object's colour
+    // along its motion (sbTrailColor, kept taps only where the object's own velocity covers the
+    // pixel back); the old spread runs only without a covering seed.
+    assert(all.find("vec2sbDilated=sbDilatedAt(sbUv);") != std::string::npos);
+    assert(all.find("boolsbTrail=!sbIsObject&&sbDilated.x<100.0;") != std::string::npos);
+    assert(all.find("if(!sbIsObject&&!sbTrail)") != std::string::npos);
+    assert(all.find("if(dot(sbAt*sbPictureSize,sbWn)<sbU*sbLen)continue;") != std::string::npos);
+    assert(all.find("vres.xyz=mix(vres.xyz,sbTrailColour,sbTrailWeight);") != std::string::npos);
+    // Faked transparency (0.5): object pixels blend the static background behind them over their
+    // own gather (taps further than the object, weighted by 10 x the relative nearness behind).
+    assert(all.find("constfloatsbTrans=0.5;") != std::string::npos);
+    assert(all.find("if(sbIsObject!=(sbObjectAt(sbS).x<100.0)){if(sbTrans>0.0&&sbIsObject&&sbDepth0>0.0&&sbDepthS>0.0&&sbDepthS>sbDepth0){") != std::string::npos);
+    assert(all.find("floatsbBehind=clamp(10.0*(sbDepthS-sbDepth0)/(1.0-sbDepth0),0.0,1.0);") != std::string::npos);
+    assert(all.find("sbBackSum+=textureLod(t2d_0,sbS,fetchLodBias(0u)).xyz*sbBehind;sbBackWeight+=sbBehind;") != std::string::npos);
+    assert(all.find("if(sbBackWeight>0.0)vres.xyz=mix(vres.xyz,sbBackSum/sbBackWeight,sbTrans*sbBackWeight/float(sbN));") != std::string::npos);
     // Shutters: Short 0.4 (0.6 nitrous), Long 0.6 (1.0 nitrous), in both the per-object blur and shot blur.
     assert(all.find("constfloatshutter=longShutter?0.6f:0.4f;") != std::string::npos);
     assert(all.find("constfloatnitrousShutter=longShutter?1.0f:0.6f;") != std::string::npos);

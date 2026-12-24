@@ -2239,8 +2239,26 @@ namespace gpu::renderer
         constexpr uint32_t kPipelineVariantLongShutter = 16;
         constexpr uint32_t kPipelineVariantVehicleVelocity = 4;  // writes the vehicle's velocity to colour output 3
         constexpr uint32_t kPipelineVariantSkeletalVelocity = 32;
+        constexpr uint32_t kPipelineVariantJfaBlur = 64;  // the per-object blur reads the JFA-dilated object velocities (NFSMW_MV_JFA)
         constexpr uint32_t kPipelineMotionShift = 16;
-        constexpr uint32_t kPipelineMotionMask = 0x3Fu << kPipelineMotionShift;
+        constexpr uint32_t kPipelineMotionMask = 0x7Fu << kPipelineMotionShift;
+
+        // NFSMW_MV_JFA (default on): the JFA velocity dilation of the picture's object velocities
+        // and the per-object blur that reads it (kPipelineVariantJfaBlur: the dilated map's trail
+        // blended over the background, faked transparency of the object's gather). NFSMW_MV_JFA=0
+        // turns all of it off for A/B runs, leaving the blur exactly as it was before the JFA work:
+        // the same shader variant (no JFA bit), the same bindings (31 only) and the same pipeline,
+        // and no compute pass at all. The value is read once; it is per process.
+        bool JfaBlurEnabled()
+        {
+            static const bool enabled = [] {
+                const char* v = std::getenv("NFSMW_MV_JFA");
+                const bool on = !v || v[0] != '0';
+                fprintf(stderr, "[jfa] object motion blur: %s (NFSMW_MV_JFA=0 disables the JFA dilation for A/B runs)\n", on ? "on" : "off");
+                return on;
+            }();
+            return enabled;
+        }
         int32_t s_motionBlurSetting = settings::kMotionBlurOriginal;
         bool s_longMotionBlurShutter = false;
         bool s_motionVectorsRequired = false;
@@ -2274,6 +2292,11 @@ namespace gpu::renderer
         constexpr std::string_view kVelocityTextureDeclaration =
             "layout(set = 1, binding = 31) uniform sampler2D sbVelocityTex;\n";
         constexpr uint32_t kVelocityTextureBinding = 31;  // (the guest's fetch slots end at 15)
+        // The JFA-dilated object velocity map (NFSMW_MV_JFA; binding 30, free like 31): the
+        // covering object's velocity at a pixel its trail reaches (x < 100), x = 1000 elsewhere.
+        constexpr std::string_view kDilationTextureDeclaration =
+            "layout(set = 1, binding = 30) uniform sampler2D sbDilatedTex;\n";
+        constexpr uint32_t kVelocityDilationBinding = 30;
 
         // The per-object blur (Motion Blur: Per-object), in place of the blur pass's own. A
         // pixel's motion is the vehicles' velocity where a vehicle's draw wrote it, else the
@@ -2355,6 +2378,57 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
     return sbVelocity;
 }
 )GLSL";
+
+        // NFSMW_MV_JFA: what the per-object blur adds when it reads the JFA-dilated object
+        // velocities (the variant bit kPipelineVariantJfaBlur; with the JFA blur off these are not
+        // in the shader at all, which is then the shader this branch had before the JFA work).
+        constexpr std::string_view kJfaBlurHelpers = R"GLSL(
+// The JFA-dilated object velocity map (NFSMW_MV_JFA, binding 30): the covering object's velocity
+// at this pixel (x < 100), or "no object" (x = 1000: no trail reaches here, or the pass is off).
+vec2 sbDilatedAt(vec2 sbUv)
+{
+    ivec2 sbSize = textureSize(sbDilatedTex, 0);
+    ivec2 sbTexel = clamp(ivec2(sbUv * vec2(sbSize)), ivec2(0), sbSize - 1);
+    return texelFetch(sbDilatedTex, sbTexel, 0).xy;
+}
+// The retrospective trail of a covering object (sbV: its knee-scaled velocity) over a pixel: taps
+// from the pixel toward the object's current silhouette (-V) across the shutter. A tap is kept
+// only where the object drawn there has its own motion covering this pixel back (its velocity's
+// projection along the trail reaches the tap's distance). sbWeight is the share of the taps kept,
+// i.e. the share of the shutter the object covered this pixel; the result is the kept taps' average
+// colour (rgb).
+vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShutter, float sbMaxPixels, out float sbWeight)
+{
+    sbWeight = 0.0;
+    vec2 sbPictureSize = fetchSize2D(4u);
+    vec2 sbDir = sbV * sbPictureSize;
+    float sbLen = length(sbDir);
+    if (sbLen < 0.75) return vec3(0.0);
+    if (sbLen > sbMaxPixels) sbLen = sbMaxPixels;
+    vec2 sbWn = sbDir / sbLen;
+    int sbN = clamp(int(sbLen * sbShutter) + 2, 4, 24);
+    float sbJ = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    vec3 sbSum = vec3(0.0);
+    float sbKeep = 0.0;
+    for (int sbI = 0; sbI < 24; sbI++)
+    {
+        if (sbI >= sbN) break;
+        float sbU = (float(sbI) + 0.5 + sbJ) / float(sbN);
+        vec2 sbS = sbClampView(sbUv - sbWn * (sbU * sbLen * sbShutter) / sbPictureSize, sbUv.y);
+        vec2 sbAt = sbObjectAt(sbS);
+        if (!(sbAt.x < 100.0)) continue;
+        // The object drawn at the tap covers this pixel back when its own (un-kneed) velocity's
+        // trail reaches the tap: sbU * len <= dot(velocity, direction) (the shutter cancels: the
+        // sweep and the trail both scale with it).
+        if (dot(sbAt * sbPictureSize, sbWn) < sbU * sbLen) continue;
+        // Implicit derivatives in this divergent loop cause anisotropic sampling seams on Mesa.
+        sbSum += textureLod(sbTex, sbS, fetchLodBias(sbSlot)).xyz;
+        sbKeep += 1.0;
+    }
+    sbWeight = sbKeep / float(sbN);
+    return sbKeep > 0.0 ? sbSum / sbKeep : vec3(0.0);
+}
+)GLSL";
         constexpr std::string_view kPerObjectBlurFind = "vec4 vres = (xmul(r[5].xyzz, r[0].xxxx) + r[3].xyzz);";
         // %SHUTTER% (motion-picture intervals) and %MAXPIXELS% (the pre-shutter
         // cap, in pixels of the 1280x720 picture) are put in when the variant is built.
@@ -2432,6 +2506,134 @@ vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbAppl
                     sbWeight += 1.0;
                 }
                 vres.xyz = sbWeight > 0.0 ? sbSum / sbWeight : r[3].xyz;
+            }
+        }
+#endif)GLSL";
+
+        // NFSMW_MV_JFA: the per-object blur that reads the JFA-dilated object velocities
+        // (kPipelineVariantJfaBlur). The variant the branch had before the JFA work
+        // (kPerObjectBlurReplace above) is left exactly as it was: with the JFA blur off that is the
+        // shader, and NFSMW_MV_JFA=0 draws it unchanged. On top of the original blur: a non-object
+        // pixel the dilated map covers takes the covering object's colour along its trail
+        // (sbTrailColor, the share of the shutter the object covered the pixel), and the gather
+        // gains faked transparency for object pixels (sbTrans).
+        constexpr std::string_view kPerObjectBlurReplaceJfa = R"GLSL(vec4 vres = (xmul(r[5].xyzz, r[0].xxxx) + r[3].xyzz);
+#ifdef IN0
+        {
+            bool sbSecond = u.c[pc.psConstBase + 68u].y > 0.5 && i_i0.y >= 0.5;
+            float sbNitrous = sbSecond ? u.c[pc.psConstBase + 73u].x : u.c[pc.psConstBase + 68u].x;
+            float sbShutter = sbNitrous > 0.5 ? %NITROUS_SHUTTER% : %SHUTTER%;
+            const float sbMaxPixels = %MAXPIXELS%;
+            vec2 sbUv = i_i0.xy;
+            vec2 sbPictureSize = fetchSize2D(4u);
+            float sbDepth0;
+            bool sbIsObject;
+            // The camera's blur of static scenery only takes its low-speed strength and weakened
+            // rotation inside sbVelocityAt (rotation is never scaled by speed); vehicles,
+            // helicopters and smackables keep their object vectors.
+            vec2 sbV = sbVelocityAt(sbUv, sbDepth0, sbIsObject, true);
+            // JFA dilation: a non-object pixel a moving object's trail covers takes the object's
+            // colour along its motion (sbTrailColor below); without a covering seed the old spread
+            // still applies.
+            vec2 sbDilated = sbDilatedAt(sbUv);
+            bool sbTrail = !sbIsObject && sbDilated.x < 100.0;
+            if (sbTrail)
+                sbDilated = sbObjectVelocity(sbDilated);
+            // The spread copies a nearer object's vector onto a pixel that has none of its own: every
+            // use in the loop is guarded by !sbIsObject, so for a pixel an object's draw wrote the loop
+            // cannot change sbSpread and the mix below is the identity. Skipping it there removes eight
+            // texel fetches and eight depth fetches from exactly the pixels this blur is for, and the
+            // result is unchanged.
+            if (!sbIsObject && !sbTrail)
+            {
+                vec2 sbSpread = sbV;
+                float sbReach = 3.0;
+                for (int sbI = 0; sbI < 8; sbI++)
+                {
+                    float sbAngle = float(sbI) * 0.78539816;
+                    vec2 sbOffset = vec2(cos(sbAngle), sin(sbAngle)) * sbReach;
+                    vec2 sbUvN = sbClampView(sbUv + sbOffset / sbPictureSize, sbUv.y);
+                    vec2 sbObjectN = sbObjectAt(sbUvN);
+                    // The depth copy has one level: LOD 0 needs no derivative of its own, so this
+                    // stays exact even here, in the loop.
+                    float sbDepthN = textureLod(t2d_4, sbUvN, 0.0).x;
+                    if (sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                    {
+                        vec2 sbVn = sbObjectVelocity(sbObjectN);
+                        vec2 sbA = sbVn * sbPictureSize, sbB = sbSpread * sbPictureSize;
+                        if (dot(sbA, sbA) > dot(sbB, sbB) &&
+                            sbBlurSpreadReaches(sbOffset.x, sbOffset.y, sbA.x, sbA.y, sbShutter, sbMaxPixels))
+                            sbSpread = sbVn;
+                    }
+                }
+                sbV = mix(sbV, sbSpread, 0.35);
+            }
+            float sbLength = length(sbV * sbPictureSize);
+            if (sbLength > sbMaxPixels)
+            {
+                sbV *= sbMaxPixels / sbLength;
+                sbLength = sbMaxPixels;
+            }
+            vres.xyz = r[3].xyz;
+            if (sbLength >= 0.75)
+            {
+                sbV *= sbShutter;
+                int sbN = clamp(int(sbLength * sbShutter * 0.5) + 3, 4, 16);
+                float sbJitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+                // Faked transparency (0.5; the Godot-Motion-Blur-Addon's second layer): an object
+                // pixel counts the taps along its own motion that are static background behind it
+                // (further than the object), weighted by how far behind (10 x the relative nearness
+                // difference, saturating at a tenth of it: the addon's soft_compare with
+                // SOFT_DEPTH_SENSITIVITY 10), and blends their average colour over its own by their
+                // share of the taps: the object's outline fades into the background it passes over
+                // instead of ending at its silhouette, and the background it has left behind (taps
+                // beyond the rear edge) shows through as well. Nearer background taps (in front of
+                // the object) are still left out by the depth rule below.
+                const float sbTrans = 0.5;
+                vec3 sbBackSum = vec3(0.0);
+                float sbBackWeight = 0.0;
+                vec3 sbSum = vec3(0.0);
+                float sbWeight = 0.0;
+                for (int sbI = 0; sbI < 16; sbI++)
+                {
+                    if (sbI >= sbN) break;
+                    vec2 sbS = sbClampView(sbUv + sbV * ((float(sbI) + 0.5 + sbJitter) / float(sbN) - 0.5), sbUv.y);
+                    float sbDepthS = textureLod(t2d_4, sbS, 0.0).x;
+                    // Depth can be lower resolution than the velocity target, so samples across the
+                    // object silhouette are not mixed into the gather (the car and the road at its
+                    // edge); for an object pixel the background behind it is the transparency layer.
+                    if (sbIsObject != (sbObjectAt(sbS).x < 100.0))
+                    {
+                        if (sbTrans > 0.0 && sbIsObject && sbDepth0 > 0.0 && sbDepthS > 0.0 && sbDepthS > sbDepth0)
+                        {
+                            // Depth: 0 = near, 1 = far: the background behind has the larger depth.
+                            float sbBehind = clamp(10.0 * (sbDepthS - sbDepth0) / (1.0 - sbDepth0), 0.0, 1.0);
+                            if (sbBehind > 0.0)
+                            {
+                                sbBackSum += textureLod(t2d_0, sbS, fetchLodBias(0u)).xyz * sbBehind;
+                                sbBackWeight += sbBehind;
+                            }
+                        }
+                        continue;
+                    }
+                    // A sample of something nearer (the car in front of the road) is left out, not
+                    // replaced by this pixel's colour: that kept a sharp band along the car's edge.
+                    if (sbDepth0 > 0.0 && sbDepthS > 0.0 && (1.0 - sbDepthS) > (1.0 - sbDepth0) * 1.08) continue;
+                    // Implicit derivatives in this divergent loop cause anisotropic sampling seams on Mesa.
+                    sbSum += textureLod(t2d_0, sbS, fetchLodBias(0u)).xyz;
+                    sbWeight += 1.0;
+                }
+                vres.xyz = sbWeight > 0.0 ? sbSum / sbWeight : r[3].xyz;
+                if (sbBackWeight > 0.0)
+                    vres.xyz = mix(vres.xyz, sbBackSum / sbBackWeight, sbTrans * sbBackWeight / float(sbN));
+            }
+            if (sbTrail)
+            {
+                // The covering object's colour over this pixel, blended by the share of the shutter it
+                // covered the pixel (the kept taps' share).
+                float sbTrailWeight;
+                vec3 sbTrailColour = sbTrailColor(t2d_0, sbUv, 0u, sbDilated, sbShutter, sbMaxPixels, sbTrailWeight);
+                vres.xyz = mix(vres.xyz, sbTrailColour, sbTrailWeight);
             }
         }
 #endif)GLSL";
@@ -2552,6 +2754,24 @@ vec4 sbShotBlur(sampler2D sbTex, vec2 sbUv, uint sbSlot)
             return s;
         }
 
+        // NFSMW_MV_JFA: the per-object blur that reads the JFA dilation map (kPipelineVariantJfaBlur).
+        std::string JfaBlurReplacement(bool longShutter)
+        {
+            const float shutter = longShutter ? 0.6f : 0.4f;
+            const float nitrousShutter = longShutter ? 1.0f : 0.6f;
+            constexpr float maxPixels = 40.0f;
+            std::string s(kPerObjectBlurReplaceJfa);
+            auto put = [&](const char* key, float value) {
+                const size_t pos = s.find(key);
+                if (pos != std::string::npos)
+                    s.replace(pos, std::strlen(key), std::format("{:.3f}", value));
+            };
+            put("%SHUTTER%", shutter);
+            put("%NITROUS_SHUTTER%", nitrousShutter);
+            put("%MAXPIXELS%", maxPixels);
+            return s;
+        }
+
         // A vehicle's draw writes its own velocity to colour output 3, the
         // host-only velocity target (kPipelineVariantVehicleVelocity): the
         // fragment's guest NDC from gl_FragCoord, its depth, and the draw's
@@ -2610,6 +2830,9 @@ vec4 sbVehicleInfo(uint i)
         {
             const ShaderOverride* o = (variant & (kPipelineVariantMotionBlurOff | kPipelineVariantPerObjectBlur)) ? FindShaderOverride(ps.hash) : nullptr;
             const bool shot = ps.hash == gpu::bloom::kShotCombinePs && (variant & kPipelineVariantPerObjectBlur);
+            // NFSMW_MV_JFA: the per-object blur reads the JFA dilation map too (never the cutscene
+            // shot's blur, which keeps the original form).
+            const bool jfaBlur = !shot && (variant & kPipelineVariantJfaBlur) != 0;
             if (!o && !shot && !(variant & (kPipelineVariantVehicleVelocity | kPipelineVariantSkeletalVelocity)))
                 return source;
             std::string glsl = source;
@@ -2626,13 +2849,23 @@ vec4 sbVehicleInfo(uint i)
             {
                 const size_t main = glsl.rfind("void main()");
                 if (main != std::string::npos)
-                    glsl.insert(main, kVelocityTextureDeclaration);
+                {
+                    if (jfaBlur)  // the blur reads the velocity target (31) and the JFA dilation map (30)
+                        glsl.insert(main, std::string(kVelocityTextureDeclaration) + std::string(kDilationTextureDeclaration));
+                    else
+                        glsl.insert(main, kVelocityTextureDeclaration);
+                }
             }
             if ((o || shot) && (variant & kPipelineVariantPerObjectBlur))
             {
                 const size_t main = glsl.rfind("void main()");
                 if (main != std::string::npos)
-                    glsl.insert(main, PerObjectBlurHelpers(shot));
+                {
+                    std::string helpers = PerObjectBlurHelpers(shot);
+                    if (jfaBlur)
+                        helpers += kJfaBlurHelpers;
+                    glsl.insert(main, helpers);
+                }
                 if (shot)
                 {
                     std::string helper(kShotBlurHelper);
@@ -2651,6 +2884,8 @@ vec4 sbVehicleInfo(uint i)
                         return {};
                     }
                 }
+                else if (jfaBlur)
+                    patch(kPerObjectBlurFind, JfaBlurReplacement((variant & kPipelineVariantLongShutter) != 0));
                 else
                     patch(kPerObjectBlurFind, PerObjectBlurReplacement((variant & kPipelineVariantLongShutter) != 0));
             }
@@ -3020,9 +3255,9 @@ vec4 sbVehicleInfo(uint i)
             uint64_t key = (outputs & 0xF) | ((inputs & 0xFFFF) << 4) | (alphaTest ? 1u << 20 : 0) | gpu::sharp_ui::VariantBits(sharp) |
                 ((uiMask & 3u) << 24) | (classicEdges ? 1u << 26 : 0);
             key |= (bloomMask & ((1u << gpu::bloom::kSlotBits) - 1)) << 27;  // NFSMW_BLOOM=filter's slots
-            key |= uint64_t(variant & 0x3F) << 32;
+            key |= uint64_t(variant & 0x7F) << 32;
 #ifdef __ANDROID__
-            // NFSMW_BLOOM_HALF: the slots read through H. Bit 39, as key bits 32-37 hold the 6-bit motion variant.
+            // NFSMW_BLOOM_HALF: the slots read through H. Bit 39, as key bits 32-38 hold the 7-bit motion variant.
             key |= uint64_t((bloomMask >> gpu::bloom::kSlotBits) & 1) << 39;
 #endif
             std::lock_guard lock(ps.compileMutex);
@@ -5098,10 +5333,10 @@ vec4 sbVehicleInfo(uint i)
             // (NFSMW_BLOOM_HALF: bit kSlotBits of the bloom mask, the slots read through H.)
             VkShaderModule psModule = PixelVariant(ps, outputs, inputs, (key.raster >> 5) & 1, gpu::sharp_ui::Mode(key.pad & 3), (key.pad >> 2) & 3,
                 ((key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1)) | (((key.pad >> 13) & 1u) << gpu::bloom::kSlotBits), (key.pad >> 4) & 1,
-                (key.pad >> kPipelineMotionShift) & 0x3F);
+                (key.pad >> kPipelineMotionShift) & 0x7F);
 #else
             VkShaderModule psModule = PixelVariant(ps, outputs, inputs, (key.raster >> 5) & 1, gpu::sharp_ui::Mode(key.pad & 3), (key.pad >> 2) & 3,
-                (key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1), (key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x3F);
+                (key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1), (key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x7F);
 #endif
             if (!psModule)
                 return VK_NULL_HANDLE;
@@ -8392,6 +8627,24 @@ void main()
         std::unique_ptr<RenderTarget> s_heldVelocityTarget;  // a paused picture's scene writes (HeldSceneVelocityTarget)
         uint64_t s_heldVelocityClearedPicture = ~0ull;
         std::array<motionvectors::BlurPause, motionvectors::kViewCount> s_blurPause;
+
+        // NFSMW_MV_JFA: the JFA velocity dilation of the picture's object velocities, read by the
+        // per-object blur (kPipelineVariantJfaBlur). 640x360 grid (the guest 1280x720 / 2): the
+        // ping-pong RGBA16F buffers hold each texel's chosen seed (seed texel x, seed texel y,
+        // velocity x, velocity y, velocity in picture pixels); `output` is the dilated object
+        // velocity in uv (x = 1000 where none). Created at the first dilation.
+        struct VelocityDilation
+        {
+            Image buffer[2];
+            Image output;
+            uint32_t width = 0, height = 0;
+            uint32_t passes = 0;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+            uint64_t picture = ~0ull;  // the velocity picture (s_velocityClearedPicture) `output` was computed for
+        };
+        VelocityDilation s_dilation;
 
         void ResetBlurPause()
         {
@@ -11907,6 +12160,7 @@ void main()
             }
             s_velocityClearedPicture = ~0ull;
             s_heldVelocityClearedPicture = ~0ull;
+            s_dilation.picture = ~0ull;  // the next picture's combine recomputes the dilation
         }
 
         void ApplyRenderScale(const gpu::RenderScale& scale, const std::string& how)
@@ -13187,6 +13441,268 @@ void main()
         }
     }
 #endif
+    // ------------------------------------------------------------------
+    // NFSMW_MV_JFA: JFA velocity dilation of the picture's object velocities, for the per-object
+    // blur (kPipelineVariantJfaBlur; NFSMW_MV_JFA=0 disables all of it). A pixel p is covered by a
+    // seed s (an object target texel with a velocity of at least half a pixel) whose velocity V
+    // (the picture's uv delta, previous - current) when p = s + t * V for t in [0, reach] (the
+    // trail the object left behind it: reach picture intervals, capped at maxTrail picture pixels)
+    // and p is no further than perp * reach * |V| from that trail line. One jump-flood pass per
+    // power-of-two step (8-neighbour kernel) propagates the best covering seed; the finalize pass
+    // writes the dilated map the blur reads (binding 30). Grid: 1280x720 / kJfaGridDiv.
+    namespace
+    {
+        constexpr uint32_t kJfaGridDiv = 2;    // the dilation grid: 640x360
+        constexpr float kJfaReach = 1.0f;      // trail length in picture intervals (x |V|)
+        constexpr float kJfaPerp = 0.3f;       // sideways cone half-width (x reach x |V|)
+        constexpr float kJfaMaxTrail = 40.0f;  // the blur's pre-shutter cap (picture pixels); caps the trail length
+        struct VelocityDilationPush
+        {
+            int32_t mode;  // 0: init (each texel's own seed), 1: flood pass, 2: finalize
+            int32_t step;  // flood pass jump in grid texels
+            int32_t gridW, gridH;
+            float reach;     // the trail length in picture intervals (t in [0, reach])
+            float perp;      // perpendicular tolerance from the trail line: reach * |V| * perp picture pixels
+            float maxTrail;  // the blur's pre-shutter cap (picture pixels); caps the trail length
+            float pad;
+        };
+        static_assert(sizeof(VelocityDilationPush) == 32);
+
+        // Flood passes for a grid of width w: the smallest N with 2^N - 1 jump texels covering
+        // maxTrail at this grid's density (5 on the 640x360 grid).
+        uint32_t DilationPassCount(uint32_t w)
+        {
+            const uint32_t trailTexels = uint32_t(std::ceil(kJfaMaxTrail * float(w) / 1280.0f));
+            uint32_t passes = 0;
+            do
+                ++passes;
+            while (passes < 12 && ((1u << passes) - 1u) < trailTexels);
+            return passes;
+        }
+    }
+
+    // The compute shader: mode 0 (init), 1 (flood pass), 2 (finalize). Grid texel t is the guest
+    // picture position (t + 0.5) * 1280x720 / grid; velocities are the target's uv deltas, taken
+    // in picture pixels. The ping-pong RGBA16F buffers hold each texel's chosen seed: (seed texel
+    // x, seed texel y, velocity x, velocity y).
+    const char* kVelocityDilationGlsl = R"(#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D sbVelocityTex;
+layout(set = 0, binding = 1) uniform sampler2D sbDepthTex;
+layout(set = 0, binding = 2) uniform sampler2D sbPrevTex;
+layout(rgba16f, set = 0, binding = 3) writeonly uniform image2D sbNextTex;
+layout(rg16f, set = 0, binding = 4) writeonly uniform image2D sbOutTex;
+layout(push_constant) uniform P
+{
+    int mode;
+    int step;
+    int gridW;
+    int gridH;
+    float reach;
+    float perp;
+    float maxTrail;
+    float pad;
+} p;
+
+const vec2 kPictureSize = vec2(1280.0, 720.0);
+
+vec2 sbGuestPos(ivec2 t)
+{
+    return (vec2(t) + 0.5) * kPictureSize / vec2(p.gridW, p.gridH);
+}
+
+vec2 sbOwnVelocity(ivec2 t)
+{
+    ivec2 size = textureSize(sbVelocityTex, 0);
+    ivec2 tt = clamp(ivec2(sbGuestPos(t) / kPictureSize * vec2(size)), ivec2(0), size - 1);
+    return texelFetch(sbVelocityTex, tt, 0).xy;
+}
+
+vec4 sbOwnSeed(ivec2 t)
+{
+    vec2 v = sbOwnVelocity(t);
+    if (!(v.x < 100.0)) return vec4(-1.0, -1.0, 0.0, 0.0);
+    vec2 vp = v * kPictureSize;
+    if (!(length(vp) >= 0.5)) return vec4(-1.0, -1.0, 0.0, 0.0);
+    return vec4(vec2(t), vp);
+}
+
+float sbSeedScore(vec4 seed, vec2 pGuest)
+{
+    if (seed.x < 0.0) return 1e9;
+    vec2 v = seed.zw;
+    float v2 = dot(v, v);
+    if (!(v2 > 0.0)) return 1e9;
+    // Trail length capped at maxTrail picture pixels; squared tests throughout (no sqrt per candidate).
+    float maxTrail2 = p.maxTrail * p.maxTrail;
+    if (v2 > maxTrail2)
+    {
+        v *= p.maxTrail * inversesqrt(v2);
+        v2 = maxTrail2;
+    }
+    vec2 d = (vec2(seed.xy) + 0.5) * kPictureSize / vec2(p.gridW, p.gridH) - pGuest;
+    float t = -dot(v, d) / v2;
+    if (t < 0.0 || t > p.reach) return 1e9;
+    float cr = d.x * v.y - d.y * v.x;
+    float pt = p.perp * p.reach;
+    if (cr * cr > pt * pt * v2 * v2) return 1e9;
+    return abs(t - 0.5 * p.reach);
+}
+
+void main()
+{
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    if (t.x >= p.gridW || t.y >= p.gridH) return;
+    if (p.mode == 0)
+    {
+        imageStore(sbNextTex, t, sbOwnSeed(t));
+        return;
+    }
+    vec2 pGuest = sbGuestPos(t);
+    vec4 best = texelFetch(sbPrevTex, t, 0);
+    float bestScore = sbSeedScore(best, pGuest);
+    if (p.mode == 1)
+    {
+        const ivec2 offsets[8] = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(1, 1), ivec2(1, -1), ivec2(-1, 1), ivec2(-1, -1));
+        for (int i = 0; i < 8; i++)
+        {
+            ivec2 q = t + offsets[i] * p.step;
+            if (q.x < 0 || q.y < 0 || q.x >= p.gridW || q.y >= p.gridH) continue;
+            vec4 c = texelFetch(sbPrevTex, q, 0);
+            if (c.x < 0.0) continue;
+            float score = sbSeedScore(c, pGuest);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = c;
+            }
+        }
+        imageStore(sbNextTex, t, best);
+        return;
+    }
+    vec2 outV = sbOwnVelocity(t);
+    if (!(outV.x < 100.0))
+    {
+        outV = vec2(1000.0, 0.0);
+        if (best.x >= 0.0)
+        {
+            vec2 depthSize = vec2(textureSize(sbDepthTex, 0));
+            vec2 uv = (vec2(t) + 0.5) / vec2(p.gridW, p.gridH);
+            vec2 suv = (vec2(best.xy) + 0.5) / vec2(p.gridW, p.gridH);
+            float dp = texelFetch(sbDepthTex, clamp(ivec2(uv * depthSize), ivec2(0), ivec2(depthSize) - 1), 0).x;
+            float ds = texelFetch(sbDepthTex, clamp(ivec2(suv * depthSize), ivec2(0), ivec2(depthSize) - 1), 0).x;
+            dp = dp > 0.0 ? dp : 0.995;
+            ds = ds > 0.0 ? ds : 0.995;
+            if (ds <= dp + 0.001) outV = best.zw / kPictureSize;
+        }
+    }
+    imageStore(sbOutTex, t, vec4(outV, 0.0, 0.0));
+}
+)";
+
+
+    // The dilation's images and compute pipeline, made at its first combine draw (the caller has
+    // ended the pass and called Begin: ToGeneral records a barrier).
+    void EnsureVelocityDilation()
+    {
+        if (s_dilation.output.view)
+            return;
+        const uint32_t w = 1280u / kJfaGridDiv, h = 720u / kJfaGridDiv;
+        s_dilation.width = w;
+        s_dilation.height = h;
+        const VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        for (Image& img : s_dilation.buffer)
+            img = CreateImage(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, { w, h, 1 }, 1, usage, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT);
+        s_dilation.output = CreateImage(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16_SFLOAT, { w, h, 1 }, 1, usage, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT);
+        const VkDescriptorSetLayoutBinding b[5] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+            { 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+            { 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+        };
+        CreateComputePipeline(kVelocityDilationGlsl, b, 5, sizeof(VelocityDilationPush), s_dilation.setLayout, s_dilation.layout, s_dilation.pipeline);
+        StepBegin(gpu::markers::Kind::Clear, "velocity dilation images made (%ux%u)", w, h);
+        ToGeneral(s_dilation.buffer[0].image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        ToGeneral(s_dilation.buffer[1].image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        ToGeneral(s_dilation.output.image, VK_IMAGE_ASPECT_COLOR_BIT, 1);
+        FullBarrier();
+    }
+
+    // The JFA passes for the picture whose combine draw is about to be recorded: init writes each
+    // texel's own seed to buffer A, one flood pass per power-of-two step propagates the best
+    // covering seed, the finalize pass resolves the seeds (depth-tested) into `s_dilation.output`.
+    // Runs once per velocity picture (s_velocityClearedPicture: the paused snapshot while a pause
+    // holds, so a held picture is dilated once).
+    void RecordVelocityDilation(VkImageView depthView)
+    {
+        if (!s_velocityTarget || !depthView)
+            return;
+        const uint64_t picture = s_velocityClearedPicture;
+        if (s_dilation.picture == picture)
+            return;
+        if (!s_blurPause[0].CanSampleImage(gpu::FrameCount(), picture))
+            return;
+        EndPass();
+        Begin();
+        EnsureVelocityDilation();
+        if (!s_dilation.pipeline || !s_dilation.output.view)
+            return;
+        FullBarrier();
+        const uint32_t w = s_dilation.width, h = s_dilation.height;
+        s_dilation.picture = picture;
+        s_dilation.passes = DilationPassCount(w);
+        VkDescriptorImageInfo velInfo{ s_sampler, s_velocityTarget->image.view, VK_IMAGE_LAYOUT_GENERAL };
+        VkDescriptorImageInfo depthInfo{ s_sampler, depthView, VK_IMAGE_LAYOUT_GENERAL };
+        auto sampled = [&](const Image& img) { return VkDescriptorImageInfo{ s_sampler, img.view, VK_IMAGE_LAYOUT_GENERAL }; };
+        auto storage = [&](const Image& img) { return VkDescriptorImageInfo{ VK_NULL_HANDLE, img.view, VK_IMAGE_LAYOUT_GENERAL }; };
+        auto dispatch = [&](const VelocityDilationPush& push, const Image& prev, const Image& next, const Image& out) {
+            VkDescriptorImageInfo prevInfo = sampled(prev), nextInfo = storage(next), outInfo = storage(out);
+            VkWriteDescriptorSet writes[5] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &velInfo, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &depthInfo, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &prevInfo, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &nextInfo, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &outInfo, nullptr, nullptr },
+            };
+            vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_dilation.pipeline);
+            s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_dilation.layout, 0, 5, writes);
+            vkCmdPushConstants(s_cmd, s_dilation.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            vkCmdDispatch(s_cmd, (w + 7) / 8, (h + 7) / 8, 1);
+        };
+        auto barrier = [] {
+            VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT };
+            vkCmdPipelineBarrier(s_cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        };
+        VelocityDilationPush push{};
+        push.gridW = int32_t(w);
+        push.gridH = int32_t(h);
+        push.reach = kJfaReach;
+        push.perp = kJfaPerp;
+        push.maxTrail = kJfaMaxTrail;
+        StepBegin(gpu::markers::Kind::Compute, "JFA velocity dilation: picture %llu (%ux%u, %u passes)", (unsigned long long)picture, w, h,
+            s_dilation.passes);
+        push.mode = 0;
+        push.step = 0;
+        dispatch(push, s_dilation.buffer[1], s_dilation.buffer[0], s_dilation.output);
+        barrier();
+        uint32_t src = 0, dst = 1;
+        for (uint32_t i = 0; i < s_dilation.passes; i++)
+        {
+            push.mode = 1;
+            push.step = int32_t(1u << (s_dilation.passes - 1 - i));
+            dispatch(push, s_dilation.buffer[src], s_dilation.buffer[dst], s_dilation.output);
+            barrier();
+            const uint32_t t = src;
+            src = dst;
+            dst = t;
+        }
+        push.mode = 2;
+        push.step = 0;
+        dispatch(push, s_dilation.buffer[src], s_dilation.buffer[dst], s_dilation.output);
+        FullBarrier();
+    }
 
     void Draw(uint32_t initiatorValue, uint32_t dmaBase, uint32_t dmaSizeValue)
     {
@@ -13722,7 +14238,12 @@ void main()
             LogOnce(0x74c891970bd63fcaull, "cutscene blur requires packed shader constants");
         const bool velocityViewDraw = s_motionBlurSetting == settings::kMotionBlurPerObject &&
             (FindShaderOverride(s_ps->hash) || shotBlurDraw);
-        const uint32_t extraPs2D = velocityViewDraw ? 1u << kVelocityTextureBinding : 0u;
+        // NFSMW_MV_JFA: the per-object blur's combine (not the cutscene shot's) also reads the
+        // JFA-dilated object velocities (binding 30). With the JFA blur off nothing changes here:
+        // the same extra binding (31 only), shader variant and pipeline as before the JFA work.
+        const bool jfaBlurDraw = velocityViewDraw && !shotBlurDraw && JfaBlurEnabled();
+        const uint32_t extraPs2D = jfaBlurDraw ? (1u << kVelocityTextureBinding) | (1u << kVelocityDilationBinding)
+            : velocityViewDraw ? 1u << kVelocityTextureBinding : 0u;
         const TextureLayout* layoutChoice = &GetTextureLayout(*s_vs, *s_ps, extraPs2D);
         PipelineKey key{};
         key.vs = s_vs->hash;
@@ -13904,6 +14425,8 @@ void main()
             : 0u;
         if (shotBlurDraw)
             motionVariant |= kPipelineVariantPerObjectBlur | (s_longMotionBlurShutter ? kPipelineVariantLongShutter : 0u);
+        if (jfaBlurDraw)
+            motionVariant |= kPipelineVariantJfaBlur;
         if (skeletalDraw)
             motionVariant |= kPipelineVariantSkeletalVelocity;
         else if (vehicleIndex >= 0)
@@ -14003,6 +14526,16 @@ void main()
                     ii.imageView = s_velocityTarget &&
                         s_blurPause[0].CanSampleImage(gpu::FrameCount(), s_velocityClearedPicture)
                         ? s_velocityTarget->image.view : s_dummyVelocity.view;
+                    continue;
+                }
+                if (d == 0 && n == kVelocityDilationBinding)
+                {
+                    // NFSMW_MV_JFA: the dilation map, under the same per-picture rule as the
+                    // velocity target (a held pause's snapshot keeps its map); the 1x1 placeholder
+                    // reads as "no object" (x = 1000), and the blur falls back to its own spread.
+                    ii.imageView = s_dilation.output.view && s_velocityTarget &&
+                        s_blurPause[0].CanSampleImage(gpu::FrameCount(), s_velocityClearedPicture)
+                        ? s_dilation.output.view : s_dummyVelocity.view;
                     continue;
                 }
                 if (!(s_exp & 8))  // NFSMW_GPU_EXP bit 8: placeholders only (texture cost experiment)
@@ -14814,6 +15347,11 @@ void main()
         if (s_passBarrier >= 2)
             LendVertexCheck(pc.indexAddress, pc.indexAddress ? count << (src.is32 ? 2 : 1) : 0);
             VertexBarrierIfNeeded(layout.vsMasks, pc.indexAddress, pc.indexAddress ? count << (src.is32 ? 2 : 1) : 0);
+        // NFSMW_MV_JFA: before a combine draw that reads the dilated map (the JFA per-object blur),
+        // the picture's object velocities are dilated once (the JFA passes, binding 30's output).
+        // It ends the open pass, so this draw begins its own.
+        if ((motionVariant & kPipelineVariantJfaBlur) != 0 && ((layout.psMasks[0] >> 4u) & 1u))
+            RecordVelocityDilation(textureInfos[4].imageView);
         BeginPass(color, depth, scissor);
         if (s_profiling && !s_passInfos.empty())
         {
