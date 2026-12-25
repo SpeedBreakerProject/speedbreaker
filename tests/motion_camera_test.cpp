@@ -1074,7 +1074,12 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(all.find("vec2sbDilated=sbDilatedAt(sbUv);") != std::string::npos);
     assert(all.find("boolsbTrail=!sbIsObject&&sbDilated.x<100.0;") != std::string::npos);
     assert(all.find("if(!sbIsObject&&!sbTrail)") != std::string::npos);
-    assert(all.find("if(dot(sbAt*sbPictureSize,sbWn)<sbU*sbLen)continue;") != std::string::npos);
+    // The trail is sampled symmetrically about the pixel like the object's own gather, only the taps
+    // toward the silhouette count (sbF < 0.5), and the weight is softened by (2 - trans) to meet the
+    // object's trans-blended rim without a step.
+    assert(all.find("vec2sbS=sbClampView(sbUv+sbV*((sbF-0.5)*sbShutter),sbUv.y);") != std::string::npos);
+    assert(all.find("if(sbF>=0.5||dot(sbAt*sbPictureSize,sbWn)<(1.0-2.0*sbF)*sbLen)continue;") != std::string::npos);
+    assert(all.find("sbTrailWeight=min(1.0,sbTrailWeight*(2.0-sbTrans));") != std::string::npos);
     assert(all.find("vres.xyz=mix(vres.xyz,sbTrailColour,sbTrailWeight);") != std::string::npos);
     // Faked transparency (0.5): object pixels blend the static background behind them over their
     // own gather (taps further than the object, weighted by 10 x the relative nearness behind).
@@ -1438,11 +1443,12 @@ static void CheckWheelSpinSmoothing()
         l[14] = 0.35f;
         return l;
     };
-    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 24 (the fastest genuine step seen),
-    // 0 (brake lock, the wheel is back where it was; resets the average), 24 again (restarts it),
-    // 35 (more than a wheel turns in a picture: not taken as the wheel), 35 held, 24.
+    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 24 (the fastest genuine step of the
+    // 8- and 10-spoke rims logged), 0 (brake lock, the wheel is back where it was; resets the
+    // average), 24 again (restarts it), 35 (the anti-strobe cap of a 5-spoke rim: a genuine wheel
+    // turns that far at its own hub, so it is averaged in), 0 (lock), 24.
     const float roll[] = { 0.0f, 17.0f, 24.0f, 41.0f, 48.0f, 72.0f, 72.0f, 96.0f, 131.0f, 131.0f, 155.0f };
-    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 15.8203125f, 0.0f, 24.0f, 0.0f, 0.0f, 24.0f };
+    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 15.8203125f, 0.0f, 24.0f, 26.75f, 0.0f, 24.0f };
     g_guestPictures.store(700);
     Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
     Matrix drawn;
@@ -1543,6 +1549,77 @@ static void CheckWheelSpinSmoothing()
     const float inboard724 = noteDraw3(724, 30.0f, 0.7f);
     assert(std::fabs(wheel724 - 17.0f) < 0.15f);
     assert(std::fabs(inboard724 - 0.0f) < 0.15f);
+
+    // An AI car's rim can have fewer spokes than the player's 8 and the traffic's 10 that the 30 deg
+    // limit was tuned on: the game caps the roll at 360/(2*spokes) - 1 deg per picture (6 spokes
+    // 29 deg, 5 spokes 35 deg, 4 spokes 44 deg) and the measured step over-reads it (up to ~16 % raw,
+    // ~3 % vector). A candidate at the wheel's own hub may turn that far; the wheel has hopped a few
+    // centimetres at most. A turn beyond the largest cap, or a 35 deg turn of a candidate whose hub
+    // is 0.10 m aside (the inboard part's offset), is still refused.
+    Vehicle car4;
+    car4.id = 81;
+    car4.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x11000, 0x11800 });
+    g_drawBuffers[0] = 0x11008;
+    auto wheel4 = [](float degrees, float dy) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = 0.86f + dy;
+        l[14] = 0.35f;
+        return l;
+    };
+    auto noteDraw4 = [&](uint64_t frame, float degrees, float dy) {
+        assert(NoteDraw(frame, 0x4444, Multiply(wheel4(degrees, dy), car4.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(730);
+    Publish(identity, identity, { car4 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(731, 0.0f, 0.0f) - 0.0f) < 0.15f);      // first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(732, 35.0f, 0.0f) - 35.0f) < 0.15f);    // 5-spoke cap step: accepted
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(733, 70.0f, 0.0f) - 35.0f) < 0.15f);    // steady at the cap
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(734, 114.0f, 0.0f) - 37.25f) < 0.15f);  // 44 deg (4-spoke cap): averaged to 37.25
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(735, 174.0f, 0.0f) - 0.0f) < 0.15f);    // 60 deg: beyond any rim's cap, refused
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(736, 198.0f, 0.0f) - 24.0f) < 0.15f);   // the wheel again: 24 deg, average restarts
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(737, 233.0f, 0.03f) - 26.75f) < 0.15f); // cap step with a 3 cm hop: same hub, 24 + 0.25*(35-24)
+    NoteGuestSwap();
+    Publish(identity, identity, { car4 }, false, {});
+    assert(std::fabs(noteDraw4(738, 268.0f, 0.10f) - 0.0f) < 0.15f);   // 35 deg with the hub 0.10 m aside: not this wheel
+
+    // The inboard part (same mesh key, 0.10 m inboard) first seen at a roll 43 deg from the wheel's
+    // previous pose: outside the 30 deg limit but inside the 55 deg hub limit, it must still be
+    // refused (the 43.27 deg caliper false match the 30 deg guard was set for).
+    Vehicle car5;
+    car5.id = 82;
+    car5.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x12000, 0x12800 });
+    g_drawBuffers[0] = 0x12008;
+    auto noteDraw5 = [&](uint64_t frame, float degrees, float y) {
+        assert(NoteDraw(frame, 0x4545, Multiply(hubPart(degrees, y), car5.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(740);
+    Publish(identity, identity, { car5 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car5 }, false, {});
+    assert(std::fabs(noteDraw5(741, 0.0f, 0.86f) - 0.0f) < 0.15f);    // the wheel
+    NoteGuestSwap();
+    Publish(identity, identity, { car5 }, false, {});
+    const float wheel742 = noteDraw5(742, 17.0f, 0.86f);
+    const float inboard742 = noteDraw5(742, 43.0f, 0.76f);           // first sighting, 43 deg off the wheel's last pose
+    assert(std::fabs(wheel742 - 17.0f) < 0.15f);
+    assert(std::fabs(inboard742 - 0.0f) < 0.15f);                    // refused: rigid motion, no 43 deg spike
 }
 
 int main(int argc, char** argv)

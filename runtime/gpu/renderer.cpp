@@ -2392,11 +2392,13 @@ vec2 sbDilatedAt(vec2 sbUv)
     return texelFetch(sbDilatedTex, sbTexel, 0).xy;
 }
 // The retrospective trail of a covering object (sbV: its knee-scaled velocity) over a pixel: taps
-// from the pixel toward the object's current silhouette (-V) across the shutter. A tap is kept
-// only where the object drawn there has its own motion covering this pixel back (its velocity's
-// projection along the trail reaches the tap's distance). sbWeight is the share of the taps kept,
-// i.e. the share of the shutter the object covered this pixel; the result is the kept taps' average
-// colour (rgb).
+// across the shutter, placed symmetrically about the pixel like the object's own gather (sbV is the
+// velocity toward where the object was, so the taps on its trailing side are those toward the
+// object's current silhouette, -V, up to half the shutter's sweep). A tap is kept only where the
+// object drawn there lies on that side and has its own motion covering this pixel back (its
+// velocity's sweep over half the shutter reaches the tap's distance). sbWeight is the share of the
+// taps kept, i.e. the share of the shutter the object covered this pixel (at most one half, beside
+// the object's trailing edge); the result is the kept taps' average colour (rgb).
 vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShutter, float sbMaxPixels, out float sbWeight)
 {
     sbWeight = 0.0;
@@ -2413,14 +2415,15 @@ vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShu
     for (int sbI = 0; sbI < 24; sbI++)
     {
         if (sbI >= sbN) break;
-        float sbU = (float(sbI) + 0.5 + sbJ) / float(sbN);
-        vec2 sbS = sbClampView(sbUv - sbWn * (sbU * sbLen * sbShutter) / sbPictureSize, sbUv.y);
+        float sbF = (float(sbI) + 0.5 + sbJ) / float(sbN);
+        vec2 sbS = sbClampView(sbUv + sbV * ((sbF - 0.5) * sbShutter), sbUv.y);
         vec2 sbAt = sbObjectAt(sbS);
         if (!(sbAt.x < 100.0)) continue;
-        // The object drawn at the tap covers this pixel back when its own (un-kneed) velocity's
-        // trail reaches the tap: sbU * len <= dot(velocity, direction) (the shutter cancels: the
-        // sweep and the trail both scale with it).
-        if (dot(sbAt * sbPictureSize, sbWn) < sbU * sbLen) continue;
+        // Taps past the pixel (sbF >= 0.5) are further along the trail, where the covering object was
+        // not; the object drawn at a tap toward the silhouette covers this pixel back when its own
+        // (un-kneed) velocity's sweep over the shutter reaches it: 2 * distance / shutter <=
+        // dot(velocity, direction), the distance being (0.5 - sbF) * len * shutter.
+        if (sbF >= 0.5 || dot(sbAt * sbPictureSize, sbWn) < (1.0 - 2.0 * sbF) * sbLen) continue;
         // Implicit derivatives in this divergent loop cause anisotropic sampling seams on Mesa.
         sbSum += textureLod(sbTex, sbS, fetchLodBias(sbSlot)).xyz;
         sbKeep += 1.0;
@@ -2630,9 +2633,17 @@ vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShu
             if (sbTrail)
             {
                 // The covering object's colour over this pixel, blended by the share of the shutter it
-                // covered the pixel (the kept taps' share).
+                // covered the pixel (the kept taps' share). The trail is sampled over the same
+                // symmetric shutter as the object's own gather, so beside the trailing silhouette its
+                // share is one half. The object's rim blends the background in at `trans` rather
+                // than in full, and (2 - trans) carries that softening into the trail so the two
+                // meet at the silhouette without a step (1 at trans = 1 is the physical share; 2 at
+                // trans = 0 matches the opaque rim). Without it the trail was sampled over the full
+                // shutter behind the pixel, twice as long and as good as opaque right at the
+                // silhouette: a ghost outline of the object standing outside its softened rim.
                 float sbTrailWeight;
                 vec3 sbTrailColour = sbTrailColor(t2d_0, sbUv, 0u, sbDilated, sbShutter, sbMaxPixels, sbTrailWeight);
+                sbTrailWeight = min(1.0, sbTrailWeight * (2.0 - sbTrans));
                 vres.xyz = mix(vres.xyz, sbTrailColour, sbTrailWeight);
             }
         }

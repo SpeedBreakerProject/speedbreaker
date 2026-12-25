@@ -1191,15 +1191,29 @@ namespace motionvectors
     // and restarts the average. A matched candidate that turns further than a wheel can between pictures
     // is not the same part at all: it is refused before this filter (see kMaxWheelMatchDegrees).
     inline constexpr float kWheelSpinAlpha = 0.25f;
-    inline constexpr float kMaxWheelSpinRadians = 70.0f * 3.14159265f / 180.0f;  // >= kMaxWheelMatchDegrees: only a backstop
+    inline constexpr float kMaxWheelSpinRadians = 70.0f * 3.14159265f / 180.0f;  // backstop above kMaxWheelCapDegrees
     inline constexpr float kMinWheelSpinRadians = 0.5f * 3.14159265f / 180.0f;
-    // A matched previous part that turns more than this between pictures is not the same part: a wheel's
-    // anti-strobe cap is at most 45 deg/picture. Observed genuine steps on self-matched wheel rows: vector
-    // rotation <= 22.11 deg, signed Y step <= 24.92 deg (the player's cap; traffic <= 17.7 / 17.0). A part
-    // that shares a wheel's mesh key but sits 0.10 m inboard (almost static) that reappears and has no
-    // `earlier` pose matched the wheel with a Y step of 43.3, 59.9, 84.5, 90.9, 158.7, 165.7 deg. 30 deg
-    // sits in the gap; it applies to both the rotation and the signed Y step.
+    // A matched previous part that turns more than this between pictures is not the same part. A
+    // wheel's anti-strobe cap is 360/(2*spokes) - 1 deg/picture, from 17 deg (10 spokes) to 44 deg
+    // (4 spokes). Observed on the self-matched wheel rows of the 2026-12-22 16:04 run (33,083 rows):
+    // vector rotation <= 22.11 deg, signed Y step <= 24.92 deg -- but those were the 8-spoke player
+    // (cap 21.5 deg) and 10-spoke traffic (17 deg) rims only. A part that shares a wheel's mesh key
+    // but sits 0.10 m inboard (brake/caliper, almost static) that reappears and has no `earlier` pose
+    // (first sighting) matched the wheel with a Y step of 43.3, 59.9, 84.5, 90.9, 158.7, 165.7 deg in
+    // the runs (22.98 deg once, the one overlap), always nearL 0.087-0.100 m (the wheel). 30 deg sits
+    // in the genuine gap of those rims and stays the limit for a candidate that is not at the same
+    // hub; the same threshold applies to the rotation and to the signed Y step.
     inline constexpr float kMaxWheelMatchDegrees = 30.0f;
+    // A wheel's hub only hops between pictures (suspension compression, tyre slip); it does not move
+    // laterally on its car. The inboard part sits ~0.10 m further in (|y| 0.95-0.97 against the
+    // wheel's ~0.85). A candidate within this lateral distance of the draw's hub is the same hub.
+    inline constexpr float kWheelSameHubLateralMetres = 0.04f;
+    // The limit for a candidate at the same hub. The measured vector rotation over-reads the roll a
+    // little and the signed Y step by up to ~16 % (player: cap 21.5 deg, vector 22.11, raw 24.92), so
+    // a 4-spoke rim at its 44 deg cap reaches ~45 deg vector rotation and ~51 deg raw Y. 55 deg admits
+    // every genuine cap with margin and is below the smallest false caliper match (59.9 deg; the
+    // 43.3 deg one is 0.092-0.099 m inboard and stays under the 30 deg limit).
+    inline constexpr float kMaxWheelCapDegrees = 55.0f;
 
     inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
@@ -1459,16 +1473,22 @@ namespace motionvectors
                         break;
                     }
                 }
-        // A first-sighting wheel-like draw (nothing in `earlier`) that would match the wheel: no wheel-like
-        // part turns further than a wheel can between pictures, so a matched candidate that far off in
-        // rotation is not the same part either, and the draw keeps the car's rigid motion like a first
-        // sighting. Both the total rotation and the signed Y step are tested.
-        if (wheel && matched != nullptr &&
-            (RotationDegreesBetween(local, matched->l) > kMaxWheelMatchDegrees ||
-                std::fabs(RotationYRadiansBetween(local, matched->l)) > kMaxWheelMatchDegrees * 3.14159265f / 180.0f))
+        // A matched candidate that turns further than a wheel can between pictures is not the same
+        // part, and the draw keeps the car's rigid motion like a first sighting. How far a wheel can
+        // turn is its rim's spoke count: the 30 deg limit holds for a candidate anywhere in the part
+        // match radius (the inboard caliper, a re-sighting), but a candidate at the wheel's own hub
+        // may turn up to the largest anti-strobe cap (kMaxWheelCapDegrees), or a genuine 5- or
+        // 4-spoke wheel at its cap was refused every picture it saturated and its vector dropped out.
+        if (wheel && matched != nullptr)
         {
-            matched = nullptr;
-            localBefore = local;
+            const bool sameHub = std::fabs(local[13] - matched->l[13]) < kWheelSameHubLateralMetres;
+            const float limitDegrees = sameHub ? kMaxWheelCapDegrees : kMaxWheelMatchDegrees;
+            if (RotationDegreesBetween(local, matched->l) > limitDegrees ||
+                std::fabs(RotationYRadiansBetween(local, matched->l)) > limitDegrees * 3.14159265f / 180.0f)
+            {
+                matched = nullptr;
+                localBefore = local;
+            }
         }
         // A wheel's vector carries its roll between pictures; average that step over pictures so the
         // game's spin flapping (kWheelSpinAlpha) does not flip the wheel's vector. Only the rotation
