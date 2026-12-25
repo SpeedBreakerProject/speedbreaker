@@ -179,7 +179,7 @@ void XamNotifyEnqueueEvent(uint32_t dwId, uint32_t dwParam)
     std::lock_guard lock(gListenersMutex);
     for (const auto& listener : gListeners)
     {
-        if (((1 << MSG_AREA(dwId)) & listener->areas) == 0)
+        if (((1ull << MSG_AREA(dwId)) & listener->areas) == 0)
             continue;
 
         listener->notifications.emplace_back(dwId, dwParam);
