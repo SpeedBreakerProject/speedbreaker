@@ -224,6 +224,9 @@ namespace motionvectors
     };
 
     inline std::mutex g_mutex;
+    // Bumped under g_mutex by every publish: LookupPictures' fast path uses it to know that no
+    // entry changed since its cache was refreshed.
+    inline std::atomic<uint64_t> g_publishCount{ 0 };
     inline std::array<Entry, 16> g_entries;
     inline std::array<Entry, 16> g_secondEntries;
     inline std::atomic<uint64_t> g_guestPictures{ 0 };  // VdSwaps made by the guest
@@ -439,6 +442,7 @@ namespace motionvectors
         const double publishTime = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         entry = { picture, reprojection, viewProjection, cut, std::move(vehicles), ++s_serial,
             smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view, worldStep, publishTime, carSpeed };
+        g_publishCount.fetch_add(1, std::memory_order_release);
     }
 
     // Command processor: the reprojection of the picture whose draws are being run (picture = swaps run so far),
@@ -565,6 +569,8 @@ namespace motionvectors
     {
         std::array<PictureSnapshot, 16> pictures;
         size_t viewIndex = 0;
+        uint64_t frame = ~0ull;   // the LookupPictures frame the cache was last refreshed for
+        uint64_t publish = ~0ull;  // g_publishCount seen when it was refreshed
 
         const PictureSnapshot* Find(uint64_t picture) const
         {
@@ -584,6 +590,14 @@ namespace motionvectors
             viewIndex = 0;
         static std::array<PictureCache, kViewCount> caches;
         PictureCache& cache = caches[viewIndex];
+        // The cache is refreshed for one frame at a time: while the same frame is drawn and
+        // nothing has been published since (g_publishCount, bumped under g_mutex by every
+        // Publish), the loop below would find every entry already current. Skip the lock and the
+        // scan. The count is read before locking: a publish racing with the refresh makes the
+        // stamp older than the entries, so the next call refreshes again (never stale).
+        const uint64_t publish = g_publishCount.load(std::memory_order_acquire);
+        if (cache.frame == frame && cache.publish == publish)
+            return cache;
         cache.viewIndex = viewIndex;
         PictureSnapshot* changed[6];
         size_t changedCount = 0;
@@ -623,6 +637,8 @@ namespace motionvectors
                     v.axisLengths[a] = std::max(std::hypot(world[a * 4], world[a * 4 + 1], world[a * 4 + 2]), 1e-4f);
             }
         }
+        cache.frame = frame;
+        cache.publish = publish;
         return cache;
     }
 
