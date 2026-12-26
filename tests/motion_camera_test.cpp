@@ -1563,6 +1563,7 @@ static void CheckWheelSpinSmoothing()
     car4.id = 81;
     car4.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x11000, 0x11800 });
     g_drawBuffers[0] = 0x11008;
+    car4.wheelCap = 44.0f * 3.14159265f / 180.0f;  // a 4-spoke rim's cap as the game stores it: limit 44 * 1.25 = 55 deg
     auto wheel4 = [](float degrees, float dy) {
         Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
         l[12] = 1.3f;
@@ -1717,6 +1718,58 @@ static void CheckWheelSpinSmoothing()
     car7.world[12] = 0.6f;
     Publish(identity, identity, { car7 }, false, {});
     assert(std::fabs(noteDraw7(774, 70.0f) - 35.0f) < 0.15f);           // rolling again: restarts at the measured step
+
+    // The car's own anti-strobe cap, as the game stores it (Vehicle::wheelCap, read from the
+    // CarRenderConn): the same-hub limit is the cap times the metric's over-read (1.25), not the
+    // 55 deg fallback. An 8-spoke rim (cap 21.5 deg/picture, the player's) admits its fastest logged
+    // raw step (24.92 deg, limit 26.875) and refuses a 34.9 deg turn of the same hub.
+    Vehicle car8;
+    car8.id = 85;
+    car8.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x15000, 0x15800 });
+    g_drawBuffers[0] = 0x15008;
+    car8.wheelCap = 21.5f * 3.14159265f / 180.0f;
+    auto noteDraw8 = [&](uint64_t frame, float degrees) {
+        assert(NoteDraw(frame, 0x4848, Multiply(wheel6(degrees), car8.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(790);
+    Publish(identity, identity, { car8 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car8 }, false, {});
+    assert(std::fabs(noteDraw8(791, 0.0f) - 0.0f) < 0.15f);              // first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car8 }, false, {});
+    assert(std::fabs(noteDraw8(792, 24.9f) - 24.9f) < 0.15f);            // 24.9 deg at the cap: accepted (limit 26.875)
+    NoteGuestSwap();
+    Publish(identity, identity, { car8 }, false, {});
+    assert(std::fabs(noteDraw8(793, 59.8f) - 0.0f) < 0.15f);             // 34.9 deg from the same hub: beyond the cap, refused
+    NoteGuestSwap();
+    Publish(identity, identity, { car8 }, false, {});
+    assert(std::fabs(noteDraw8(794, 72.0f) - 12.2f) < 0.15f);            // 12.2 deg: matched again, restarts at the measured step
+    NoteGuestSwap();
+    Publish(identity, identity, { car8 }, false, {});
+    assert(std::fabs(noteDraw8(795, 89.0f) - 13.4f) < 0.15f);            // 17 deg: accepted, averaged on from 12.2 (12.2 + 0.25*4.8)
+    // A value outside the plausible range is not a cap: the 55 deg fallback applies (a 34.9 deg step
+    // from the same hub is then a genuine 4-spoke rim's).
+    Vehicle car9;
+    car9.id = 86;
+    car9.buffers = car8.buffers;
+    car9.wheelCap = 0.0f;                                                // never written / not a CarRenderConn
+    auto noteDraw9 = [&](uint64_t frame, float degrees) {
+        assert(NoteDraw(frame, 0x4949, Multiply(wheel6(degrees), car9.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(800);
+    Publish(identity, identity, { car9 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car9 }, false, {});
+    assert(std::fabs(noteDraw9(801, 0.0f) - 0.0f) < 0.15f);
+    NoteGuestSwap();
+    Publish(identity, identity, { car9 }, false, {});
+    assert(std::fabs(noteDraw9(802, 34.9f) - 34.9f) < 0.15f);            // fallback: accepted
+    NoteGuestSwap();
+    Publish(identity, identity, { car9 }, false, {});
+    assert(std::fabs(noteDraw9(803, 95.0f) - 0.0f) < 0.15f);             // 60.1 deg: beyond even the fallback, refused
 }
 
 int main(int argc, char** argv)

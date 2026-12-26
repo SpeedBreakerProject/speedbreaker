@@ -166,6 +166,12 @@ namespace
     constexpr uint32_t kRenderSkip = 0x82A2CC08;         // > 0: the render entry skips (and counts down)
     constexpr uint32_t kCarMatrix = 816;                 // vehicle render object: the body's matrix as drawn
     constexpr uint32_t kCarInfo = 68;                    // -> its CarRenderInfo
+    // CarRenderConn::mMaxWheelRenderDeltaAngle: the game's own anti-strobe roll cap of the car's
+    // wheels, a float in radians per picture. OnLoaded (sub_824EA540, vtable slot 0x14) writes it as
+    // DEG2RAD(360/(2*spokes) - 1) from the rim part's spoke count (stfs 0x3c8(r25) at 0x824EA5F0;
+    // the 360 layout puts it at 0x3C8, not the reference decompilation's 0x39C), and UpdateTires
+    // (sub_824E8D00) reads it to clamp the rendered roll step (lfs 0x3c8(r30) at 0x824E9034).
+    constexpr uint32_t kWheelRenderDeltaAngle = 0x3C8;
     // VehicleRenderConn::mWorldRef (+48) is a WorldConn::Reference: world id, then the body's matrix at +52
     // (the game's own GetBodyMatrix(), a WorldConn::Server::Body's first member). +816 above is a subclass's
     // cache of it: CarRenderConn's render update (sub_824E9C38) fills that, but HeliRenderConn keeps its own
@@ -1718,7 +1724,7 @@ SB_HOOK(sub_8243EAC0)
             const uint32_t items = PPC_LOAD_U32(0x82C84D3C), count = PPC_LOAD_U32(0x82C84D44);
             if (items && count && count < 64 && GuestRange(items, count * 4))
                 for (uint32_t i = 0; i < count; i++)
-                    if (const uint32_t object = PPC_LOAD_U32(items + i * 4); object && GuestRange(object, 224))
+                    if (const uint32_t object = PPC_LOAD_U32(items + i * 4); object && GuestRange(object, kWheelRenderDeltaAngle + 4))
                     {
                         motionvectors::Vehicle car;
                         car.id = object;
@@ -1752,6 +1758,12 @@ SB_HOOK(sub_8243EAC0)
                             radius = std::max(radius, r);
                         }
                         motionvectors::BoxFromWheels(wheels, radius, car);
+                        // The game's own anti-strobe roll cap for this car (radians per picture): the
+                        // wheel vector guard's same-hub limit is derived from it (motion_vectors.h).
+                        {
+                            const uint32_t raw = PPC_LOAD_U32(object + kWheelRenderDeltaAngle);
+                            memcpy(&car.wheelCap, &raw, 4);
+                        }
                         const CarPartTable partTable = CarPartBuffers(base, object);
                         car.buffers = partTable.ranges;
                         car.tailLow = partTable.tailLow;
