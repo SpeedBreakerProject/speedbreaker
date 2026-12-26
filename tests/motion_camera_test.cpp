@@ -1443,12 +1443,15 @@ static void CheckWheelSpinSmoothing()
         l[14] = 0.35f;
         return l;
     };
-    // Roll of the drawn wheel each picture: steps of 17, 7, 17, 7, 24 (the fastest genuine step of the
-    // 8- and 10-spoke rims logged), 0 (brake lock, the wheel is back where it was; resets the
-    // average), 24 again (restarts it), 35 (the anti-strobe cap of a 5-spoke rim: a genuine wheel
-    // turns that far at its own hub, so it is averaged in), 0 (lock), 24.
+    // Roll of the drawn wheel each picture of a car standing still: steps of 17, 7, 17, 7, 24 (the
+    // fastest genuine rolling step of the 8- and 10-spoke rims logged), 0 (the wheel back where it
+    // was: at a standstill a ~0 step is a burnout stall of the game's rendered roll, not a lock, so
+    // the step is held for kWheelStallHoldPictures = 4 pictures), 24, 35 (the anti-strobe cap of a
+    // 5-spoke rim: a genuine wheel turns that far at its own hub, so it is averaged in), 0 (stall:
+    // held), 24 (averaged on from the held step).
     const float roll[] = { 0.0f, 17.0f, 24.0f, 41.0f, 48.0f, 72.0f, 72.0f, 96.0f, 131.0f, 131.0f, 155.0f };
-    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 15.8203125f, 0.0f, 24.0f, 26.75f, 0.0f, 24.0f };
+    const float effective[] = { 0.0f, 17.0f, 14.5f, 15.125f, 13.09375f, 15.8203125f, 15.8203125f, 17.865234375f, 22.14892578125f,
+        22.14892578125f, 22.6116943359375f };
     g_guestPictures.store(700);
     Publish(identity, identity, { car }, false, {});  // the ring's first picture is a cut: nothing is recorded
     Matrix drawn;
@@ -1620,6 +1623,100 @@ static void CheckWheelSpinSmoothing()
     const float inboard742 = noteDraw5(742, 43.0f, 0.76f);           // first sighting, 43 deg off the wheel's last pose
     assert(std::fabs(wheel742 - 17.0f) < 0.15f);
     assert(std::fabs(inboard742 - 0.0f) < 0.15f);                    // refused: rigid motion, no 43 deg spike
+
+    // Countdown burnout of a car standing still (user capture wheels.mp4, 2026-12-25 23:06): the
+    // game's rendered roll of a spinning wheel snaps to a near stop for 3-4 pictures between slip
+    // bursts (measured raw step ~0.2 deg), then turns at its cap again; the measured step is the
+    // vector's rotation (degrees; the tests' wheel is at rest unless its world is moved).
+    Vehicle car6;
+    car6.id = 83;
+    car6.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x13000, 0x13800 });
+    g_drawBuffers[0] = 0x13008;
+    auto wheel6 = [](float degrees) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = 0.86f;
+        l[14] = 0.35f;
+        return l;
+    };
+    auto noteDraw6 = [&](uint64_t frame, float degrees) {
+        assert(NoteDraw(frame, 0x4646, Multiply(wheel6(degrees), car6.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(750);
+    Publish(identity, identity, { car6 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car6 }, false, {});
+    assert(std::fabs(noteDraw6(751, 0.0f) - 0.0f) < 0.15f);            // first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car6 }, false, {});
+    assert(std::fabs(noteDraw6(752, 35.0f) - 35.0f) < 0.15f);           // spinning at the cap
+    // A 4-picture stall (step 0.2 deg each): the step is held, the wheel keeps its full spin blur.
+    const float stallRoll[] = { 35.2f, 35.4f, 35.6f, 35.8f };
+    for (int i = 0; i < 4; i++)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, { car6 }, false, {});
+        assert(std::fabs(noteDraw6(753 + uint64_t(i), stallRoll[i]) - 35.0f) < 0.15f);
+    }
+    NoteGuestSwap();
+    Publish(identity, identity, { car6 }, false, {});
+    assert(std::fabs(noteDraw6(757, 70.8f) - 35.0f) < 0.15f);           // slip burst again: 35 deg, nothing lost
+    // A stall that lasts (a wheel that has really stopped at a standstill): held 4 pictures, then
+    // decays by the filter's weight (0.75 per picture) to nothing.
+    const float stopRoll[] = { 71.0f, 71.2f, 71.4f, 71.6f, 71.8f, 72.0f };
+    const float stopEffective[] = { 35.0f, 35.0f, 35.0f, 35.0f, 26.25f, 19.6875f };
+    for (int i = 0; i < 6; i++)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, { car6 }, false, {});
+        assert(std::fabs(noteDraw6(758 + uint64_t(i), stopRoll[i]) - stopEffective[i]) < 0.15f);
+    }
+    NoteGuestSwap();
+    Publish(identity, identity, { car6 }, false, {});
+    assert(std::fabs(noteDraw6(764, 72.2f) - 14.765625f) < 0.15f);      // still stalled: decays by 0.75 again
+    // A car that has come to a stop and does not spin again: the decay carries the step to ~0 within
+    // the next pictures (19.7, 14.8, 11.1, 8.3, 6.2, 4.6, 3.5, 2.6, 2.0, 1.5, 1.1, 0.8, 0.6, 0.4 deg).
+    {
+        float roll = 72.2f;
+        for (uint64_t f = 765; f < 779; f++)
+        {
+            roll += 0.2f;
+            NoteGuestSwap();
+            Publish(identity, identity, { car6 }, false, {});
+            noteDraw6(f, roll);
+        }
+        NoteGuestSwap();
+        Publish(identity, identity, { car6 }, false, {});
+        assert(std::fabs(noteDraw6(779, roll + 0.2f) - 0.0f) < 0.45f);
+    }
+
+    // The same 0 step on a moving car is a brake lock: the wheel stops spinning at once.
+    Vehicle car7;
+    car7.id = 84;
+    car7.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x14000, 0x14800 });
+    g_drawBuffers[0] = 0x14008;
+    auto noteDraw7 = [&](uint64_t frame, float degrees) {
+        assert(NoteDraw(frame, 0x4747, Multiply(wheel6(degrees), car7.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(770);
+    Publish(identity, identity, { car7 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car7 }, false, {});
+    assert(std::fabs(noteDraw7(771, 0.0f) - 0.0f) < 0.15f);
+    NoteGuestSwap();
+    car7.world[12] = 0.2f;                                             // the car moves 0.2 m per picture
+    Publish(identity, identity, { car7 }, false, {});
+    assert(std::fabs(noteDraw7(772, 35.0f) - 35.0f) < 0.15f);
+    NoteGuestSwap();
+    car7.world[12] = 0.4f;
+    Publish(identity, identity, { car7 }, false, {});
+    assert(std::fabs(noteDraw7(773, 35.0f) - 0.0f) < 0.15f);            // locked at speed: zero on the first picture
+    NoteGuestSwap();
+    car7.world[12] = 0.6f;
+    Publish(identity, identity, { car7 }, false, {});
+    assert(std::fabs(noteDraw7(774, 70.0f) - 35.0f) < 0.15f);           // rolling again: restarts at the measured step
 }
 
 int main(int argc, char** argv)

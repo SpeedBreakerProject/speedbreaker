@@ -944,6 +944,9 @@ namespace motionvectors
         float wheelRawSpin = 0.0f;
         uint64_t wheelSpinFrame = ~0ull;
         bool wheelSpinValid = false;
+        // Consecutive pictures whose measured step was ~0 while the car stood still (a burnout's
+        // slip stall, see kWheelStallHoldPictures); 0 after any real step.
+        uint8_t wheelZeroSteps = 0;
     };
     struct LocalCar
     {
@@ -1193,6 +1196,11 @@ namespace motionvectors
     inline constexpr float kWheelSpinAlpha = 0.25f;
     inline constexpr float kMaxWheelSpinRadians = 70.0f * 3.14159265f / 180.0f;  // backstop above kMaxWheelCapDegrees
     inline constexpr float kMinWheelSpinRadians = 0.5f * 3.14159265f / 180.0f;
+    // A car standing still (its world origin moves less than this between pictures, 3 m/s at 60 Hz)
+    // cannot have a brake-locked wheel roll: a ~0 step there is a slip stall of the game's rendered
+    // roll, held for up to this many ~0 pictures, then decayed by (1 - alpha) per picture.
+    inline constexpr uint8_t kWheelStallHoldPictures = 4;
+    inline constexpr float kWheelRestStepMetres = 0.05f;
     // A matched previous part that turns more than this between pictures is not the same part. A
     // wheel's anti-strobe cap is 360/(2*spokes) - 1 deg/picture, from 17 deg (10 spokes) to 44 deg
     // (4 spokes). Observed on the self-matched wheel rows of the 2026-12-22 16:04 run (33,083 rows):
@@ -1496,6 +1504,7 @@ namespace motionvectors
         // the same wheel in one picture share the state of the first.
         float wheelSpin = 0.0f, wheelRawSpin = 0.0f;
         bool wheelSpinValid = false;
+        uint8_t wheelZeroSteps = 0;
         if (wheel && matched != nullptr)
         {
             const LocalPart* same = nullptr;
@@ -1510,14 +1519,39 @@ namespace motionvectors
                 wheelSpin = same->wheelSpin;
                 wheelRawSpin = same->wheelRawSpin;
                 wheelSpinValid = same->wheelSpinValid;
+                wheelZeroSteps = same->wheelZeroSteps;
             }
             else
             {
                 wheelRawSpin = RotationYRadiansBetween(local, matched->l);
-                const bool usable = matched->wheelSpinValid && matched->wheelSpinFrame + 1 == frame &&
-                    std::fabs(wheelRawSpin) < kMaxWheelSpinRadians && std::fabs(wheelRawSpin) > kMinWheelSpinRadians &&
-                    wheelRawSpin * matched->wheelSpin > 0.0f;
-                wheelSpin = usable ? matched->wheelSpin + kWheelSpinAlpha * (wheelRawSpin - matched->wheelSpin) : wheelRawSpin;
+                const float alpha = kWheelSpinAlpha;
+                const bool consecutive = matched->wheelSpinValid && matched->wheelSpinFrame + 1 == frame;
+                const bool usable = consecutive && std::fabs(wheelRawSpin) < kMaxWheelSpinRadians &&
+                    std::fabs(wheelRawSpin) > kMinWheelSpinRadians && wheelRawSpin * matched->wheelSpin > 0.0f;
+                const bool zeroStep = std::fabs(wheelRawSpin) <= kMinWheelSpinRadians && std::fabs(matched->wheelSpin) > kMinWheelSpinRadians;
+                bool stall = false;
+                if (!usable && consecutive && zeroStep)
+                {
+                    // A ~0 step while the car stands still: a stall of the game's rendered roll between
+                    // wheelspin bursts (see kWheelStallHoldPictures), hold the step, then let it decay.
+                    const Matrix& carNow = best.picture->entry.vehicles[best.vehicle].world;
+                    const float carStep = std::hypot(carNow[12] - carBefore[12], carNow[13] - carBefore[13], carNow[14] - carBefore[14]);
+                    stall = haveBefore && carStep < kWheelRestStepMetres;
+                }
+                if (usable)
+                {
+                    wheelSpin = matched->wheelSpin + alpha * (wheelRawSpin - matched->wheelSpin);
+                }
+                else if (stall)
+                {
+                    const uint8_t zeroSteps = uint8_t(std::min<int>(int(matched->wheelZeroSteps) + 1, 255));
+                    wheelSpin = zeroSteps <= kWheelStallHoldPictures ? matched->wheelSpin : matched->wheelSpin * (1.0f - alpha);
+                    wheelZeroSteps = zeroSteps;
+                }
+                else
+                {
+                    wheelSpin = wheelRawSpin;  // first sighting, gap, reversal, lock on a moving car, stop
+                }
                 wheelSpinValid = true;
             }
             if (wheelSpin != wheelRawSpin)
@@ -1532,6 +1566,7 @@ namespace motionvectors
             part.wheelRawSpin = wheelRawSpin;
             part.wheelSpinFrame = frame;
             part.wheelSpinValid = wheelSpinValid;
+            part.wheelZeroSteps = wheelZeroSteps;
             car.now.push_back(part);
         }
         if (!haveBefore)
