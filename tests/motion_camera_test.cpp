@@ -1770,6 +1770,39 @@ static void CheckWheelSpinSmoothing()
     NoteGuestSwap();
     Publish(identity, identity, { car9 }, false, {});
     assert(std::fabs(noteDraw9(803, 95.0f) - 0.0f) < 0.15f);             // 60.1 deg: beyond even the fallback, refused
+    // A 3-spoke BBS rim (all BBS styles in GLOBALB have 3 spokes; cap 59 deg/picture). The limit is
+    // 59 * 1.25 = 73.75 deg, not clamped to the 55 deg fallback, so a wheel spinning at its cap keeps
+    // its vector (the old ceiling refused every picture past 55 deg: BBS LM career log, RL 29 %, RR
+    // 34 % of motion pictures refused).
+    Vehicle car10;
+    car10.id = 87;
+    car10.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x16000, 0x16800 });
+    g_drawBuffers[0] = 0x16008;
+    car10.wheelCap = 59.0f * 3.14159265f / 180.0f;
+    auto noteDraw10 = [&](uint64_t frame, float degrees) {
+        assert(NoteDraw(frame, 0x4A4A, Multiply(wheel6(degrees), car10.world), part, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part, identity);
+    };
+    g_guestPictures.store(800);
+    Publish(identity, identity, { car10 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car10 }, false, {});
+    assert(std::fabs(noteDraw10(801, 0.0f) - 0.0f) < 0.15f);             // first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car10 }, false, {});
+    assert(std::fabs(noteDraw10(802, 59.0f) - 59.0f) < 0.15f);           // 59 deg: at the cap, accepted in one step (above the old 55 deg ceiling)
+    NoteGuestSwap();
+    Publish(identity, identity, { car10 }, false, {});
+    assert(std::fabs(noteDraw10(803, 118.0f) - 59.0f) < 0.15f);          // 59 deg again: consecutive spin, averaged
+    NoteGuestSwap();
+    Publish(identity, identity, { car10 }, false, {});
+    assert(std::fabs(noteDraw10(804, 187.5f) - 61.625f) < 0.15f);        // 69.5 deg raw: at the over-read limit, accepted; 59 + 0.25*10.5
+    NoteGuestSwap();
+    Publish(identity, identity, { car10 }, false, {});
+    assert(std::fabs(noteDraw10(805, 267.5f) - 0.0f) < 0.15f);           // 80 deg: beyond the cap's 73.75 deg limit, refused
+    NoteGuestSwap();
+    Publish(identity, identity, { car10 }, false, {});
+    assert(std::fabs(noteDraw10(806, 297.5f) - 30.0f) < 0.15f);          // 30 deg: matched again, restarts at the measured step
 }
 
 int main(int argc, char** argv)

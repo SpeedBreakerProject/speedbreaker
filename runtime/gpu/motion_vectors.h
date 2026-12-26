@@ -152,10 +152,12 @@ namespace motionvectors
         // The game's own anti-strobe roll cap for this car's wheels, radians per picture
         // (CarRenderConn::mMaxWheelRenderDeltaAngle): 360 build offset 0x3C8 of the render object,
         // written by CarRenderConn::OnLoaded (sub_824EA540, vtable slot 0x14) as
-        // DEG2RAD(360/(2*spokes) - 1) from the rim part's spoke count (or the WheelSpokeCount
-        // attribute; the constructor's default is 17 deg), and read by UpdateTires (sub_824E8D00 at
-        // 0x824E9034) to clamp the roll step. 10 spokes 17 deg, 8: 21.5, 6: 29, 5: 35, 4: 44. Zero
-        // when not read; only values in [kWheelCapMinRadians, kWheelCapMaxRadians] are used.
+        // DEG2RAD(360/(2*spokes) - 1) from the rim part's spoke count (SPOKE_COUNT attribute, or the
+        // ecar WheelSpokeCount attribute; the constructor's default is 17 deg), and read by
+        // UpdateTires (sub_824E8D00 at 0x824E9034) to clamp the roll step. Game data: aftermarket
+        // rims BBS (all styles, incl. LM) 3 spokes -> 59 deg; the other 35 styles 7 -> 24.71; 10
+        // spokes 17 deg, 8: 21.5, 6: 29, 5: 35, 4: 44, 2: 89. Zero when not read; only values in
+        // [kWheelCapMinRadians, kWheelCapMaxRadians] are used.
         float wheelCap = 0.0f;
         // The address blocks (guest physical, sorted (low, high) pairs) of the models of the parts the car is built
         // from (its CarRenderInfo's part table): a draw whose vertex buffers are in them is a part of this car, and
@@ -1226,21 +1228,24 @@ namespace motionvectors
     inline constexpr float kWheelSameHubLateralMetres = 0.04f;
     // The limit for a candidate at the same hub. The measured vector rotation over-reads the roll a
     // little and the signed Y step by up to ~16 % (player: cap 21.5 deg, vector 22.11, raw 24.92), so
-    // a 4-spoke rim at its 44 deg cap reaches ~45 deg vector rotation and ~51 deg raw Y. With the
-    // car's own cap read from the game (Vehicle::wheelCap, 2026-12-25) the limit is the cap times
-    // kWheelCapOverread (1.25: the ~16 % over-read plus margin; 8-spoke 21.5 -> 26.9 deg, 10-spoke
-    // 17 -> 21.25, 6-spoke 29 -> 36.25, 5-spoke 35 -> 43.75, 4-spoke 44 -> 55). Without a cap (not
-    // read, or outside the plausible range) it falls back to kMaxWheelCapDegrees = 55: the largest
-    // cap (4 spokes, 44 deg) at the over-read, and below the smallest false caliper match (59.9 deg;
-    // the 43.3 deg one is 0.092-0.099 m inboard and is not at the same hub, so the 30 deg limit
-    // applies to it as to every other candidate in the part match radius).
+    // a rim at its cap reaches about cap + 25 % in the two metrics. With the car's own cap read from
+    // the game (Vehicle::wheelCap, 2026-12-25) the limit is the cap times kWheelCapOverread (1.25:
+    // the over-read plus margin; 8-spoke 21.5 -> 26.9 deg, 10-spoke 17 -> 21.25, 7-spoke 24.71 ->
+    // 30.89, 6-spoke 29 -> 36.25, 5-spoke 35 -> 43.75, 4-spoke 44 -> 55, 3-spoke 59 -> 73.75). The
+    // cap is NOT clamped to a global ceiling: the game's customization data gives all BBS rims
+    // (BBS LM included) 3 spokes -> a 59 deg cap, and a wheelspin at that cap was refused on every
+    // picture by the old 55 deg ceiling (2026-12-26 careers log: RL 29 %, RR 34 % of the pictures
+    // in motion). Without a usable cap (not read, or outside the plausible range) it falls back to
+    // kMaxWheelCapDegrees = 55. The false caliper matches (43.3..165.7 deg, 0.09-0.10 m inboard)
+    // are not at the same hub: the 30 deg limit applies to them as to every other candidate in the
+    // part match radius.
     inline constexpr float kMaxWheelCapDegrees = 55.0f;
     inline constexpr float kWheelCapOverread = 1.25f;
-    // What the game's cap can be, radians: 360/(2*spokes) - 1 in degrees for 16 spokes is 10.25, for
-    // 4 spokes 44. Outside 2.9..48.7 deg the word is not a cap (zero before OnLoaded ran, or the
-    // object is not a CarRenderConn).
+    // What the game's cap can be, radians: 360/(2*spokes) - 1 in degrees, from 179 (1 spoke) and 89
+    // (2) through 59 (3, BBS), 44 (4), ... to 10.25 (16). Outside 2.9..183 deg the word is not a
+    // cap (zero before OnLoaded ran, or the object is not a CarRenderConn).
     inline constexpr float kWheelCapMinRadians = 0.05f;
-    inline constexpr float kWheelCapMaxRadians = 0.85f;
+    inline constexpr float kWheelCapMaxRadians = 3.2f;
 
     inline bool VehicleLocalMotion(uint64_t frame, uint64_t key, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
@@ -1505,9 +1510,10 @@ namespace motionvectors
         // turn is its rim's spoke count: the 30 deg limit holds for a candidate anywhere in the part
         // match radius (the inboard caliper, a re-sighting), but a candidate at the wheel's own hub
         // may turn up to the car's own anti-strobe cap as the game applies it (Vehicle::wheelCap,
-        // read from its CarRenderConn) times the metric's over-read; without that cap, the largest
-        // cap + over-read (kMaxWheelCapDegrees = 55), or a genuine 5- or 4-spoke wheel at its cap was
-        // refused every picture it saturated and its vector dropped out.
+        // read from its CarRenderConn) times the metric's over-read; without that cap, the 55 deg
+        // fallback. The cap is not clamped to a ceiling (the BBS rims' 59 deg cap needs 73.75 deg
+        // with the over-read), or a wheel at its cap was refused every picture it saturated and its
+        // vector dropped out.
         if (wheel && matched != nullptr)
         {
             const bool sameHub = std::fabs(local[13] - matched->l[13]) < kWheelSameHubLateralMetres;
@@ -1516,7 +1522,7 @@ namespace motionvectors
             {
                 const float cap = best.picture->entry.vehicles[best.vehicle].wheelCap;
                 limitDegrees = cap >= kWheelCapMinRadians && cap <= kWheelCapMaxRadians ?
-                    std::min(cap * 57.2957795f * kWheelCapOverread, kMaxWheelCapDegrees) : kMaxWheelCapDegrees;
+                    cap * 57.2957795f * kWheelCapOverread : kMaxWheelCapDegrees;
             }
             if (RotationDegreesBetween(local, matched->l) > limitDegrees ||
                 std::fabs(RotationYRadiansBetween(local, matched->l)) > limitDegrees * 3.14159265f / 180.0f)
