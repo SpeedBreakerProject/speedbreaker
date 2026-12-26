@@ -957,6 +957,9 @@ namespace motionvectors
         // Consecutive pictures whose measured step was ~0 while the car stood still (a burnout's
         // slip stall, see kWheelStallHoldPictures); 0 after any real step.
         uint8_t wheelZeroSteps = 0;
+        // An owned wheel-shaped draw of its car, even when its match was refused this picture; a rim
+        // LOD key switch carries from such a part's place (fresh step) as well as from a matched wheel.
+        bool wheelDraw = false;
     };
     struct LocalCar
     {
@@ -1555,7 +1558,7 @@ namespace motionvectors
             float nearestHub = 0.12f;
             for (const LocalPart& p : car.before)
             {
-                if (p.key == key || !p.wheelSpinValid || !WheelLikeHub(p.l))
+                if (p.key == key || !p.wheelDraw || !WheelLikeHub(p.l))
                     continue;
                 if (std::fabs(local[13] - p.l[13]) >= kWheelSameHubLateralMetres)
                     continue;
@@ -1649,6 +1652,7 @@ namespace motionvectors
             part.wheelSpinFrame = frame;
             part.wheelSpinValid = wheelSpinValid;
             part.wheelZeroSteps = wheelZeroSteps;
+            part.wheelDraw = wheel;
             car.now.push_back(part);
         }
         if (!haveBefore)

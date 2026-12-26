@@ -1869,6 +1869,41 @@ static void CheckWheelSpinSmoothing()
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
     assert(std::fabs(noteDraw11(822, 0x4D4D, 280.0f, 0.76f, 0.42f) - 20.0f) < 0.15f); // 20 deg: matched itself
+    // A rim key switch right after a refused step (the wheel's previous key was refused by the
+    // guard: career/quick-race log 2026-12-26 14:57 pic 2398 a8efde90, where pic 2397 was a refusal
+    // and the new rim keys had no valid spin state to carry). The refused wheel draw's place is
+    // still carried: the step is fresh and measured from the previous key's pose, so the rim turns
+    // its real step on the switch picture instead of falling back to the car's rigid motion.
+    Vehicle car12;
+    car12.id = 89;
+    car12.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x18000, 0x18800 });
+    g_drawBuffers[0] = 0x18008;
+    car12.wheelCap = 21.5f * 3.14159265f / 180.0f;
+    Matrix part12;
+    auto noteDraw12 = [&](uint64_t frame, uint64_t key, float degrees) {
+        assert(NoteDraw(frame, key, Multiply(wheel6(degrees), car12.world), part12, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part12, identity);
+    };
+    g_guestPictures.store(830);
+    Publish(identity, identity, { car12 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car12 }, false, {});
+    assert(std::fabs(noteDraw12(831, 0x5151, 0.0f) - 0.0f) < 0.15f);    // first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car12 }, false, {});
+    assert(std::fabs(noteDraw12(832, 0x5151, 20.0f) - 20.0f) < 0.15f);  // 20 deg: starts the average
+    NoteGuestSwap();
+    Publish(identity, identity, { car12 }, false, {});
+    assert(std::fabs(noteDraw12(833, 0x5151, 40.0f) - 20.0f) < 0.15f);  // 20 deg: averaged
+    NoteGuestSwap();
+    Publish(identity, identity, { car12 }, false, {});
+    assert(std::fabs(noteDraw12(834, 0x5151, 100.0f) - 0.0f) < 0.15f);  // 60 deg: refused, wheel state invalid
+    NoteGuestSwap();
+    Publish(identity, identity, { car12 }, false, {});
+    assert(std::fabs(noteDraw12(835, 0x5252, 120.0f) - 20.0f) < 0.15f); // key B switch: carried fresh from key A's refused pose, raw 20 deg
+    NoteGuestSwap();
+    Publish(identity, identity, { car12 }, false, {});
+    assert(std::fabs(noteDraw12(836, 0x5252, 140.0f) - 20.0f) < 0.15f); // 20 deg: matched key B itself, averaged
 }
 
 int main(int argc, char** argv)
