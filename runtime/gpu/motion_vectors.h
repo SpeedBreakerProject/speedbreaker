@@ -563,6 +563,10 @@ namespace motionvectors
         Matrix inverseViewProjection = Identity();
         bool valid = false;
         std::vector<VehicleTransform> vehicles;
+        // The union of every listed vehicle's part-table ranges (Vehicle::buffers), as sorted, merged
+        // (low, high) pairs: the buffers any listed car owns. Built with the snapshot (MergeOwnedRanges),
+        // so AnyCarOwnsDraw asks one range table instead of every car's.
+        std::vector<uint32_t> owned;
     };
 
     struct PictureCache
@@ -580,6 +584,35 @@ namespace motionvectors
             return p.entry.picture == picture ? &p : nullptr;
         }
     };
+
+    // Fills a snapshot's `owned` from its vehicles' part tables: every range of every listed car,
+    // sorted by address and merged (overlapping or touching ranges become one).
+    inline void MergeOwnedRanges(PictureSnapshot& p)
+    {
+        p.owned.clear();
+        std::vector<uint64_t> all;
+        for (const Vehicle& v : p.entry.vehicles)
+        {
+            if (!v.buffers)
+                continue;
+            const std::vector<uint32_t>& r = *v.buffers;
+            for (size_t k = 0; k + 1 < r.size(); k += 2)
+                if (r[k] < r[k + 1])
+                    all.push_back((uint64_t(r[k]) << 32) | r[k + 1]);
+        }
+        std::sort(all.begin(), all.end());
+        for (const uint64_t range : all)
+        {
+            const uint32_t low = uint32_t(range >> 32), high = uint32_t(range);
+            if (!p.owned.empty() && low <= p.owned.back())
+                p.owned.back() = std::max(p.owned.back(), high);
+            else
+            {
+                p.owned.push_back(low);
+                p.owned.push_back(high);
+            }
+        }
+    }
 
     // Command processor only: take one coherent snapshot for a draw, copying only pictures
     // republished since the last draw. Inverses and axis lengths are computed once per serial,
@@ -615,6 +648,7 @@ namespace motionvectors
                 {
                     p.entry.picture = ~0ull;
                     p.valid = false;
+                    p.owned.clear();
                 }
                 else if (p.entry.picture != picture || p.entry.serial != e.serial)
                 {
@@ -636,6 +670,7 @@ namespace motionvectors
                 for (int a = 0; a < 3; a++)
                     v.axisLengths[a] = std::max(std::hypot(world[a * 4], world[a * 4 + 1], world[a * 4 + 2]), 1e-4f);
             }
+            MergeOwnedRanges(p);
         }
         cache.frame = frame;
         cache.publish = publish;
@@ -953,29 +988,35 @@ namespace motionvectors
     // table is known only owns the draws that use one of its buffers.
     inline uint32_t g_drawBuffers[10];
     inline int g_drawBufferCount = 0;
+    // (low, high) pairs of address blocks, sorted and not overlapping: the last range that starts at or
+    // before the address is the only one that can hold it.
+    inline bool InRanges(const std::vector<uint32_t>& r, uint32_t addr)
+    {
+        size_t lo = 0, hi = r.size() / 2;
+        while (lo < hi)
+        {
+            const size_t mid = (lo + hi) / 2;
+            if (r[mid * 2] <= addr)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo && addr < r[(lo - 1) * 2 + 1];
+    }
+    inline bool AnyDrawBufferInRanges(const std::vector<uint32_t>& r)
+    {
+        for (int i = 0; i < g_drawBufferCount; i++)
+            if (InRanges(r, g_drawBuffers[i]))
+                return true;
+        return false;
+    }
     // 1: the car's table is known and the draw uses one of its buffers; 0: known and it does not; -1: no table.
     // The table is (low, high) pairs of the blocks the car's solids occupy, sorted and not overlapping.
     inline int CarOwnsDraw(const Vehicle& v)
     {
         if (!v.buffers || v.buffers->empty())
             return -1;
-        const std::vector<uint32_t>& r = *v.buffers;
-        for (int i = 0; i < g_drawBufferCount; i++)
-        {
-            // The last range that starts at or before the address.
-            size_t lo = 0, hi = r.size() / 2;
-            while (lo < hi)
-            {
-                const size_t mid = (lo + hi) / 2;
-                if (r[mid * 2] <= g_drawBuffers[i])
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            if (lo && g_drawBuffers[i] < r[(lo - 1) * 2 + 1])
-                return 1;
-        }
-        return 0;
+        return AnyDrawBufferInRanges(*v.buffers) ? 1 : 0;
     }
 
     // A car's step between two pictures, as the list's own matrices give it: the car's rigid motion, so
@@ -1172,6 +1213,9 @@ namespace motionvectors
             if (!p || !p->valid)
                 continue;
             const Matrix w = Multiply(clip, p->inverseViewProjection);
+            // Whether any car of this picture owns one of the draw's buffers (its merged part tables):
+            // when none does no car can return 1, and only whether it has a table matters.
+            const bool pictureOwns = AnyDrawBufferInRanges(p->owned);
             for (size_t i = 0; i < p->entry.vehicles.size(); i++)
             {
                 const Vehicle& v = p->entry.vehicles[i];
@@ -1182,7 +1226,7 @@ namespace motionvectors
                 if (!(d < 8.0f))
                     continue;
                 // A car whose part table is known owns only the draws that use its parts' buffers.
-                const int owns = CarOwnsDraw(v);
+                const int owns = (!v.buffers || v.buffers->empty()) ? -1 : pictureOwns ? CarOwnsDraw(v) : 0;
                 if (!(d < (owns == 1 ? 8.0f : 4.0f)))
                     continue;
                 int at = candidateCount;
@@ -1434,10 +1478,9 @@ namespace motionvectors
         const PictureSnapshot* p = pictures.Find(frame);
         if (!p)
             return false;
-        for (const Vehicle& v : p->entry.vehicles)
-            if (CarOwnsDraw(v) == 1)
-                return true;
-        return false;
+        // The picture's merged part tables (PictureSnapshot::owned): the same answer as CarOwnsDraw
+        // over the listed cars, with one binary search per buffer instead of one per car and buffer.
+        return AnyDrawBufferInRanges(p->owned);
     }
 
     // The HUD's GPS direction arrow: the game's Gps::Render (sub_8211D510) draws its own model

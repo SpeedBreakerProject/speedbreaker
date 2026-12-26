@@ -483,6 +483,63 @@ static void CheckVehicleSnapshots()
     }
 }
 
+// AnyCarOwnsDraw asks the picture's merged part tables (PictureSnapshot::owned): the union of
+// every listed car's ranges, overlapping and touching ones merged, rebuilt with the snapshot.
+static void CheckMergedOwnership()
+{
+    using namespace motionvectors;
+    const Matrix identity = Identity();
+    Vehicle a, b, c, noTable;
+    a.id = 81;
+    a.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x5000, 0x6000, 0x8000, 0x9000 });
+    a.world[12] = 10.0f;
+    b.id = 82;
+    b.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x5800, 0x9000, 0xA000, 0xA100 });
+    b.world[12] = -10.0f;
+    c.id = 84;
+    c.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x6000, 0x7000 });
+    c.world[12] = 30.0f;
+    noTable.id = 83;
+    noTable.world[12] = 20.0f;
+    g_guestPictures.store(800);
+    // Union: [0x5000, 0x9000) (a, b and c together) and [0xA000, 0xA100).
+    Publish(identity, identity, { a, b, c, noTable }, false, {});
+    const PictureCache& merged = LookupPictures(800);
+    g_drawBufferCount = 2;
+    g_drawBuffers[0] = 0x4FFC;
+    g_drawBuffers[1] = 0x9000;  // past the end of the merged range
+    assert(!AnyCarOwnsDraw(800, merged));
+    g_drawBuffers[0] = 0x6000;  // the high end of a's first range, which only b and c own
+    g_drawBuffers[1] = 0xA100;
+    assert(AnyCarOwnsDraw(800, merged));
+    g_drawBuffers[0] = 0xA100;  // one past the end of the last range
+    g_drawBuffers[1] = 0x9FFC;  // the gap between [0x5000, 0x9000) and [0xA000, 0xA100)
+    assert(!AnyCarOwnsDraw(800, merged));
+    g_drawBuffers[0] = 0xA0FC;
+    assert(AnyCarOwnsDraw(800, merged));
+    g_drawBuffers[0] = 0x6FFC;  // c's range, touching a's
+    assert(AnyCarOwnsDraw(800, merged));
+    // A republished picture rebuilds the merged table.
+    b.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xC000, 0xC100 });
+    Publish(identity, identity, { a, b, c, noTable }, false, {});
+    LookupPictures(800);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0xA0FC;
+    assert(!AnyCarOwnsDraw(800, merged));
+    g_drawBuffers[0] = 0x5004;
+    assert(AnyCarOwnsDraw(800, merged));
+    g_drawBuffers[0] = 0xC080;
+    assert(AnyCarOwnsDraw(800, merged));
+    // A picture whose ring slot is reused is gone from the cache, and owns nothing.
+    g_guestPictures.store(816);
+    Publish(identity, identity, {}, false, {});
+    LookupPictures(816);
+    assert(!merged.Find(800));
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x5004;
+    assert(!AnyCarOwnsDraw(800, merged));
+}
+
 static void CheckIndependentViews()
 {
     using namespace motionvectors;
@@ -1540,6 +1597,7 @@ int main(int argc, char** argv)
     assert(constants[18] == 31.5f);
 
     CheckVehicleSnapshots();
+    CheckMergedOwnership();
     CheckWheelSpinSmoothing();
     CheckPauseMenuSignals();
     CheckSkeletalHistory();
