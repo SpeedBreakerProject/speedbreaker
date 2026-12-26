@@ -313,6 +313,8 @@ sb_test(repeats_test)
 sb_test(refresh_notice_test SOURCES ${RT}/video/refresh_fit.cpp ${SB_SETTINGS_SOURCES}
     ARGS ${CMAKE_CURRENT_BINARY_DIR}/refresh_notice_scratch)
 target_link_libraries(refresh_notice_test PRIVATE ${SB_SETTINGS_LIBS})
+# Settings > Input > Vibration Strength (hid/rumble_strength.h): the motors' share.
+sb_test(rumble_strength_test)
 # The one-time note that an Xbox controller by USB on a Mac takes no rumble
 # (hid/rumble_note.h): a wired Xbox pad on a Mac gets it once, a DualSense
 # wired, an Xbox pad over Bluetooth and other platforms never; the dismissal

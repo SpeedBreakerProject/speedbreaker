@@ -7,6 +7,7 @@
 #include "last_pad.h"
 #include "player_slots.h"
 #include "rumble_note.h"
+#include "rumble_strength.h"
 #include "wheel.h"
 #include <cpu/guest_time.h>
 #include <game/split_screen.h>
@@ -56,6 +57,8 @@ namespace
     uint32_t s_packet = 0;
     uint16_t s_rumbleLow = 0, s_rumbleHigh = 0;
     bool s_rumbleDirty = false;
+    // Test Vibration's pulse runs until then (SDL ticks, ms; main thread).
+    uint64_t s_testUntil = 0;
 
     SDL_Gamepad* s_gamepad = nullptr;
     std::atomic<bool> s_blocked{ false };
@@ -742,6 +745,7 @@ namespace
     // the rumble the game asks for, the rumble note judged for it.
     void BecomePlayerOne(SDL_Gamepad* g, const char* why)
     {
+        s_testUntil = 0;  // A test belongs to the pad that started it.
         s_gamepad = g;
         // What it can do: a pad without motors takes rumble and ignores it.
         SDL_PropertiesID props = SDL_GetGamepadProperties(g);
@@ -1030,7 +1034,7 @@ namespace
     // game's own predicate, hid/player_slots.h), the other controllers as
     // XInput users 1-3, and their rumble. Outside split screen nothing is
     // open and this returns at once: single player is v0.1.7's.
-    void UpdateOtherPlayers(bool blocked, bool menuClosed, float deadzone, float triggerDeadzone, bool vibration,
+    void UpdateOtherPlayers(bool blocked, bool menuClosed, float deadzone, float triggerDeadzone, bool vibration, int strength,
         bool vibrationChanged, const std::string padTaken[hid::PlayerSlots::kUsers])
     {
         constexpr int kUsers = hid::PlayerSlots::kUsers;
@@ -1178,7 +1182,8 @@ namespace
         for (OtherPad& o : s_others)
             if (o.user && dirty[o.user])
             {
-                const uint16_t l = vibration ? low[o.user] : 0, h = vibration ? high[o.user] : 0;
+                const uint16_t l = vibration ? ::hid::rumble::Scale(low[o.user], strength) : 0;
+                const uint16_t h = vibration ? ::hid::rumble::Scale(high[o.user], strength) : 0;
                 if (s_virtualOnly)
                 {
                     static uint64_t logged[kUsers] = { ~0ull, ~0ull, ~0ull, ~0ull };
@@ -1240,6 +1245,7 @@ namespace hid
         {
             SDL_CloseGamepad(s_gamepad);
             s_gamepad = nullptr;
+            s_testUntil = 0;
             s_lastPad.Remove(e.gdevice.which);
             fprintf(stderr, "[input] gamepad removed\n");
             OpenFirstGamepad();  // (another one pressed last, if there is one: player 1's now)
@@ -1309,6 +1315,23 @@ namespace hid
         s_rumbleDirty = true;
         for (OtherUser& ou : s_users)
             ou.rumbleDirty = true;
+    }
+
+    bool TestingVibration()
+    {
+        return SDL_GetTicks() < s_testUntil;
+    }
+
+    bool TestVibration()
+    {
+        // An active pulse already has a deadline on the controller. A
+        // second press must not extend only the menu's countdown.
+        if (!s_gamepad || !settings::GetBool(settings::Id::Vibration) || TestingVibration())
+            return false;
+        s_testUntil = SDL_GetTicks() + ::hid::rumble::kTestMs;
+        fprintf(stderr, "[input] Test Vibration: %s at %d%%\n", SDL_GetGamepadName(s_gamepad),
+            int(settings::GetValue(settings::Id::VibrationStrength)));
+        return true;
     }
 
     double SecondsSinceInput()
@@ -1501,13 +1524,28 @@ namespace hid
             high = s_rumbleHigh;
         }
         static bool vibration = true;
+        static int strength = 100;
         bool vibrationChanged = false;
         if (bool on = settings::GetBool(settings::Id::Vibration); on != vibration)
         {
             vibration = on;
+            if (!on)
+                s_testUntil = 0;
             rumble = true;  // stop (or restart) a rumble under way
             vibrationChanged = true;
         }
+        // Vibration Strength: a rumble under way takes the new share now.
+        if (int percent = int(settings::GetValue(settings::Id::VibrationStrength)); percent != strength)
+        {
+            strength = percent;
+            rumble = true;
+            vibrationChanged = true;
+        }
+        // Test Vibration: its pulse, then the game's request back.
+        static uint64_t activeUntil = 0;
+        const uint64_t ticks = SDL_GetTicks();
+        if (::hid::rumble::UpdateTest(ticks, s_testUntil, activeUntil))
+            rumble = true;
         if (rumble && s_vpads[0].joystick)
         {
             // What the game asked for and what the controller gets, on
@@ -1515,18 +1553,26 @@ namespace hid
             // changes its request every frame, which would be a line a frame
             // in a player's last-run.log (speedbreaker.sh sets NFSMW_INPUT_LOG).
             static uint64_t logged = ~0ull;
-            uint64_t now = uint64_t(low) << 17 | uint64_t(high) << 1 | (vibration ? 1u : 0u);
+            uint64_t now = uint64_t(low) << 17 | uint64_t(high) << 1 | (vibration ? 1u : 0u) | uint64_t(strength) << 34;
             if (now != logged)
             {
                 logged = now;
-                fprintf(stderr, "[input] rumble: game low %u, high %u; Vibration %s%s\n", unsigned(low), unsigned(high),
-                    vibration ? "on" : "off (the controller gets 0)", s_gamepad ? "" : "; no controller");
+                fprintf(stderr, "[input] rumble: game low %u, high %u; Vibration %s, strength %d%%%s\n", unsigned(low), unsigned(high),
+                    vibration ? "on" : "off (the controller gets 0)", strength, s_gamepad ? "" : "; no controller");
             }
         }
         MaybeRumbleNote(vibration);
         if (!vibration)
             low = high = 0;
-        if (rumble && s_gamepad && !SDL_RumbleGamepad(s_gamepad, low, high, low || high ? 5000 : 0))
+        uint16_t padLow = ::hid::rumble::Scale(low, strength), padHigh = ::hid::rumble::Scale(high, strength);
+        uint32_t duration = padLow || padHigh ? 5000 : 0;
+        if (activeUntil && vibration)
+        {
+            padLow = ::hid::rumble::Scale(::hid::rumble::kTestLow, strength);
+            padHigh = ::hid::rumble::Scale(::hid::rumble::kTestHigh, strength);
+            duration = uint32_t(activeUntil - ticks);
+        }
+        if (rumble && s_gamepad && !SDL_RumbleGamepad(s_gamepad, padLow, padHigh, duration))
         {
             // A pad that says it has motors but refuses them: once per session, with SDL's reason.
             static bool told = false;
@@ -1542,7 +1588,7 @@ namespace hid
         wheel::Rumble(low, high, vibration);
         wheel::Update();
 
-        UpdateOtherPlayers(blocked, menuClosed, deadzone, triggerDeadzone, vibration, vibrationChanged, padTaken);
+        UpdateOtherPlayers(blocked, menuClosed, deadzone, triggerDeadzone, vibration, strength, vibrationChanged, padTaken);
     }
 
     Sources PlayerOneSources()

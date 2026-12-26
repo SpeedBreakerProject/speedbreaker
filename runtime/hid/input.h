@@ -39,6 +39,10 @@
 //     own steering curve reaches the left stick, its pedals the triggers
 //     and its paddles the right stick, so the stick deadzone above is not
 //     applied to it. Its force feedback takes the rumble the game asks for.
+//   - Rumble: the game's two motors (XamInputSetState), times Settings >
+//     Input > Vibration Strength (hid/rumble_strength.h), on every player's
+//     controller; nothing while Vibration is off. A wheel's force feedback
+//     has its own strength (Settings > Wheel) and takes the game's as asked.
 //   - NFSMW_INPUT_SCRIPT="12:START,15.5:A,30-90/4:DOWN,100~160:RT": taps
 //     (150 ms) at seconds since launch, taps every `step` seconds over a
 //     range, or inputs held over a range; RT/LT (triggers) and LL/LR/LU/LD
@@ -99,6 +103,13 @@ namespace hid
     // stops any rumble, Resume sends the game's last request again.
     void Suspend();
     void Resume();
+    // Main thread: Settings > Input > Test Vibration. Player 1's controller
+    // rumbles as a hard knock would (hid/rumble_strength.h) at the Vibration
+    // Strength set, for under a second, then takes the game's request back.
+    // False if a test is running, Vibration is off or there is no controller.
+    bool TestVibration();
+    // Main thread: its pulse is under way (the row reads "Rumbling...").
+    bool TestingVibration();
     // The calling thread's last read of player 1's state (XamInputGetState,
     // user 0): which of it the keyboard or a wheel held (hid/input_sources.h;
     // game/controller_split.h). Nothing read yet: all the controller's.

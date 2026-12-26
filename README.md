@@ -569,8 +569,10 @@ surround channels play on both the side and the rear pair, each a little quieter
 stays the same. It changes nothing on outputs that aren't 7.1, and the line under the setting
 says whether yours is.
 
-**Input:** Stick Deadzone (8%; raise it if the car steers by itself), Trigger Deadzone (2%), and
-Vibration (On).
+**Input:** Stick Deadzone (8%; raise it if the car steers by itself), Trigger Deadzone (2%),
+Vibration (On), Vibration Strength (100%, down to 10%: both motors at that share of what the game
+asks for, on every player's controller; dimmed while Vibration is off) and Test Vibration (A rumbles
+the controller as a hard knock would, at that strength).
 
 **Wheel** (experimental; shown while a steering wheel is plugged in): Steering Wheel (On; Off
 lets a controller or the keyboard play while the wheel stays plugged in), Steering Range (360

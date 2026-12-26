@@ -78,6 +78,7 @@ namespace settings
         StickDeadzone,
         TriggerDeadzone,
         Vibration,
+        VibrationStrength,  // hid/input.cpp: both motors scaled; inactive while Vibration is off
         // Wheel (the [wheel] table): a USB steering wheel as the pad
         // (hid/wheel_map.h). The page shows itself only while one is
         // connected; the four axis options are hidden, and hold what
