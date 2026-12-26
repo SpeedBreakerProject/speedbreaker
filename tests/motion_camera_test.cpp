@@ -1803,6 +1803,62 @@ static void CheckWheelSpinSmoothing()
     NoteGuestSwap();
     Publish(identity, identity, { car10 }, false, {});
     assert(std::fabs(noteDraw10(806, 297.5f) - 30.0f) < 0.15f);          // 30 deg: matched again, restarts at the measured step
+    // A rim LOD switch changes the rim's mesh keys between two pictures (career log 2026-12-26
+    // 1046->1047: five rim keys swapped, the tyre key stayed). The new key has no same-key part in
+    // the previous picture; its spin state (filtered step, frame, validity) is carried from the
+    // wheel-like part at the same hub with another key, so the rim keeps its vector on the switch
+    // picture instead of falling back to the car's rigid motion for one frame. A step beyond the
+    // same-hub limit does not carry, and neither does a part at another hub (the 0.10 m inboard
+    // caliper).
+    Vehicle car11;
+    car11.id = 88;
+    car11.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x17000, 0x17800 });
+    g_drawBuffers[0] = 0x17008;
+    car11.wheelCap = 21.5f * 3.14159265f / 180.0f;
+    auto hub11 = [](float degrees, float y) {
+        Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
+        l[12] = 1.3f;
+        l[13] = y;
+        l[14] = 0.35f;
+        return l;
+    };
+    Matrix part11;
+    auto noteDraw11 = [&](uint64_t frame, uint64_t key, float degrees, float y) {
+        assert(NoteDraw(frame, key, Multiply(hub11(degrees, y), car11.world), part11, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(part11, identity);
+    };
+    g_guestPictures.store(810);
+    Publish(identity, identity, { car11 }, false, {});
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(811, 0x4B4B, 0.0f, 0.86f) - 0.0f) < 0.15f);    // key A first sighting
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(812, 0x4B4B, 20.0f, 0.86f) - 20.0f) < 0.15f);  // 20 deg: starts the average (previous step 0)
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(813, 0x4B4B, 40.0f, 0.86f) - 20.0f) < 0.15f);  // 20 deg: averaged
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(814, 0x4B4B, 60.0f, 0.86f) - 20.0f) < 0.15f);  // 20 deg: averaged
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(815, 0x4C4C, 80.0f, 0.86f) - 20.0f) < 0.15f);  // key B (LOD switch): carried from key A's 60 deg, not 0
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(816, 0x4C4C, 100.0f, 0.86f) - 20.0f) < 0.15f); // 20 deg: matched key B itself
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(817, 0x4D4D, 180.0f, 0.86f) - 0.0f) < 0.15f);  // key C 80 deg on from B: beyond the 26.875 deg limit, not carried
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(818, 0x4D4D, 200.0f, 0.86f) - 20.0f) < 0.15f); // 20 deg: matched key C itself, starts the average
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(819, 0x4E4E, 220.0f, 0.76f) - 0.0f) < 0.15f);  // 0.10 m inboard at the same angle: not carried
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(820, 0x4E4E, 240.0f, 0.76f) - 20.0f) < 0.15f); // 20 deg: matched itself
 }
 
 int main(int argc, char** argv)

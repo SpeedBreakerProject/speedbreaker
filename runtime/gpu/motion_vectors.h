@@ -1476,10 +1476,13 @@ namespace motionvectors
         Matrix localBefore = local;
         float nearest = kPartMatch;
         const LocalPart* matched = nullptr;
+        bool sameKeyInBefore = false;
         for (const LocalPart& p : car.before)
             if (p.key == key)
             {
                 const float d = std::hypot(local[12] - p.l[12], local[13] - p.l[13], local[14] - p.l[14]);
+                if (d < kPartMatch)
+                    sameKeyInBefore = true;
                 if (d < nearest)
                 {
                     nearest = d;
@@ -1493,6 +1496,7 @@ namespace motionvectors
         // back: like a first sighting it keeps the car's rigid motion for this picture and matches itself
         // from the next one.
         const bool wheel = WheelLikeHub(local);
+        bool earlierReappearance = false;
         if (wheel)
             for (const LocalPart& p : car.earlier)
                 if (p.key == key)
@@ -1502,9 +1506,15 @@ namespace motionvectors
                     {
                         matched = nullptr;
                         localBefore = local;
+                        earlierReappearance = true;
                         break;
                     }
                 }
+        const auto sameHubLimitDegrees = [&]() {
+            const float cap = best.picture->entry.vehicles[best.vehicle].wheelCap;
+            return cap >= kWheelCapMinRadians && cap <= kWheelCapMaxRadians ?
+                cap * 57.2957795f * kWheelCapOverread : kMaxWheelCapDegrees;
+        };
         // A matched candidate that turns further than a wheel can between pictures is not the same
         // part, and the draw keeps the car's rigid motion like a first sighting. How far a wheel can
         // turn is its rim's spoke count: the 30 deg limit holds for a candidate anywhere in the part
@@ -1519,11 +1529,7 @@ namespace motionvectors
             const bool sameHub = std::fabs(local[13] - matched->l[13]) < kWheelSameHubLateralMetres;
             float limitDegrees = kMaxWheelMatchDegrees;
             if (sameHub)
-            {
-                const float cap = best.picture->entry.vehicles[best.vehicle].wheelCap;
-                limitDegrees = cap >= kWheelCapMinRadians && cap <= kWheelCapMaxRadians ?
-                    cap * 57.2957795f * kWheelCapOverread : kMaxWheelCapDegrees;
-            }
+                limitDegrees = sameHubLimitDegrees();
             if (RotationDegreesBetween(local, matched->l) > limitDegrees ||
                 std::fabs(RotationYRadiansBetween(local, matched->l)) > limitDegrees * 3.14159265f / 180.0f)
             {
@@ -1531,15 +1537,45 @@ namespace motionvectors
                 localBefore = local;
             }
         }
-        // A wheel's vector carries its roll between pictures; average that step over pictures so the
-        // game's spin flapping (kWheelSpinAlpha) does not flip the wheel's vector. Only the rotation
-        // is replaced: the previous hub place (hop, compression) and steering stay. Several draws of
-        // the same wheel in one picture share the state of the first.
+        // A rim's mesh key changes when the game switches its LOD (the career log swaps five rim keys
+        // at the same hub between two pictures; the tyre key stays). The new key has no same-key part
+        // in the previous picture, so without carrying the wheel's spin state the rim falls back to
+        // the car's rigid motion for one picture (a car-coloured flash) and restarts its average.
+        // Carry the state from the wheel-like part at the same hub in the previous picture (any other
+        // key), with the same-hub rotation limit; a same-key match (accepted or refused), an
+        // `earlier` reappearance (the inboard caliper) or an implausible step does not carry.
+        const LocalPart* carried = nullptr;
+        if (wheel && matched == nullptr && !sameKeyInBefore && !earlierReappearance && haveBefore)
+        {
+            const float limitDegrees = sameHubLimitDegrees();
+            float nearestHub = 0.05f;
+            for (const LocalPart& p : car.before)
+            {
+                if (p.key == key || !p.wheelSpinValid || !WheelLikeHub(p.l))
+                    continue;
+                if (std::fabs(local[13] - p.l[13]) >= kWheelSameHubLateralMetres)
+                    continue;
+                const float d = std::hypot(local[12] - p.l[12], local[13] - p.l[13], local[14] - p.l[14]);
+                if (d >= nearestHub)
+                    continue;
+                if (RotationDegreesBetween(local, p.l) > limitDegrees ||
+                    std::fabs(RotationYRadiansBetween(local, p.l)) > limitDegrees * 3.14159265f / 180.0f)
+                    continue;
+                nearestHub = d;
+                carried = &p;
+            }
+        }
+        // A wheel's vector carries its roll between pictures (the rotation of its local matrix about
+        // the car's lateral axis). Average that step over pictures so the game's spin flapping
+        // (kWheelSpinAlpha) does not flip the wheel's vector; only the rotation is replaced, the
+        // previous hub place (hop, compression) stays. Several draws of the same wheel in one picture
+        // share the state of the first.
         float wheelSpin = 0.0f, wheelRawSpin = 0.0f;
         bool wheelSpinValid = false;
         uint8_t wheelZeroSteps = 0;
-        if (wheel && matched != nullptr)
+        if (wheel && (matched != nullptr || carried != nullptr))
         {
+            const LocalPart* source = matched != nullptr ? matched : carried;
             const LocalPart* same = nullptr;
             for (const LocalPart& p : car.now)
                 if (p.key == key && std::hypot(local[12] - p.l[12], local[13] - p.l[13], local[14] - p.l[14]) < 0.05f)
@@ -1556,12 +1592,12 @@ namespace motionvectors
             }
             else
             {
-                wheelRawSpin = RotationYRadiansBetween(local, matched->l);
+                wheelRawSpin = RotationYRadiansBetween(local, source->l);
                 const float alpha = kWheelSpinAlpha;
-                const bool consecutive = matched->wheelSpinValid && matched->wheelSpinFrame + 1 == frame;
+                const bool consecutive = source->wheelSpinValid && source->wheelSpinFrame + 1 == frame;
                 const bool usable = consecutive && std::fabs(wheelRawSpin) < kMaxWheelSpinRadians &&
-                    std::fabs(wheelRawSpin) > kMinWheelSpinRadians && wheelRawSpin * matched->wheelSpin > 0.0f;
-                const bool zeroStep = std::fabs(wheelRawSpin) <= kMinWheelSpinRadians && std::fabs(matched->wheelSpin) > kMinWheelSpinRadians;
+                    std::fabs(wheelRawSpin) > kMinWheelSpinRadians && wheelRawSpin * source->wheelSpin > 0.0f;
+                const bool zeroStep = std::fabs(wheelRawSpin) <= kMinWheelSpinRadians && std::fabs(source->wheelSpin) > kMinWheelSpinRadians;
                 bool stall = false;
                 if (!usable && consecutive && zeroStep)
                 {
@@ -1573,12 +1609,12 @@ namespace motionvectors
                 }
                 if (usable)
                 {
-                    wheelSpin = matched->wheelSpin + alpha * (wheelRawSpin - matched->wheelSpin);
+                    wheelSpin = source->wheelSpin + alpha * (wheelRawSpin - source->wheelSpin);
                 }
                 else if (stall)
                 {
-                    const uint8_t zeroSteps = uint8_t(std::min<int>(int(matched->wheelZeroSteps) + 1, 255));
-                    wheelSpin = zeroSteps <= kWheelStallHoldPictures ? matched->wheelSpin : matched->wheelSpin * (1.0f - alpha);
+                    const uint8_t zeroSteps = uint8_t(std::min<int>(int(source->wheelZeroSteps) + 1, 255));
+                    wheelSpin = zeroSteps <= kWheelStallHoldPictures ? source->wheelSpin : source->wheelSpin * (1.0f - alpha);
                     wheelZeroSteps = zeroSteps;
                 }
                 else
@@ -1587,8 +1623,17 @@ namespace motionvectors
                 }
                 wheelSpinValid = true;
             }
-            if (wheelSpin != wheelRawSpin)
-                localBefore = Multiply(RotationY(wheelRawSpin - wheelSpin), localBefore);
+            if (matched != nullptr)
+            {
+                if (wheelSpin != wheelRawSpin)
+                    localBefore = Multiply(RotationY(wheelRawSpin - wheelSpin), localBefore);
+            }
+            else
+            {
+                // Across a key change the old part's matrix belongs to another mesh: turn this part's
+                // own pose back by the smoothed spin instead.
+                localBefore = Multiply(RotationY(-wheelSpin), local);
+            }
         }
         if (car.now.size() < 256)
         {
