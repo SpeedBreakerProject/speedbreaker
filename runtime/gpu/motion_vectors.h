@@ -1549,14 +1549,14 @@ namespace motionvectors
         Matrix beforeClip{};        // arrow world before * that picture's view-projection
     };
 
-    // Is the draw with this clip matrix the arrow, and if so, where its pixels were in the
-    // picture before. Every candidate draw in the velocity pass asks (cars, smackables, props), so
-    // the record is looked up once per picture into a per-view cache; a draw only compares its
-    // clip matrix against the cached expectation (first entry out on a mismatch).
-    inline bool ArrowMotion(uint64_t frame, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
+    // The arrow's record for this picture and view (the per-view cache, refreshed when the picture
+    // or the generation moved), or null when the arrow was not rendered for it. Does not need the
+    // draw's clip matrix: the renderer asks this first so that a picture without an arrow gathers
+    // no clip matrix for the arrow test at all.
+    inline const ArrowPictureInfo* ArrowRecord(uint64_t frame, const PictureCache& pictures)
     {
         if (!g_arrowModel.load(std::memory_order_relaxed))
-            return false;
+            return nullptr;
         const uint64_t generation = g_arrowGeneration.load(std::memory_order_acquire);
         static std::array<ArrowPictureInfo, kViewCount> caches;
         ArrowPictureInfo& cache = caches[pictures.viewIndex % kViewCount];
@@ -1593,12 +1593,18 @@ namespace motionvectors
             }
             cache = fresh;
         }
-        if (!cache.present)
-            return false;
+        return cache.present ? &cache : nullptr;
+    }
+
+    // With a record: is the draw with this clip matrix the arrow, and if so, where its pixels were
+    // in the picture before. A draw only compares its clip matrix against the cached expectation
+    // (first entry out on a mismatch).
+    inline bool ArrowMotion(const ArrowPictureInfo& info, const Matrix& clip, Matrix& reprojection)
+    {
         for (int i = 0; i < 16; i++)
-            if (!(std::fabs(clip[i] - cache.expected[i]) <= cache.tolerance))
+            if (!(std::fabs(clip[i] - info.expected[i]) <= info.tolerance))
                 return false;
-        if (!cache.reprojects)
+        if (!info.reprojects)
         {
             // The arrow appeared in this picture, or the camera cut: the blur is off (or the arrow,
             // anchored to the camera, has not moved on the screen).
@@ -1608,8 +1614,15 @@ namespace motionvectors
         Matrix inverse;
         if (!Inverse(clip, inverse))
             return false;
-        reprojection = Multiply(inverse, cache.beforeClip);
+        reprojection = Multiply(inverse, info.beforeClip);
         return true;
+    }
+
+    // The record and the clip test for a picture (tests, diagnostics).
+    inline bool ArrowMotion(uint64_t frame, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
+    {
+        const ArrowPictureInfo* info = ArrowRecord(frame, pictures);
+        return info && ArrowMotion(*info, clip, reprojection);
     }
 
     inline DrawMotion NoteDraw(uint64_t frame, uint64_t looseMesh, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)

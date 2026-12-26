@@ -13950,10 +13950,6 @@ void main()
                 motionvectors::SmackableScopeMatches(gpu::FrameCount(), dmaBase & 0x1FFFFFFF, count);
             if ((writeMask & 0xF) && color[0] && !(adoptedColor & 1) && (s_vs->info.constUsed[0] & 0xF) == 0xF)
             {
-                motionvectors::Matrix drawClip;
-                for (uint32_t r = 0; r < 4; r++)
-                    for (uint32_t k = 0; k < 4; k++)
-                        memcpy(&drawClip[k * 4 + r], &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + r * 4 + k], 4);
                 motionvectors::g_drawBufferCount = 0;
                 motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = uint32_t(dmaBase & 0x1FFFFFFC);
                 for (uint32_t word = 0; word < 3; word++)
@@ -13964,6 +13960,7 @@ void main()
                             motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = vf[0] & 0x1FFFFFFC;
                     }
                 motionvectors::Matrix reprojection;
+                const uint64_t frame = gpu::FrameCount();
                 // The vertex shaders of a car's parts (the first 8 digits of their hash), and of what is drawn with
                 // them: the wheel shaders (580d1cb7, 4ad5b44a, abfb2daf) also draw smackables, trees and props, so
                 // their draws are a car's only when the car's part-table buffers own them (g_strictOwnership: no
@@ -13975,8 +13972,9 @@ void main()
                     // no car's model block holds them): seen only at its origin, which the ownership accepts.
                     0x42832b91, 0xb32bfe28 };
                 const uint32_t vertexShaderId = uint32_t(s_vs->hash >> 32);
+                const bool listedShader = std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
                 const size_t viewIndex = SplitFrame() && RegF(XE_GPU_REG_PA_CL_VPORT_YOFFSET) > 360.0f ? 1 : 0;
-                const auto& pictures = motionvectors::LookupPictures(gpu::FrameCount(), viewIndex);
+                const auto& pictures = motionvectors::LookupPictures(frame, viewIndex);
                 if (skeletal_motion::Enabled() && !SplitFrame() && opaqueDraw &&
                     (initiator.prim_type == xenos::PrimitiveType::kTriangleList ||
                         initiator.prim_type == xenos::PrimitiveType::kTriangleStrip) &&
@@ -13984,7 +13982,7 @@ void main()
                 {
                     const uint32_t* fetch = &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 95 * 2];
                     motionvectors::BlurMotion camera;
-                    const bool cut = !motionvectors::LookupBlurMotion(gpu::FrameCount(), camera) || camera.cut;
+                    const bool cut = !motionvectors::LookupBlurMotion(frame, camera) || camera.cut;
                     const skeletal_vectors::ViewState view{
                         s_regs[XE_GPU_REG_PA_CL_VTE_CNTL], s_regs[XE_GPU_REG_PA_CL_VPORT_XSCALE],
                         s_regs[XE_GPU_REG_PA_CL_VPORT_XOFFSET], s_regs[XE_GPU_REG_PA_CL_VPORT_YSCALE],
@@ -13996,21 +13994,39 @@ void main()
                         &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X], view, cut, skeletalPrevious);
                     skeletalDraw = result == skeletal_vectors::MatchResult::Matched;
                 }
-                const bool vehiclePart = motionvectors::AnyCarOwnsDraw(gpu::FrameCount(), pictures) ||
-                    std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
+                // A draw of a listed vertex shader is a vehicle part whatever its buffers; only a draw of
+                // another shader is asked of the cars' part tables.
+                const bool ownsCar = !listedShader && motionvectors::AnyCarOwnsDraw(frame, pictures);
+                const bool vehiclePart = listedShader || ownsCar;
                 motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
                 const uint64_t meshKey = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32);
                 motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
+                // The draw's clip matrix (its constants c0-c3), gathered only when a test below needs it:
+                // most draws are neither the arrow, nor a smackable, nor a vehicle part.
+                motionvectors::Matrix drawClip;
+                bool haveClip = false;
+                auto clip = [&]() -> const motionvectors::Matrix& {
+                    if (!haveClip)
+                    {
+                        for (uint32_t r = 0; r < 4; r++)
+                            for (uint32_t k = 0; k < 4; k++)
+                                memcpy(&drawClip[k * 4 + r], &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + r * 4 + k], 4);
+                        haveClip = true;
+                    }
+                    return drawClip;
+                };
                 // The GPS direction arrow (Gps::Render's own model, hooked in game/hfr.cpp) is drawn with one
                 // of the car wheel/prop shaders (580d1cb7), so it is recognised by its clip matrix (the arrow
                 // matrix the hooks recorded for this picture times the view-projection) before the vehicle
-                // test: its own turn and pulse, not the camera's.
-                if (motionvectors::ArrowMotion(gpu::FrameCount(), drawClip, reprojection, pictures))
+                // test: its own turn and pulse, not the camera's. Its record exists only for pictures the
+                // game drew it in: only then is the clip matrix gathered for the test.
+                const motionvectors::ArrowPictureInfo* arrow = motionvectors::ArrowRecord(frame, pictures);
+                if (arrow && motionvectors::ArrowMotion(*arrow, clip(), reprojection))
                     motion = motionvectors::DrawMotion::Moving;
                 else if (smackable)
-                    motion = motionvectors::NoteSmackableDraw(gpu::FrameCount(), s_vs->hash, dmaBase & 0x1FFFFFFF, count, drawClip, reprojection, pictures);
+                    motion = motionvectors::NoteSmackableDraw(frame, s_vs->hash, dmaBase & 0x1FFFFFFF, count, clip(), reprojection, pictures);
                 else if (vehiclePart && !skeletalDraw)
-                    motion = motionvectors::NoteDraw(gpu::FrameCount(), meshKey, drawClip, reprojection, pictures);
+                    motion = motionvectors::NoteDraw(frame, meshKey, clip(), reprojection, pictures);
                 if (skeletalDraw)
                 {
                     vehicleIndex = 0;

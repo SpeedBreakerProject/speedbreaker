@@ -1077,7 +1077,7 @@ static void CheckRendererPausedVelocity(const char* path)
     // The GPS direction arrow is drawn with a car wheel/prop shader (580d1cb7): its clip-matrix test
     // must come before the vehicle test, or the arrow is taken for a car part (NoteDraw) and falls
     // back to the camera's motion.
-    const size_t arrowTest = draw.find("if(motionvectors::ArrowMotion(gpu::FrameCount(),drawClip,reprojection,pictures))");
+    const size_t arrowTest = draw.find("if(arrow&&motionvectors::ArrowMotion(*arrow,clip(),reprojection))");
     const size_t vehicleTest = draw.find("if(vehiclePart&&!skeletalDraw)");
     assert(arrowTest != std::string::npos && vehicleTest != std::string::npos && arrowTest < vehicleTest);
     // Smackable props (barrels, fences, lightposts): a draw inside the ownership scope game/hfr.cpp's
@@ -1086,8 +1086,8 @@ static void CheckRendererPausedVelocity(const char* path)
     const size_t smackableTest = draw.find("constboolsmackable=initiator.source_select==xenos::SourceSelect::kDMA&&"
         "initiator.index_size==xenos::IndexFormat::kInt16&&"
         "motionvectors::SmackableScopeMatches(gpu::FrameCount(),dmaBase&0x1FFFFFFF,count);");
-    const size_t smackableMotion = draw.find("elseif(smackable)motion=motionvectors::NoteSmackableDraw(gpu::FrameCount(),"
-        "s_vs->hash,dmaBase&0x1FFFFFFF,count,drawClip,reprojection,pictures);");
+    const size_t smackableMotion = draw.find("elseif(smackable)motion=motionvectors::NoteSmackableDraw(frame,"
+        "s_vs->hash,dmaBase&0x1FFFFFFF,count,clip(),reprojection,pictures);");
     assert(smackableTest != std::string::npos && smackableMotion != std::string::npos);
     assert(arrowTest < smackableMotion && smackableMotion < vehicleTest);
 }
