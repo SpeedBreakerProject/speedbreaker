@@ -1849,16 +1849,21 @@ static void CheckWheelSpinSmoothing()
     assert(std::fabs(noteDraw11(816, 0x4C4C, 100.0f, 0.86f) - 20.0f) < 0.15f); // 20 deg: matched key B itself
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(817, 0x4D4D, 180.0f, 0.86f) - 0.0f) < 0.15f);  // key C 80 deg on from B: beyond the 26.875 deg limit, not carried
+    // The rim keys alternate between two LOD sets, so a returning key is still in `earlier` (key A
+    // was drawn 811-814). It is the same rim coming back: carried from key B's 100 deg, vector 20 deg.
+    assert(std::fabs(noteDraw11(817, 0x4B4B, 120.0f, 0.86f) - 20.0f) < 0.15f);  // key A returns (in `earlier`): carried, not 0
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(818, 0x4D4D, 200.0f, 0.86f) - 20.0f) < 0.15f); // 20 deg: matched key C itself, starts the average
+    assert(std::fabs(noteDraw11(818, 0x4C4C, 200.0f, 0.86f) - 0.0f) < 0.15f);  // key C 80 deg on from A: beyond the 26.875 deg limit, not carried
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(819, 0x4E4E, 220.0f, 0.76f) - 0.0f) < 0.15f);  // 0.10 m inboard at the same angle: not carried
+    assert(std::fabs(noteDraw11(819, 0x4C4C, 220.0f, 0.86f) - 20.0f) < 0.15f); // 20 deg: matched key C itself, starts the average
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(820, 0x4E4E, 240.0f, 0.76f) - 20.0f) < 0.15f); // 20 deg: matched itself
+    assert(std::fabs(noteDraw11(820, 0x4D4D, 240.0f, 0.76f) - 0.0f) < 0.15f);  // 0.10 m inboard at the same angle: not carried
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(821, 0x4D4D, 260.0f, 0.76f) - 20.0f) < 0.15f); // 20 deg: matched itself
 }
 
 int main(int argc, char** argv)

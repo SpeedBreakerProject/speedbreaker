@@ -1496,7 +1496,6 @@ namespace motionvectors
         // back: like a first sighting it keeps the car's rigid motion for this picture and matches itself
         // from the next one.
         const bool wheel = WheelLikeHub(local);
-        bool earlierReappearance = false;
         if (wheel)
             for (const LocalPart& p : car.earlier)
                 if (p.key == key)
@@ -1506,7 +1505,6 @@ namespace motionvectors
                     {
                         matched = nullptr;
                         localBefore = local;
-                        earlierReappearance = true;
                         break;
                     }
                 }
@@ -1542,10 +1540,12 @@ namespace motionvectors
         // in the previous picture, so without carrying the wheel's spin state the rim falls back to
         // the car's rigid motion for one picture (a car-coloured flash) and restarts its average.
         // Carry the state from the wheel-like part at the same hub in the previous picture (any other
-        // key), with the same-hub rotation limit; a same-key match (accepted or refused), an
-        // `earlier` reappearance (the inboard caliper) or an implausible step does not carry.
+        // key), with the same-hub rotation limit; a same-key match in the previous picture (accepted
+        // or refused) or an implausible step does not carry. The rim keys alternate between LOD sets,
+        // so a returning key is usually still in `earlier` — that is the same rim coming back, not the
+        // inboard caliper (whose hub is 0.10 m away and fails the same-hub test).
         const LocalPart* carried = nullptr;
-        if (wheel && matched == nullptr && !sameKeyInBefore && !earlierReappearance && haveBefore)
+        if (wheel && matched == nullptr && !sameKeyInBefore && haveBefore)
         {
             const float limitDegrees = sameHubLimitDegrees();
             float nearestHub = 0.05f;
