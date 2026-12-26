@@ -940,6 +940,13 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(all.find("constexprfloatspeedWeak=0.35f;") != std::string::npos);
     assert(all.find("constexprfloatrotationStrength=0.5f;") != std::string::npos);
     assert(all.find("PutAll(s,\"%ROT_STRENGTH%\",rotationStrength);") != std::string::npos);
+    // Velocities are clamped, not tested with isnan/isinf: Metal compiles its shaders with fast math
+    // and may optimise those tests away. The clamp bounds a non-finite vector (the 40 px cap then
+    // scales it down); the helper constant and the velocity-target literal are the same 16 pictures.
+    assert(all.find("constfloatsbMaxVelocity=16.0;") != std::string::npos);
+    assert(all.find("returnclamp(sbVelocity,vec2(-sbMaxVelocity),vec2(sbMaxVelocity));") != std::string::npos);
+    assert(all.find("o_c3=vec4(clamp(sbVelocity,vec2(-16.0),vec2(16.0)),0.0,0.0);") != std::string::npos);
+    assert(all.find("isnan(sbVelocity)") == std::string::npos && all.find("isinf(sbVelocity)") == std::string::npos);
     // A placeholder key is replaced wherever it appears, a GLSL comment as much as the code: one
     // left in the text is a syntax error when the shader compile runs (it blacked the composite).
     assert(all.find("pos=s.find(key,pos+text.size())") != std::string::npos);

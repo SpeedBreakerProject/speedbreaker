@@ -1699,10 +1699,15 @@ SB_HOOK(sub_8243EAC0)
                     // The body's matrix, from the connector's own reference (GetBodyMatrix()), which every
                     // VehicleRenderConn fills: +816 is only a car's cached copy of it and is zero for the
                     // helicopter, which kept it out of the list entirely (2026-12-09, helicopter captures).
-                    if (const uint32_t bodyMatrix = PPC_LOAD_U32(object + kBodyMatrixPtr))
+                    // Smooth Motion draws an in-between picture (and a step's own picture drawn between)
+                    // from the blended matrix at +816 while the body keeps the step's: the list reads +816
+                    // then too, or the parts are measured against another pose than the one drawn.
+                    const uint32_t bodyMatrix = PPC_LOAD_U32(object + kBodyMatrixPtr);
+                    const bool between = s_enabled && (s_inBetween.load(std::memory_order_acquire) || s_ownFraction.load(std::memory_order_acquire) > 0.0f);
+                    Load(base, between ? object + kCarMatrix : bodyMatrix ? bodyMatrix : object + kCarMatrix, car.world.data());
+                    // A car HFR did not blend (the helicopter has no +816 at all) keeps its body's matrix.
+                    if (between && bodyMatrix && car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
                         Load(base, bodyMatrix, car.world.data());
-                    else
-                        Load(base, object + kCarMatrix, car.world.data());
                     // An object not yet placed has no position: nothing to draw.
                     if (car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
                         continue;

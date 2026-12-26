@@ -48,6 +48,13 @@ int main()
         const std::string patched = skeletal_shader::Vertex(source, 9);
         assert(!patched.empty() && patched.find("sbPreviousClip") != std::string::npos);
         assert(patched.find(scalar ? "r0.yzw" : "r[0].yzw") != std::string::npos);
+        // Bone indices are clamped and compared instead of tested with isnan/isinf (Metal's fast math
+        // may drop those tests); the lookup uses the clamped copy and the reciprocal never divides by 0.
+        assert(patched.find("any(isnan") == std::string::npos && patched.find("any(isinf") == std::string::npos);
+        assert(patched.find("vec3 sbBones = clamp(sbIndices, vec3(0.0), vec3(60.0));") != std::string::npos);
+        assert(patched.find("if (all(equal(sbIndices, sbBones)))") != std::string::npos);
+        assert(patched.find("uint sbBase = 9u + uint(sbBones[sbBone]);") != std::string::npos);
+        assert(patched.find("sbPreviousClip.w = sbPreviousClip.w != 0.0 ? clamp(1.0 / sbPreviousClip.w, 1e-6, 1e30) : 0.0;") != std::string::npos);
         assert(skeletal_shader::Vertex("void main() {}", 9).empty());
     }
     // The shared XenosConstants block stays the 4 drawInfo vec4s the game's shaders have; the
@@ -60,5 +67,10 @@ int main()
     assert(skeletalPixel.find("sbVehicleInfo") != std::string::npos);
     assert(skeletalPixel.find("g_ring") != std::string::npos);
     assert(skeletalPixel.find("drawInfo") == std::string::npos);
+    // The invalid previous clip is rejected by a comparison that is false for a not-a-number w, and
+    // the velocity is clamped to a bounded vector instead of tested with isnan/isinf.
+    assert(skeletalPixel.find("any(isnan") == std::string::npos && skeletalPixel.find("any(isinf") == std::string::npos);
+    assert(skeletalPixel.find("if (!(sbPreviousClip.w > 1e-6))") != std::string::npos);
+    assert(skeletalPixel.find("o_c3 = vec4(clamp(sbVelocity, vec2(-16.0), vec2(16.0)), 0.0, 0.0);") != std::string::npos);
     assert(skeletal_shader::Pixel("void main() {}", 16).empty());
 }

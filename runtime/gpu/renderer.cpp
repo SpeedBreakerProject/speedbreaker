@@ -2170,6 +2170,11 @@ namespace gpu::renderer
         // its blur direction. The picture is then sampled along that motion, as far as the shutter
         // is open, the length capped, skipping what is in front of the pixel.
         constexpr std::string_view kPerObjectBlurHelpers = GLSL_BLUR_SPREAD R"GLSL(
+// The largest velocity (picture widths/heights per picture) a vector is taken at: far beyond the
+// 40 px cap, so it never limits real motion; it only keeps a vector that is not finite (a
+// degenerate matrix, a vertex at the camera) bounded. Clamped rather than tested with
+// isnan/isinf: Metal compiles its shaders with fast math, which may optimise those tests away.
+const float sbMaxVelocity = 16.0;
 // A vehicle's draw wrote this pixel's velocity. Only those pixels spread their motion over their neighbours
 // (a car's blur reaches past its edge); the scenery's blur stays inside its own geometry.
 vec2 sbObjectAt(vec2 sbUv)
@@ -2184,8 +2189,7 @@ vec2 sbObjectVelocity(vec2 sbObject)
     // blur; it ramps in over a few pixels more.
     float sbPixels = length(sbObject * fetchSize2D(4u));
     vec2 sbVelocity = sbObject * smoothstep(%KNEE0%, %KNEE1%, sbPixels);
-    if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
-    return sbVelocity;
+    return clamp(sbVelocity, vec2(-sbMaxVelocity), vec2(sbMaxVelocity));
 }
 vec2 sbClampView(vec2 sbUv, float sbCenterY)
 {
@@ -2200,8 +2204,7 @@ vec2 sbReprojectVelocity(vec2 sbNdc, float sbUsed, bool sbSplit, uint sbBase)
     vec4 sbPrev = sbNdc.x * u.c[sbBase] + sbNdc.y * u.c[sbBase + 1u] +
         sbUsed * u.c[sbBase + 2u] + u.c[sbBase + 3u];
     vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbSplit ? -0.25 : -0.5) : vec2(0.0);
-    if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
-    return sbVelocity;
+    return clamp(sbVelocity, vec2(-sbMaxVelocity), vec2(sbMaxVelocity));
 }
 vec2 sbVelocityAt(vec2 sbUv, out float sbDepth, out bool sbIsObject, bool sbApplySpeedStrength)
 {
@@ -2470,8 +2473,9 @@ vec4 sbVehicleInfo(uint i)
             gl_FragCoord.z * sbVehicleInfo(2u) + sbVehicleInfo(3u);
         float sbYScale = sbVehicleInfo(5u).y;
         vec2 sbVelocity = abs(sbPrev.w) > 1e-6 ? (sbPrev.xy / sbPrev.w - sbNdc) * vec2(0.5, sbYScale) : vec2(0.0);
-        if (any(isnan(sbVelocity)) || any(isinf(sbVelocity))) sbVelocity = vec2(0.0);
-        o_c3 = vec4(sbVelocity, 0.0, 0.0);
+        // Clamped, not tested with isnan/isinf: Metal's fast math may drop those tests. 16 picture
+        // widths is far beyond any vector, and keeps the half-float store in range.
+        o_c3 = vec4(clamp(sbVelocity, vec2(-16.0), vec2(16.0)), 0.0, 0.0);
         }
     })GLSL";
         std::string VehicleVelocityGlsl(std::string_view source)
