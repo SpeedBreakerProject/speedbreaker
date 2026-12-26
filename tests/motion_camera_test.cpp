@@ -1815,16 +1815,16 @@ static void CheckWheelSpinSmoothing()
     car11.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x17000, 0x17800 });
     g_drawBuffers[0] = 0x17008;
     car11.wheelCap = 21.5f * 3.14159265f / 180.0f;
-    auto hub11 = [](float degrees, float y) {
+    auto hub11 = [](float degrees, float y, float z = 0.35f) {
         Matrix l = RotationY(degrees * 3.14159265f / 180.0f);
         l[12] = 1.3f;
         l[13] = y;
-        l[14] = 0.35f;
+        l[14] = z;
         return l;
     };
     Matrix part11;
-    auto noteDraw11 = [&](uint64_t frame, uint64_t key, float degrees, float y) {
-        assert(NoteDraw(frame, key, Multiply(hub11(degrees, y), car11.world), part11, LookupPictures(frame)) == DrawMotion::Moving);
+    auto noteDraw11 = [&](uint64_t frame, uint64_t key, float degrees, float y, float z = 0.35f) {
+        assert(NoteDraw(frame, key, Multiply(hub11(degrees, y, z), car11.world), part11, LookupPictures(frame)) == DrawMotion::Moving);
         return RotationDegreesBetween(part11, identity);
     };
     g_guestPictures.store(810);
@@ -1854,16 +1854,21 @@ static void CheckWheelSpinSmoothing()
     assert(std::fabs(noteDraw11(817, 0x4B4B, 120.0f, 0.86f) - 20.0f) < 0.15f);  // key A returns (in `earlier`): carried, not 0
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(818, 0x4C4C, 200.0f, 0.86f) - 0.0f) < 0.15f);  // key C 80 deg on from A: beyond the 26.875 deg limit, not carried
+    // A hub hop of 0.07 m in the wheel's local z on the switch picture (2026-12-26 14:46 log, car
+    // a8efc390 pic 4345->4346) is still the same wheel corner: carried from key A's 120 deg.
+    assert(std::fabs(noteDraw11(818, 0x4C4C, 140.0f, 0.86f, 0.42f) - 20.0f) < 0.15f);  // key C at z+0.07: carried
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(819, 0x4C4C, 220.0f, 0.86f) - 20.0f) < 0.15f); // 20 deg: matched key C itself, starts the average
+    assert(std::fabs(noteDraw11(819, 0x4B4B, 220.0f, 0.86f, 0.42f) - 0.0f) < 0.15f);  // key A 80 deg on from C: beyond the 26.875 deg limit, not carried
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(820, 0x4D4D, 240.0f, 0.76f) - 0.0f) < 0.15f);  // 0.10 m inboard at the same angle: not carried
+    assert(std::fabs(noteDraw11(820, 0x4B4B, 240.0f, 0.86f, 0.42f) - 20.0f) < 0.15f); // 20 deg: matched key A itself, starts the average
     NoteGuestSwap();
     Publish(identity, identity, { car11 }, false, {});
-    assert(std::fabs(noteDraw11(821, 0x4D4D, 260.0f, 0.76f) - 20.0f) < 0.15f); // 20 deg: matched itself
+    assert(std::fabs(noteDraw11(821, 0x4D4D, 260.0f, 0.76f, 0.42f) - 0.0f) < 0.15f);  // 0.10 m inboard at the same angle: not carried
+    NoteGuestSwap();
+    Publish(identity, identity, { car11 }, false, {});
+    assert(std::fabs(noteDraw11(822, 0x4D4D, 280.0f, 0.76f, 0.42f) - 20.0f) < 0.15f); // 20 deg: matched itself
 }
 
 int main(int argc, char** argv)

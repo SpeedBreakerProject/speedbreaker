@@ -1548,7 +1548,11 @@ namespace motionvectors
         if (wheel && matched == nullptr && !sameKeyInBefore && haveBefore)
         {
             const float limitDegrees = sameHubLimitDegrees();
-            float nearestHub = 0.05f;
+            // A wheel's hub hop between pictures is mostly a few centimetres, but the 2026-12-26
+            // 14:46 log has a switch where the rim's local z moved 0.07 m (other wheels 0.04-0.09 m
+            // over the run); 0.12 m covers the hop and still cannot reach another wheel corner
+            // (front/rear 2.5 m apart, sides ~2 m).
+            float nearestHub = 0.12f;
             for (const LocalPart& p : car.before)
             {
                 if (p.key == key || !p.wheelSpinValid || !WheelLikeHub(p.l))
