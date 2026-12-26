@@ -2,8 +2,9 @@
 #include "settings.h"
 #include <user/paths.h>
 #include <user/version_check.h>  // MigrateShadowResolution: last_version against 0.2.4
+#include <game/controller_layout.h>  // Settings > Controls > Controller (GitHub #27)
 #include <game/language.h>  // Settings > Game > Language: the languages
-#include <game/controller_layout.h>  // Controls > Controller: the pad inputs and the actions
+#include <hid/key_map.h>    // All 24 Xbox 360 hardware controls for non-#27 controller slots
 #include <ui/quit_game.h>  // Main Menu Quit: kOffered
 
 #include <algorithm>
@@ -188,7 +189,7 @@ namespace settings
             { int32_t(GamepadPrompts::Switch), "switch", "Nintendo Switch™" },
         };
 
-        // Controls > Controller: every pad input an action can be on
+        // Controls > Controller (GitHub #27): every pad input an action can be on
         // (game/controller_layout.h's Input, its token and label).
         constexpr auto kPadInputEntries = [] {
             std::array<EnumEntry, game::controller::kInputs> entries{};
@@ -200,13 +201,64 @@ namespace settings
             return entries;
         }();
 
-        // One action's row: hidden (the page draws its own rows), live.
+        // One action's row: hidden (the page draws its own cells), live.
         constexpr Option PadOption(Id id, const char* key, const char* label, const char* description, const char* env)
         {
             const auto& a = game::controller::kActionTable[size_t(id) - size_t(Id::PadGas)];
             return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
                      .table = "controller", .key = key, .label = label, .description = description, .env = env,
                      .defaultValue = double(int32_t(a.defaultInput)), .entries = kPadInputEntries };
+        }
+
+        constexpr auto kPadSecondaryInputEntries = [] {
+            std::array<EnumEntry, game::controller::kInputs + 1> entries{};
+            for (size_t i = 0; i < game::controller::kInputs; i++)
+                entries[i] = kPadInputEntries[i];
+            entries[game::controller::kInputs] = { int32_t(game::controller::Input::Count), "none", "none" };
+            return entries;
+        }();
+
+        constexpr Option PadSecondaryOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(game::controller::Input::Count)), .entries = kPadSecondaryInputEntries };
+        }
+
+        constexpr std::array<const char*, hid::keymap::kControls> kPadFullTokens = {
+            "rt", "lt",
+            "ls_left", "ls_right", "ls_up", "ls_down",
+            "a", "b", "x", "y", "lb", "rb",
+            "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+            "start", "back",
+            "rs_up", "rs_down", "rs_left", "rs_right",
+            "ls_click", "rs_click",
+        };
+
+        constexpr std::array<EnumEntry, hid::keymap::kControls + 1> MakePadFullEntries(const char* unsetToken, const char* unsetLabel)
+        {
+            std::array<EnumEntry, hid::keymap::kControls + 1> entries{};
+            for (size_t i = 0; i < hid::keymap::kControls; i++)
+                entries[i] = { int32_t(i), kPadFullTokens[i], hid::keymap::kControlTable[i].label };
+            entries[hid::keymap::kControls] = { int32_t(hid::keymap::Control::Count), unsetToken, unsetLabel };
+            return entries;
+        }
+
+        constexpr auto kPadFullPrimaryEntries = MakePadFullEntries("default", "Default");
+        constexpr auto kPadFullSecondaryEntries = MakePadFullEntries("none", "none");
+
+        constexpr Option PadFullPrimaryOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(hid::keymap::Control::Count)), .entries = kPadFullPrimaryEntries };
+        }
+
+        constexpr Option PadFullSecondaryOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(hid::keymap::Control::Count)), .entries = kPadFullSecondaryEntries };
         }
 
         constexpr EnumEntry kSubtitlesEntries[] = {
@@ -321,9 +373,9 @@ namespace settings
         }
 
         // A Controls row's key: the key (user/key_names.h, by its name
-        // there) that drives one Xbox 360 control. Two per control, the
+        // there) that drives one operation. Two per operation, the
         // second named <key>_2 with the same label. No environment
-        // variable: 48 of them would clutter the file's comments for nobody.
+        // variable: 76 of them would clutter the file's comments for nobody.
         constexpr Option KeyOption(Id id, const char* key, const char* label, const char* description, const char* token)
         {
             return { .id = id, .category = Category::Controls, .type = Type::Key, .apply = Apply::Live,
@@ -333,7 +385,7 @@ namespace settings
 
         constexpr Option KeyOption2(Id id, const char* key, const char* label, const char* token)
         {
-            return KeyOption(id, key, label, "A second key for the same control, or none.", token);
+            return KeyOption(id, key, label, "A second key for the same operation, or none.", token);
         }
 
         // A stored or offered value as a key code: kUnknown unless it's a
@@ -564,58 +616,127 @@ namespace settings
               .table = "wheel", .key = "settings_version", .label = "Wheel Settings Version",
               .description = "Which steering these Wheel settings were made with: 0 before the game's own deadzone was stepped over, 1 since.",
               .env = "NFSMW_WHEEL_SETTINGS_VERSION", .defaultValue = 0, .min = 0, .max = 1, .step = 1 },
-            // Controls (Settings > Controls; hid/key_map.h reads them). The
-            // defaults are v0.1.4's keys: the arrows steer as well as A
-            // and D, and are the D-pad; O/L/K/; are the right stick.
-            KeyOption(Id::KeyRightTrigger, "right_trigger", "Right Trigger", "Gas in the game's default layout.", "w"),
-            KeyOption2(Id::KeyRightTrigger2, "right_trigger_2", "Right Trigger", "none"),
-            KeyOption(Id::KeyLeftTrigger, "left_trigger", "Left Trigger", "Brake and reverse in the game's default layout.", "s"),
-            KeyOption2(Id::KeyLeftTrigger2, "left_trigger_2", "Left Trigger", "none"),
-            KeyOption(Id::KeyLeftStickLeft, "left_stick_left", "Left Stick Left", "Steer left.", "a"),
-            KeyOption2(Id::KeyLeftStickLeft2, "left_stick_left_2", "Left Stick Left", "left"),
-            KeyOption(Id::KeyLeftStickRight, "left_stick_right", "Left Stick Right", "Steer right.", "d"),
-            KeyOption2(Id::KeyLeftStickRight2, "left_stick_right_2", "Left Stick Right", "right"),
-            KeyOption(Id::KeyLeftStickUp, "left_stick_up", "Left Stick Up", "The left stick pushed up (menus).", "up"),
-            KeyOption2(Id::KeyLeftStickUp2, "left_stick_up_2", "Left Stick Up", "none"),
-            KeyOption(Id::KeyLeftStickDown, "left_stick_down", "Left Stick Down", "The left stick pulled down.", "down"),
-            KeyOption2(Id::KeyLeftStickDown2, "left_stick_down_2", "Left Stick Down", "none"),
-            KeyOption(Id::KeyA, "a", "A", "The A button.", "space"),
-            KeyOption2(Id::KeyA2, "a_2", "A", "none"),
-            KeyOption(Id::KeyB, "b", "B", "The B button.", "backspace"),
-            KeyOption2(Id::KeyB2, "b_2", "B", "none"),
-            KeyOption(Id::KeyX, "x", "X", "The X button.", "left_shift"),
-            KeyOption2(Id::KeyX2, "x_2", "X", "none"),
-            KeyOption(Id::KeyY, "y", "Y", "The Y button.", "left_ctrl"),
-            KeyOption2(Id::KeyY2, "y_2", "Y", "none"),
-            KeyOption(Id::KeyLB, "lb", "LB", "The left shoulder button.", "q"),
-            KeyOption2(Id::KeyLB2, "lb_2", "LB", "none"),
-            KeyOption(Id::KeyRB, "rb", "RB", "The right shoulder button.", "e"),
-            KeyOption2(Id::KeyRB2, "rb_2", "RB", "none"),
-            KeyOption(Id::KeyDpadUp, "dpad_up", "D-pad Up", "The D-pad, up.", "up"),
-            KeyOption2(Id::KeyDpadUp2, "dpad_up_2", "D-pad Up", "none"),
-            KeyOption(Id::KeyDpadDown, "dpad_down", "D-pad Down", "The D-pad, down.", "down"),
-            KeyOption2(Id::KeyDpadDown2, "dpad_down_2", "D-pad Down", "none"),
-            KeyOption(Id::KeyDpadLeft, "dpad_left", "D-pad Left", "The D-pad, left.", "left"),
-            KeyOption2(Id::KeyDpadLeft2, "dpad_left_2", "D-pad Left", "none"),
-            KeyOption(Id::KeyDpadRight, "dpad_right", "D-pad Right", "The D-pad, right.", "right"),
-            KeyOption2(Id::KeyDpadRight2, "dpad_right_2", "D-pad Right", "none"),
-            KeyOption(Id::KeyStart, "start", "Start", "Start: pause.", "return"),
-            KeyOption2(Id::KeyStart2, "start_2", "Start", "none"),
-            KeyOption(Id::KeyBack, "back", "Back", "Back.", "escape"),
-            KeyOption2(Id::KeyBack2, "back_2", "Back", "none"),
-            KeyOption(Id::KeyRightStickUp, "right_stick_up", "Right Stick Up", "The right stick pushed up.", "o"),
-            KeyOption2(Id::KeyRightStickUp2, "right_stick_up_2", "Right Stick Up", "none"),
-            KeyOption(Id::KeyRightStickDown, "right_stick_down", "Right Stick Down", "The right stick pulled down.", "l"),
-            KeyOption2(Id::KeyRightStickDown2, "right_stick_down_2", "Right Stick Down", "none"),
-            KeyOption(Id::KeyRightStickLeft, "right_stick_left", "Right Stick Left", "The right stick pushed left.", "k"),
-            KeyOption2(Id::KeyRightStickLeft2, "right_stick_left_2", "Right Stick Left", "none"),
-            KeyOption(Id::KeyRightStickRight, "right_stick_right", "Right Stick Right", "The right stick pushed right.", "semicolon"),
-            KeyOption2(Id::KeyRightStickRight2, "right_stick_right_2", "Right Stick Right", "none"),
-            KeyOption(Id::KeyLeftStickClick, "left_stick_click", "Left Stick Click", "Pressing the left stick in.", "z"),
-            KeyOption2(Id::KeyLeftStickClick2, "left_stick_click_2", "Left Stick Click", "none"),
-            KeyOption(Id::KeyRightStickClick, "right_stick_click", "Right Stick Click", "Pressing the right stick in.", "c"),
-            KeyOption2(Id::KeyRightStickClick2, "right_stick_click_2", "Right Stick Click", "none"),
-            // Controls > Controller (game/controller_layout.h; the page's rows).
+            // Controls (Settings > Controls; game/controller_keys.h reads them by
+            // Operation order). Defaults preserve v0.2.8's keys on Control Type 1.
+            // Driving operations
+            KeyOption(Id::KeyAccelerate, "accelerate", "Accelerate", "Throttle / gas pedal.", "w"),
+            KeyOption2(Id::KeyAccelerate2, "accelerate_2", "Accelerate", "none"),
+            KeyOption(Id::KeyBrake, "brake", "Brake / Reverse", "Brake, and reverse from a stop.", "s"),
+            KeyOption2(Id::KeyBrake2, "brake_2", "Brake / Reverse", "none"),
+            KeyOption(Id::KeySteerLeft, "steer_left", "Steer Left", "Turn left while driving.", "a"),
+            KeyOption2(Id::KeySteerLeft2, "steer_left_2", "Steer Left", "left"),
+            KeyOption(Id::KeySteerRight, "steer_right", "Steer Right", "Turn right while driving.", "d"),
+            KeyOption2(Id::KeySteerRight2, "steer_right_2", "Steer Right", "right"),
+            KeyOption(Id::KeyEbrake, "ebrake", "E-Brake", "The handbrake.", "space"),
+            KeyOption2(Id::KeyEbrake2, "ebrake_2", "E-Brake", "none"),
+            KeyOption(Id::KeyNitrous, "nitrous", "Nitrous", "Nitrous boost, while held.", "backspace"),
+            KeyOption2(Id::KeyNitrous2, "nitrous_2", "Nitrous", "none"),
+            KeyOption(Id::KeySpeedbreaker, "speedbreaker", "Speedbreaker", "Slows time briefly for tight handling.", "left_shift"),
+            KeyOption2(Id::KeySpeedbreaker2, "speedbreaker_2", "Speedbreaker", "none"),
+            KeyOption(Id::KeyShiftUp, "shift_up", "Shift Up", "A gear up (manual transmission).", "o"),
+            KeyOption2(Id::KeyShiftUp2, "shift_up_2", "Shift Up", "none"),
+            KeyOption(Id::KeyShiftDown, "shift_down", "Shift Down", "A gear down (manual transmission).", "l"),
+            KeyOption2(Id::KeyShiftDown2, "shift_down_2", "Shift Down", "none"),
+            KeyOption(Id::KeyCamera, "camera", "Change Camera", "The next camera view.", "e"),
+            KeyOption2(Id::KeyCamera2, "camera_2", "Change Camera", "none"),
+            KeyOption(Id::KeyLookBack, "look_back", "Look Back", "Looks behind the car while held.", "left_ctrl"),
+            KeyOption2(Id::KeyLookBack2, "look_back_2", "Look Back", "q"),
+            KeyOption(Id::KeyReset, "reset", "Reset Car", "Puts the car back on the road.", "escape"),
+            KeyOption2(Id::KeyReset2, "reset_2", "Reset Car", "none"),
+            // HUD operations
+            KeyOption(Id::KeyPause, "pause", "Pause Game", "Open the pause menu.", "return"),
+            KeyOption2(Id::KeyPause2, "pause_2", "Pause Game", "none"),
+            KeyOption(Id::KeyEngage, "engage", "Enter Shop / Engage Event", "Enters the shop or starts the event at hand; in a race, the standings.", "up"),
+            KeyOption2(Id::KeyEngage2, "engage_2", "Enter Shop / Engage Event", "none"),
+            KeyOption(Id::KeyWorldMap, "world_map", "World Map", "The world map.", "left"),
+            KeyOption2(Id::KeyWorldMap2, "world_map_2", "World Map", "none"),
+            KeyOption(Id::KeySms, "sms", "SMS System", "Your text messages.", "right"),
+            KeyOption2(Id::KeySms2, "sms_2", "SMS System", "none"),
+            KeyOption(Id::KeyBlacklist, "blacklist", "Blacklist", "The Blacklist.", "down"),
+            KeyOption2(Id::KeyBlacklist2, "blacklist_2", "Blacklist", "none"),
+            KeyOption(Id::KeyNextSong, "next_song", "Next Song", "Skip to the next EA Trax track.", "z"),
+            KeyOption2(Id::KeyNextSong2, "next_song_2", "Next Song", "none"),
+            KeyOption(Id::KeySkipCutscene, "skip_cutscene", "Skip Cutscene", "Skip in-game cutscenes and race intros.", "space"),
+            KeyOption2(Id::KeySkipCutscene2, "skip_cutscene_2", "Skip Cutscene", "none"),
+            // Menu operations
+            KeyOption(Id::KeyMenuUp, "menu_up", "Up", "Move selection up in menus.", "up"),
+            KeyOption2(Id::KeyMenuUp2, "menu_up_2", "Up", "none"),
+            KeyOption(Id::KeyMenuDown, "menu_down", "Down", "Move selection down in menus.", "down"),
+            KeyOption2(Id::KeyMenuDown2, "menu_down_2", "Down", "none"),
+            KeyOption(Id::KeyMenuLeft, "menu_left", "Left", "Move selection or slider left in menus.", "left"),
+            KeyOption2(Id::KeyMenuLeft2, "menu_left_2", "Left", "a"),
+            KeyOption(Id::KeyMenuRight, "menu_right", "Right", "Move selection or slider right in menus.", "right"),
+            KeyOption2(Id::KeyMenuRight2, "menu_right_2", "Right", "d"),
+            KeyOption(Id::KeyMenuAccept, "menu_accept", "Accept", "Confirm the highlighted menu item.", "space"),
+            KeyOption2(Id::KeyMenuAccept2, "menu_accept_2", "Accept", "none"),
+            KeyOption(Id::KeyMenuBack, "menu_back", "Back", "Go back or cancel in menus.", "backspace"),
+            KeyOption2(Id::KeyMenuBack2, "menu_back_2", "Back", "none"),
+            KeyOption(Id::KeyMenuStart, "menu_start", "Start / Help", "Menu Start action.", "return"),
+            KeyOption2(Id::KeyMenuStart2, "menu_start_2", "Start / Help", "none"),
+            KeyOption(Id::KeyMenuPrevTab, "menu_prev_tab", "Previous Tab", "Switch to the previous tab or category.", "q"),
+            KeyOption2(Id::KeyMenuPrevTab2, "menu_prev_tab_2", "Previous Tab", "none"),
+            KeyOption(Id::KeyMenuNextTab, "menu_next_tab", "Next Tab", "Switch to the next tab or category.", "e"),
+            KeyOption2(Id::KeyMenuNextTab2, "menu_next_tab_2", "Next Tab", "none"),
+            KeyOption(Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "Context menu action (Challenge, Sort, Reset).", "left_shift"),
+            KeyOption2(Id::KeyMenuActionX2, "menu_action_x_2", "Menu Action (X)", "none"),
+            KeyOption(Id::KeyMenuOptionY, "menu_option_y", "Menu Option (Y)", "Secondary menu option (Visuals, Filter, Info).", "left_ctrl"),
+            KeyOption2(Id::KeyMenuOptionY2, "menu_option_y_2", "Menu Option (Y)", "none"),
+            KeyOption(Id::KeyMenuZoomIn, "menu_zoom_in", "Zoom In / Rotate+", "Zoom in on map or vinyls, or rotate right.", "w"),
+            KeyOption2(Id::KeyMenuZoomIn2, "menu_zoom_in_2", "Zoom In / Rotate+", "none"),
+            KeyOption(Id::KeyMenuZoomOut, "menu_zoom_out", "Zoom Out / Rotate-", "Zoom out on map or vinyls, or rotate left.", "s"),
+            KeyOption2(Id::KeyMenuZoomOut2, "menu_zoom_out_2", "Zoom Out / Rotate-", "none"),
+            KeyOption(Id::KeyMenuCamUp, "menu_cam_up", "Menu Camera Up", "Orbit camera up in car menus.", "o"),
+            KeyOption2(Id::KeyMenuCamUp2, "menu_cam_up_2", "Menu Camera Up", "none"),
+            KeyOption(Id::KeyMenuCamDown, "menu_cam_down", "Menu Camera Down", "Orbit camera down in car menus.", "l"),
+            KeyOption2(Id::KeyMenuCamDown2, "menu_cam_down_2", "Menu Camera Down", "none"),
+            KeyOption(Id::KeyMenuCamLeft, "menu_cam_left", "Menu Camera Left", "Orbit camera left in car menus.", "k"),
+            KeyOption2(Id::KeyMenuCamLeft2, "menu_cam_left_2", "Menu Camera Left", "none"),
+            KeyOption(Id::KeyMenuCamRight, "menu_cam_right", "Menu Camera Right", "Orbit camera right in car menus.", "semicolon"),
+            KeyOption2(Id::KeyMenuCamRight2, "menu_cam_right_2", "Menu Camera Right", "none"),
+            KeyOption(Id::KeyMenuTrax, "menu_trax", "EA Trax / L-Stick", "Skip track or Left Stick click in menus.", "z"),
+            KeyOption2(Id::KeyMenuTrax2, "menu_trax_2", "EA Trax / L-Stick", "none"),
+            KeyOption(Id::KeyMenuExtraRS, "menu_extra_rs", "R-Stick Click", "Right Stick click in menus.", "c"),
+            KeyOption2(Id::KeyMenuExtraRS2, "menu_extra_rs_2", "R-Stick Click", "none"),
+            // Controls > Not Allocated: official Xbox 360 inputs unused across Driving, HUD, and Menus.
+            KeyOption(Id::KeyUnallocB, "unalloc_b", "B", "B button when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocB2, "unalloc_b_2", "B", "none"),
+            KeyOption(Id::KeyUnallocX, "unalloc_x", "X", "X button when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocX2, "unalloc_x_2", "X", "none"),
+            KeyOption(Id::KeyUnallocRThumb, "unalloc_rs_click", "R-Stick Click", "Right Stick click when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRThumb2, "unalloc_rs_click_2", "R-Stick Click", "none"),
+            KeyOption(Id::KeyUnallocDpadUp, "unalloc_dpad_up", "D-pad Up", "D-pad Up when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocDpadUp2, "unalloc_dpad_up_2", "D-pad Up", "none"),
+            KeyOption(Id::KeyUnallocDpadDown, "unalloc_dpad_down", "D-pad Down", "D-pad Down when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocDpadDown2, "unalloc_dpad_down_2", "D-pad Down", "none"),
+            KeyOption(Id::KeyUnallocLSUp, "unalloc_ls_up", "L-Stick Up", "Left Stick Up when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocLSUp2, "unalloc_ls_up_2", "L-Stick Up", "none"),
+            KeyOption(Id::KeyUnallocLSDown, "unalloc_ls_down", "L-Stick Down", "Left Stick Down when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocLSDown2, "unalloc_ls_down_2", "L-Stick Down", "none"),
+            KeyOption(Id::KeyUnallocRSUp, "unalloc_rs_up", "R-Stick Up", "Right Stick Up when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRSUp2, "unalloc_rs_up_2", "R-Stick Up", "none"),
+            KeyOption(Id::KeyUnallocRSDown, "unalloc_rs_down", "R-Stick Down", "Right Stick Down when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRSDown2, "unalloc_rs_down_2", "R-Stick Down", "none"),
+            KeyOption(Id::KeyUnallocRSLeft, "unalloc_rs_left", "R-Stick Left", "Right Stick Left when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRSLeft2, "unalloc_rs_left_2", "R-Stick Left", "none"),
+            KeyOption(Id::KeyUnallocRSRight, "unalloc_rs_right", "R-Stick Right", "Right Stick Right when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRSRight2, "unalloc_rs_right_2", "R-Stick Right", "none"),
+            KeyOption(Id::KeyUnallocY, "unalloc_y", "Y", "Y button when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocY2, "unalloc_y_2", "Y", "none"),
+            KeyOption(Id::KeyUnallocLB, "unalloc_lb", "LB", "LB when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocLB2, "unalloc_lb_2", "LB", "none"),
+            KeyOption(Id::KeyUnallocRB, "unalloc_rb", "RB", "RB when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRB2, "unalloc_rb_2", "RB", "none"),
+            KeyOption(Id::KeyUnallocLT, "unalloc_lt", "LT", "LT when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocLT2, "unalloc_lt_2", "LT", "none"),
+            KeyOption(Id::KeyUnallocRT, "unalloc_rt", "RT", "RT when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocRT2, "unalloc_rt_2", "RT", "none"),
+            KeyOption(Id::KeyUnallocDpadLeft, "unalloc_dpad_left", "D-pad Left", "D-pad Left when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocDpadLeft2, "unalloc_dpad_left_2", "D-pad Left", "none"),
+            KeyOption(Id::KeyUnallocDpadRight, "unalloc_dpad_right", "D-pad Right", "D-pad Right when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocDpadRight2, "unalloc_dpad_right_2", "D-pad Right", "none"),
+            KeyOption(Id::KeyUnallocBack, "unalloc_back", "Back", "Back when not assigned in Driving, HUD, or Menus.", "none"),
+            KeyOption2(Id::KeyUnallocBack2, "unalloc_back_2", "Back", "none"),
+            // Controls > Controller (GitHub #27; game/controller_layout.h).
             PadOption(Id::PadGas, "accelerate", "Accelerate", "The gas. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_ACCELERATE"),
             PadOption(Id::PadBrake, "brake", "Brake / Reverse", "Brake, and reverse from a stop. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_BRAKE"),
             PadOption(Id::PadEbrake, "ebrake", "E-Brake", "The handbrake.", "NFSMW_PAD_EBRAKE"),
@@ -631,6 +752,67 @@ namespace settings
             PadOption(Id::PadWorldMap, "world_map", "World Map", "The world map.", "NFSMW_PAD_WORLD_MAP"),
             PadOption(Id::PadSms, "sms", "SMS System", "Your text messages.", "NFSMW_PAD_SMS"),
             PadOption(Id::PadBlacklist, "blacklist", "Blacklist", "The Blacklist.", "NFSMW_PAD_BLACKLIST"),
+            PadSecondaryOption(Id::PadGas2, "accelerate_2", "Accelerate (Secondary)", "Optional second controller input for Accelerate.", "NFSMW_PAD_ACCELERATE_2"),
+            PadSecondaryOption(Id::PadBrake2, "brake_2", "Brake / Reverse (Secondary)", "Optional second controller input for Brake / Reverse.", "NFSMW_PAD_BRAKE_2"),
+            PadSecondaryOption(Id::PadEbrake2, "ebrake_2", "E-Brake (Secondary)", "Optional second controller input for E-Brake.", "NFSMW_PAD_EBRAKE_2"),
+            PadSecondaryOption(Id::PadNitrous2, "nitrous_2", "Nitrous (Secondary)", "Optional second controller input for Nitrous.", "NFSMW_PAD_NITROUS_2"),
+            PadSecondaryOption(Id::PadSpeedbreaker2, "speedbreaker_2", "Speedbreaker (Secondary)", "Optional second controller input for Speedbreaker.", "NFSMW_PAD_SPEEDBREAKER_2"),
+            PadSecondaryOption(Id::PadShiftUp2, "shift_up_2", "Shift Up (Secondary)", "Optional second controller input for Shift Up.", "NFSMW_PAD_SHIFT_UP_2"),
+            PadSecondaryOption(Id::PadShiftDown2, "shift_down_2", "Shift Down (Secondary)", "Optional second controller input for Shift Down.", "NFSMW_PAD_SHIFT_DOWN_2"),
+            PadSecondaryOption(Id::PadCamera2, "camera_2", "Change Camera (Secondary)", "Optional second controller input for Change Camera.", "NFSMW_PAD_CAMERA_2"),
+            PadSecondaryOption(Id::PadReset2, "reset_car_2", "Reset Car (Secondary)", "Optional second controller input for Reset Car.", "NFSMW_PAD_RESET_CAR_2"),
+            PadSecondaryOption(Id::PadEngage2, "engage_2", "Enter Shop / Engage Event (Secondary)", "Optional second controller input for Enter Shop / Engage Event.", "NFSMW_PAD_ENGAGE_2"),
+            PadSecondaryOption(Id::PadWorldMap2, "world_map_2", "World Map (Secondary)", "Optional second controller input for World Map.", "NFSMW_PAD_WORLD_MAP_2"),
+            PadSecondaryOption(Id::PadSms2, "sms_2", "SMS System (Secondary)", "Optional second controller input for SMS System.", "NFSMW_PAD_SMS_2"),
+            PadSecondaryOption(Id::PadBlacklist2, "blacklist_2", "Blacklist (Secondary)", "Optional second controller input for Blacklist.", "NFSMW_PAD_BLACKLIST_2"),
+            PadFullSecondaryOption(Id::PadSteerLeft2, "steer_left_2", "Steer Left (Secondary)", "Optional second controller input for Steer Left.", "NFSMW_PAD_STEER_LEFT_2"),
+            PadFullSecondaryOption(Id::PadSteerRight2, "steer_right_2", "Steer Right (Secondary)", "Optional second controller input for Steer Right.", "NFSMW_PAD_STEER_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadPause2, "pause_2", "Pause Game (Secondary)", "Optional second controller input for Pause Game.", "NFSMW_PAD_PAUSE_2"),
+            PadFullSecondaryOption(Id::PadNextSong2, "next_song_2", "Next Song (Secondary)", "Optional second controller input for Next Song.", "NFSMW_PAD_NEXT_SONG_2"),
+            PadFullSecondaryOption(Id::PadSkipCutscene2, "skip_cutscene_2", "Skip Cutscene (Secondary)", "Optional second controller input for Skip Cutscene.", "NFSMW_PAD_SKIP_CUTSCENE_2"),
+            PadFullSecondaryOption(Id::PadMenuUp2, "menu_up_2", "Menu Up (Secondary)", "Optional second controller input for Menu Up.", "NFSMW_PAD_MENU_UP_2"),
+            PadFullSecondaryOption(Id::PadMenuDown2, "menu_down_2", "Menu Down (Secondary)", "Optional second controller input for Menu Down.", "NFSMW_PAD_MENU_DOWN_2"),
+            PadFullSecondaryOption(Id::PadMenuLeft2, "menu_left_2", "Menu Left (Secondary)", "Optional second controller input for Menu Left.", "NFSMW_PAD_MENU_LEFT_2"),
+            PadFullSecondaryOption(Id::PadMenuRight2, "menu_right_2", "Menu Right (Secondary)", "Optional second controller input for Menu Right.", "NFSMW_PAD_MENU_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadMenuAccept2, "menu_accept_2", "Menu Accept (Secondary)", "Optional second controller input for Menu Accept.", "NFSMW_PAD_MENU_ACCEPT_2"),
+            PadFullSecondaryOption(Id::PadMenuBack2, "menu_back_2", "Menu Back (Secondary)", "Optional second controller input for Menu Back.", "NFSMW_PAD_MENU_BACK_2"),
+            PadFullSecondaryOption(Id::PadMenuStart2, "menu_start_2", "Menu Start (Secondary)", "Optional second controller input for Menu Start.", "NFSMW_PAD_MENU_START_2"),
+            PadFullSecondaryOption(Id::PadMenuPrevTab2, "menu_prev_tab_2", "Menu Prev Tab (Secondary)", "Optional second controller input for Menu Prev Tab.", "NFSMW_PAD_MENU_PREV_TAB_2"),
+            PadFullSecondaryOption(Id::PadMenuNextTab2, "menu_next_tab_2", "Menu Next Tab (Secondary)", "Optional second controller input for Menu Next Tab.", "NFSMW_PAD_MENU_NEXT_TAB_2"),
+            PadFullSecondaryOption(Id::PadMenuActionX2, "menu_action_x_2", "Menu X / Action (Secondary)", "Optional second controller input for Menu X / Action.", "NFSMW_PAD_MENU_ACTION_X_2"),
+            PadFullSecondaryOption(Id::PadMenuOptionY2, "menu_option_y_2", "Menu Y / Options (Secondary)", "Optional second controller input for Menu Y / Options.", "NFSMW_PAD_MENU_OPTION_Y_2"),
+            PadFullSecondaryOption(Id::PadMenuZoomIn2, "menu_zoom_in_2", "Menu Zoom In (Secondary)", "Optional second controller input for Menu Zoom In.", "NFSMW_PAD_MENU_ZOOM_IN_2"),
+            PadFullSecondaryOption(Id::PadMenuZoomOut2, "menu_zoom_out_2", "Menu Zoom Out (Secondary)", "Optional second controller input for Menu Zoom Out.", "NFSMW_PAD_MENU_ZOOM_OUT_2"),
+            PadFullSecondaryOption(Id::PadMenuCamUp2, "menu_cam_up_2", "Menu Camera Up (Secondary)", "Optional second controller input for Menu Camera Up.", "NFSMW_PAD_MENU_CAM_UP_2"),
+            PadFullSecondaryOption(Id::PadMenuCamDown2, "menu_cam_down_2", "Menu Camera Down (Secondary)", "Optional second controller input for Menu Camera Down.", "NFSMW_PAD_MENU_CAM_DOWN_2"),
+            PadFullSecondaryOption(Id::PadMenuCamLeft2, "menu_cam_left_2", "Menu Camera Left (Secondary)", "Optional second controller input for Menu Camera Left.", "NFSMW_PAD_MENU_CAM_LEFT_2"),
+            PadFullSecondaryOption(Id::PadMenuCamRight2, "menu_cam_right_2", "Menu Camera Right (Secondary)", "Optional second controller input for Menu Camera Right.", "NFSMW_PAD_MENU_CAM_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadMenuTrax2, "menu_trax_2", "EA Trax / L-Stick (Secondary)", "Optional second controller input for EA Trax / L-Stick.", "NFSMW_PAD_MENU_TRAX_2"),
+            PadFullSecondaryOption(Id::PadMenuExtraRS2, "menu_extra_rs_2", "R-Stick Click (Secondary)", "Optional second controller input for R-Stick Click.", "NFSMW_PAD_MENU_EXTRA_RS_2"),
+            PadFullPrimaryOption(Id::PadSteerLeft, "steer_left", "Steer Left (Primary)", "Primary controller input override for Steer Left.", "NFSMW_PAD_STEER_LEFT"),
+            PadFullPrimaryOption(Id::PadSteerRight, "steer_right", "Steer Right (Primary)", "Primary controller input override for Steer Right.", "NFSMW_PAD_STEER_RIGHT"),
+            PadFullPrimaryOption(Id::PadPause, "pause", "Pause Game (Primary)", "Primary controller input override for Pause Game.", "NFSMW_PAD_PAUSE"),
+            PadFullPrimaryOption(Id::PadNextSong, "next_song", "Next Song (Primary)", "Primary controller input override for Next Song.", "NFSMW_PAD_NEXT_SONG"),
+            PadFullPrimaryOption(Id::PadSkipCutscene, "skip_cutscene", "Skip Cutscene (Primary)", "Primary controller input override for Skip Cutscene.", "NFSMW_PAD_SKIP_CUTSCENE"),
+            PadFullPrimaryOption(Id::PadMenuUp, "menu_up", "Menu Up (Primary)", "Primary controller input override for Menu Up.", "NFSMW_PAD_MENU_UP"),
+            PadFullPrimaryOption(Id::PadMenuDown, "menu_down", "Menu Down (Primary)", "Primary controller input override for Menu Down.", "NFSMW_PAD_MENU_DOWN"),
+            PadFullPrimaryOption(Id::PadMenuLeft, "menu_left", "Menu Left (Primary)", "Primary controller input override for Menu Left.", "NFSMW_PAD_MENU_LEFT"),
+            PadFullPrimaryOption(Id::PadMenuRight, "menu_right", "Menu Right (Primary)", "Primary controller input override for Menu Right.", "NFSMW_PAD_MENU_RIGHT"),
+            PadFullPrimaryOption(Id::PadMenuAccept, "menu_accept", "Menu Accept (Primary)", "Primary controller input override for Menu Accept.", "NFSMW_PAD_MENU_ACCEPT"),
+            PadFullPrimaryOption(Id::PadMenuBack, "menu_back", "Menu Back (Primary)", "Primary controller input override for Menu Back.", "NFSMW_PAD_MENU_BACK"),
+            PadFullPrimaryOption(Id::PadMenuStart, "menu_start", "Menu Start (Primary)", "Primary controller input override for Menu Start.", "NFSMW_PAD_MENU_START"),
+            PadFullPrimaryOption(Id::PadMenuPrevTab, "menu_prev_tab", "Menu Prev Tab (Primary)", "Primary controller input override for Menu Prev Tab.", "NFSMW_PAD_MENU_PREV_TAB"),
+            PadFullPrimaryOption(Id::PadMenuNextTab, "menu_next_tab", "Menu Next Tab (Primary)", "Primary controller input override for Menu Next Tab.", "NFSMW_PAD_MENU_NEXT_TAB"),
+            PadFullPrimaryOption(Id::PadMenuActionX, "menu_action_x", "Menu X / Action (Primary)", "Primary controller input override for Menu X / Action.", "NFSMW_PAD_MENU_ACTION_X"),
+            PadFullPrimaryOption(Id::PadMenuOptionY, "menu_option_y", "Menu Y / Options (Primary)", "Primary controller input override for Menu Y / Options.", "NFSMW_PAD_MENU_OPTION_Y"),
+            PadFullPrimaryOption(Id::PadMenuZoomIn, "menu_zoom_in", "Menu Zoom In (Primary)", "Primary controller input override for Menu Zoom In.", "NFSMW_PAD_MENU_ZOOM_IN"),
+            PadFullPrimaryOption(Id::PadMenuZoomOut, "menu_zoom_out", "Menu Zoom Out (Primary)", "Primary controller input override for Menu Zoom Out.", "NFSMW_PAD_MENU_ZOOM_OUT"),
+            PadFullPrimaryOption(Id::PadMenuCamUp, "menu_cam_up", "Menu Camera Up (Primary)", "Primary controller input override for Menu Camera Up.", "NFSMW_PAD_MENU_CAM_UP"),
+            PadFullPrimaryOption(Id::PadMenuCamDown, "menu_cam_down", "Menu Camera Down (Primary)", "Primary controller input override for Menu Camera Down.", "NFSMW_PAD_MENU_CAM_DOWN"),
+            PadFullPrimaryOption(Id::PadMenuCamLeft, "menu_cam_left", "Menu Camera Left (Primary)", "Primary controller input override for Menu Camera Left.", "NFSMW_PAD_MENU_CAM_LEFT"),
+            PadFullPrimaryOption(Id::PadMenuCamRight, "menu_cam_right", "Menu Camera Right (Primary)", "Primary controller input override for Menu Camera Right.", "NFSMW_PAD_MENU_CAM_RIGHT"),
+            PadFullPrimaryOption(Id::PadMenuTrax, "menu_trax", "EA Trax / L-Stick (Primary)", "Primary controller input override for EA Trax / L-Stick.", "NFSMW_PAD_MENU_TRAX"),
+            PadFullPrimaryOption(Id::PadMenuExtraRS, "menu_extra_rs", "R-Stick Click (Primary)", "Primary controller input override for R-Stick Click.", "NFSMW_PAD_MENU_EXTRA_RS"),
             // Fixes
             { .id = Id::FixTimebug, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart,
               .table = "fixes", .key = "fix_timebug", .label = "Fix Timebug",
@@ -1279,6 +1461,34 @@ namespace settings
                     (*listener)(id);
         }
 
+        bool ParseTomlTable(std::string_view text, const std::filesystem::path& path,
+            toml::table& root, std::string& error, toml::source_position& where)
+        {
+#if TOML_EXCEPTIONS
+            try
+            {
+                root = toml::parse(text, path.string());
+                return true;
+            }
+            catch (const toml::parse_error& e)
+            {
+                error = e.description();
+                where = e.source().begin;
+                return false;
+            }
+#else
+            toml::parse_result result = toml::parse(text, path.string());
+            if (result)
+            {
+                root = std::move(result).table();
+                return true;
+            }
+            error = result.error().description();
+            where = result.error().source().begin;
+            return false;
+#endif
+        }
+
         // settings.toml is ~3 KB; anything this big isn't one.
         constexpr size_t kMaxFileSize = 1 << 20;
 
@@ -1846,11 +2056,85 @@ namespace settings
         return Load(DefaultPath());
     }
 
+    namespace
+    {
+        bool s_legacyKeysCarried = false;
+
+        // Legacy v0.2.8 [keys] entries (24 Xbox 360 control pairs) carried over
+        // once to the matching operations when loading an older settings.toml.
+        struct LegacyKeyMap
+        {
+            const char* legacyKey;
+            Id drivingOrHud;
+            Id menu;
+        };
+        constexpr LegacyKeyMap kLegacyKeys[] = {
+            { "right_trigger", Id::KeyAccelerate, Id::KeyMenuZoomIn },
+            { "right_trigger_2", Id::KeyAccelerate2, Id::KeyMenuZoomIn2 },
+            { "left_trigger", Id::KeyBrake, Id::KeyMenuZoomOut },
+            { "left_trigger_2", Id::KeyBrake2, Id::KeyMenuZoomOut2 },
+            { "left_stick_left", Id::KeySteerLeft, Id::Count },
+            { "left_stick_left_2", Id::KeySteerLeft2, Id::Count },
+            { "left_stick_right", Id::KeySteerRight, Id::Count },
+            { "left_stick_right_2", Id::KeySteerRight2, Id::Count },
+            { "left_stick_up", Id::Count, Id::Count },
+            { "left_stick_up_2", Id::Count, Id::Count },
+            { "left_stick_down", Id::Count, Id::Count },
+            { "left_stick_down_2", Id::Count, Id::Count },
+            { "a", Id::KeyEbrake, Id::KeyMenuAccept },
+            { "a_2", Id::KeyEbrake2, Id::KeyMenuAccept2 },
+            { "b", Id::KeyNitrous, Id::KeyMenuBack },
+            { "b_2", Id::KeyNitrous2, Id::KeyMenuBack2 },
+            { "x", Id::KeySpeedbreaker, Id::KeyMenuActionX },
+            { "x_2", Id::KeySpeedbreaker2, Id::KeyMenuActionX2 },
+            { "y", Id::KeyLookBack, Id::KeyMenuOptionY },
+            { "y_2", Id::Count, Id::KeyMenuOptionY2 },
+            { "lb", Id::Count, Id::KeyMenuPrevTab },
+            { "lb_2", Id::Count, Id::KeyMenuPrevTab2 },
+            { "rb", Id::KeyCamera, Id::KeyMenuNextTab },
+            { "rb_2", Id::KeyCamera2, Id::KeyMenuNextTab2 },
+            { "dpad_up", Id::KeyEngage, Id::KeyMenuUp },
+            { "dpad_up_2", Id::KeyEngage2, Id::KeyMenuUp2 },
+            { "dpad_down", Id::KeyBlacklist, Id::KeyMenuDown },
+            { "dpad_down_2", Id::KeyBlacklist2, Id::KeyMenuDown2 },
+            { "dpad_left", Id::KeyWorldMap, Id::KeyMenuLeft },
+            { "dpad_left_2", Id::KeyWorldMap2, Id::KeyMenuLeft2 },
+            { "dpad_right", Id::KeySms, Id::KeyMenuRight },
+            { "dpad_right_2", Id::KeySms2, Id::KeyMenuRight2 },
+            { "start", Id::KeyPause, Id::KeyMenuStart },
+            { "start_2", Id::KeyPause2, Id::KeyMenuStart2 },
+            { "back", Id::KeyReset, Id::Count },
+            { "back_2", Id::KeyReset2, Id::Count },
+            { "right_stick_up", Id::KeyShiftUp, Id::KeyMenuCamUp },
+            { "right_stick_up_2", Id::KeyShiftUp2, Id::KeyMenuCamUp2 },
+            { "right_stick_down", Id::KeyShiftDown, Id::KeyMenuCamDown },
+            { "right_stick_down_2", Id::KeyShiftDown2, Id::KeyMenuCamDown2 },
+            { "right_stick_left", Id::Count, Id::KeyMenuCamLeft },
+            { "right_stick_left_2", Id::Count, Id::KeyMenuCamLeft2 },
+            { "right_stick_right", Id::Count, Id::KeyMenuCamRight },
+            { "right_stick_right_2", Id::Count, Id::KeyMenuCamRight2 },
+            { "left_stick_click", Id::KeyNextSong, Id::KeyMenuTrax },
+            { "left_stick_click_2", Id::KeyNextSong2, Id::KeyMenuTrax2 },
+            { "right_stick_click", Id::Count, Id::KeyMenuExtraRS },
+            { "right_stick_click_2", Id::Count, Id::KeyMenuExtraRS2 },
+        };
+
+        int LegacyKeyIndex(std::string_view key)
+        {
+            for (size_t i = 0; i < std::size(kLegacyKeys); i++)
+                if (key == kLegacyKeys[i].legacyKey)
+                    return int(i);
+            return -1;
+        }
+    }
+
     bool Load(const std::filesystem::path& path)
     {
         // Read and parse outside the lock: readers never wait, and writers
         // wait only for the values to be published.
         std::array<std::optional<double>, kCount> fileValues;
+        std::array<std::optional<double>, std::size(kLegacyKeys)> legacyValues;
+        bool hasLegacy = false;
         std::string text, readError, lastError, lastVersion;
         std::vector<int> notices;
         bool rumbleNote = false, menuHint = false;
@@ -1868,27 +2152,7 @@ namespace settings
             toml::table root;
             std::string error;
             toml::source_position where{};
-#if TOML_EXCEPTIONS
-            try
-            {
-                root = toml::parse(text, path.string());
-            }
-            catch (const toml::parse_error& e)
-            {
-                error = e.description();
-                where = e.source().begin;
-            }
-#else
-            toml::parse_result result = toml::parse(text, path.string());
-            if (result)
-                root = std::move(result).table();
-            else
-            {
-                error = result.error().description();
-                where = result.error().source().begin;
-            }
-#endif
-            if (!error.empty())
+            if (!ParseTomlTable(text, path, root, error, where))
             {
                 // Keep the player's file: the next Save would overwrite it.
                 std::filesystem::path bad = path;
@@ -1952,6 +2216,20 @@ namespace settings
                     const Option* o = Find(tableKey.str(), key.str());
                     if (!o)
                     {
+                        if (tableKey.str() == "keys")
+                        {
+                            if (const int idx = LegacyKeyIndex(key.str()); idx >= 0)
+                            {
+                                const Option& keyProto = Info(Id::KeyAccelerate);
+                                std::string source = std::format("{}: {} = {}", path.filename().string(), name, NodeText(node));
+                                if (auto v = Accept(keyProto, RawFromToml(keyProto, node), source, true))
+                                {
+                                    legacyValues[size_t(idx)] = v;
+                                    hasLegacy = true;
+                                }
+                                continue;
+                            }
+                        }
                         fprintf(stderr, "[settings] %s: unknown key %s; ignored\n", path.filename().string().c_str(), name.c_str());
                         continue;
                     }
@@ -1963,6 +2241,48 @@ namespace settings
                     }
                 }
             }
+            if (hasLegacy)
+            {
+                auto setIfMissing = [&](Id target, std::optional<double> val) {
+                    if (target != Id::Count && val && !fileValues[size_t(target)])
+                        fileValues[size_t(target)] = *val;
+                };
+                auto legacy = [&](std::string_view key) -> std::optional<double> {
+                    const int idx = LegacyKeyIndex(key);
+                    return idx >= 0 ? legacyValues[size_t(idx)] : std::nullopt;
+                };
+                for (size_t i = 0; i < std::size(kLegacyKeys); i++)
+                {
+                    setIfMissing(kLegacyKeys[i].drivingOrHud, legacyValues[i]);
+                    setIfMissing(kLegacyKeys[i].menu, legacyValues[i]);
+                }
+                // Special multi-mapped v0.2.8 defaults:
+                //   - a[_2] -> skip_cutscene[_2] (plus ebrake / menu_accept above)
+                //   - Look Back secondary keeps lb if non-none, else y_2
+                //   - Menu D-pad secondary fills from Left Stick when dpad_*_2 is unset/none and distinct
+                setIfMissing(Id::KeySkipCutscene, legacy("a"));
+                setIfMissing(Id::KeySkipCutscene2, legacy("a_2"));
+                if (auto lb = legacy("lb"); lb && *lb != double(keynames::kNone))
+                    setIfMissing(Id::KeyLookBack2, lb);
+                else
+                    setIfMissing(Id::KeyLookBack2, legacy("y_2"));
+                auto fillMenuSecondary = [&](Id menu1, Id menu2, const char* stickKey) {
+                    if (!fileValues[size_t(menu2)] || *fileValues[size_t(menu2)] == double(keynames::kNone))
+                    {
+                        if (auto stick = legacy(stickKey); stick && *stick != double(keynames::kNone))
+                        {
+                            const double primary = fileValues[size_t(menu1)].value_or(Default(size_t(menu1)));
+                            if (*stick != primary)
+                                fileValues[size_t(menu2)] = *stick;
+                        }
+                    }
+                };
+                fillMenuSecondary(Id::KeyMenuUp, Id::KeyMenuUp2, "left_stick_up");
+                fillMenuSecondary(Id::KeyMenuDown, Id::KeyMenuDown2, "left_stick_down");
+                fillMenuSecondary(Id::KeyMenuLeft, Id::KeyMenuLeft2, "left_stick_left");
+                fillMenuSecondary(Id::KeyMenuRight, Id::KeyMenuRight2, "left_stick_right");
+                fprintf(stderr, "[settings] carried over keys from v0.2.8 settings.toml\n");
+            }
             if (error.empty())
                 fprintf(stderr, "[settings] %s: %zu value%s from the file\n", path.string().c_str(), fromFile, fromFile == 1 ? "" : "s");
         }
@@ -1970,6 +2290,7 @@ namespace settings
         std::vector<Id> changed;
         {
             std::lock_guard lock(s_mutex);
+            s_legacyKeysCarried = hasLegacy;
             for (size_t i = 0; i < kCount; i++)
             {
                 double stored = fileValues[i].value_or(Default(i));
@@ -2067,6 +2388,20 @@ namespace settings
         fprintf(stderr, "[settings] Shadow Resolution 1x from v%s (the default before v0.2.4) is now Auto, once%s\n", last.c_str(),
             saved ? "" : ": not saved, so it may be asked again");
         return true;
+    }
+
+    bool MigrateLegacyKeys()
+    {
+        {
+            std::lock_guard lock(s_mutex);
+            if (!s_legacyKeysCarried)
+                return false;
+            s_legacyKeysCarried = false;
+        }
+        const bool saved = Save();
+        fprintf(stderr, "[settings] legacy v0.2.8 [keys] saved in operation format%s\n",
+            saved ? "" : " (save failed; will retry on next launch)");
+        return saved;
     }
 
     bool FileFound()

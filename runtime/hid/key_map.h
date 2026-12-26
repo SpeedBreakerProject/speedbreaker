@@ -1,18 +1,17 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// The keyboard as an Xbox 360 controller (Settings > Controls): the 24
-// controls a key can drive, in the page's order, each with the two settings
-// that hold its keys (user/settings.h, the [keys] table of settings.toml),
-// and how a set of held keys becomes buttons, triggers and stick axes.
-// Header only and SDL-free: hid/input.cpp samples the keys and feeds the
-// result to the pad; ui/settings_menu.cpp draws one row per entry;
-// tests/key_map_test.cpp checks the rules.
+// Xbox 360 controller primitives for keyboard and wheel mapping: the 24
+// hardware inputs on an Xbox 360 pad, XInput button bits, and how held
+// inputs combine into a pad state (`Resolved`). Game-specific action tables
+// and Control Type layouts live under game/ (shared hid/ stays free of any
+// single game's actions).
+//
+// Header only and SDL-free; tests/key_map_test.cpp checks the rules.
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
-
-#include <user/settings.h>
 
 namespace hid::keymap
 {
@@ -43,67 +42,97 @@ namespace hid::keymap
         constexpr uint16_t A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     }
 
-    struct Entry
+    struct ControlInfo
     {
         Control control;
-        settings::Id id;       // the option holding its first key
-        settings::Id id2;      // ...and its second (always id + 1)
         Role role;
         uint16_t button = 0;   // Role::Button
         Axis axis = Axis::LX;  // Role::AxisNeg, AxisPos
+        const char* label;     // badge label ("RT", "A", "L-Stick Left", ...)
     };
 
-    constexpr Entry kEntries[kControls] = {
-        { Control::RightTrigger, settings::Id::KeyRightTrigger, settings::Id::KeyRightTrigger2, Role::RightTrigger },
-        { Control::LeftTrigger, settings::Id::KeyLeftTrigger, settings::Id::KeyLeftTrigger2, Role::LeftTrigger },
-        { Control::LeftStickLeft, settings::Id::KeyLeftStickLeft, settings::Id::KeyLeftStickLeft2, Role::AxisNeg, 0, Axis::LX },
-        { Control::LeftStickRight, settings::Id::KeyLeftStickRight, settings::Id::KeyLeftStickRight2, Role::AxisPos, 0, Axis::LX },
-        { Control::LeftStickUp, settings::Id::KeyLeftStickUp, settings::Id::KeyLeftStickUp2, Role::AxisPos, 0, Axis::LY },
-        { Control::LeftStickDown, settings::Id::KeyLeftStickDown, settings::Id::KeyLeftStickDown2, Role::AxisNeg, 0, Axis::LY },
-        { Control::A, settings::Id::KeyA, settings::Id::KeyA2, Role::Button, button::A },
-        { Control::B, settings::Id::KeyB, settings::Id::KeyB2, Role::Button, button::B },
-        { Control::X, settings::Id::KeyX, settings::Id::KeyX2, Role::Button, button::X },
-        { Control::Y, settings::Id::KeyY, settings::Id::KeyY2, Role::Button, button::Y },
-        { Control::LB, settings::Id::KeyLB, settings::Id::KeyLB2, Role::Button, button::LeftShoulder },
-        { Control::RB, settings::Id::KeyRB, settings::Id::KeyRB2, Role::Button, button::RightShoulder },
-        { Control::DpadUp, settings::Id::KeyDpadUp, settings::Id::KeyDpadUp2, Role::Button, button::DpadUp },
-        { Control::DpadDown, settings::Id::KeyDpadDown, settings::Id::KeyDpadDown2, Role::Button, button::DpadDown },
-        { Control::DpadLeft, settings::Id::KeyDpadLeft, settings::Id::KeyDpadLeft2, Role::Button, button::DpadLeft },
-        { Control::DpadRight, settings::Id::KeyDpadRight, settings::Id::KeyDpadRight2, Role::Button, button::DpadRight },
-        { Control::Start, settings::Id::KeyStart, settings::Id::KeyStart2, Role::Button, button::Start },
-        { Control::Back, settings::Id::KeyBack, settings::Id::KeyBack2, Role::Button, button::Back },
-        { Control::RightStickUp, settings::Id::KeyRightStickUp, settings::Id::KeyRightStickUp2, Role::AxisPos, 0, Axis::RY },
-        { Control::RightStickDown, settings::Id::KeyRightStickDown, settings::Id::KeyRightStickDown2, Role::AxisNeg, 0, Axis::RY },
-        { Control::RightStickLeft, settings::Id::KeyRightStickLeft, settings::Id::KeyRightStickLeft2, Role::AxisNeg, 0, Axis::RX },
-        { Control::RightStickRight, settings::Id::KeyRightStickRight, settings::Id::KeyRightStickRight2, Role::AxisPos, 0, Axis::RX },
-        { Control::LeftStickClick, settings::Id::KeyLeftStickClick, settings::Id::KeyLeftStickClick2, Role::Button, button::LeftThumb },
-        { Control::RightStickClick, settings::Id::KeyRightStickClick, settings::Id::KeyRightStickClick2, Role::Button, button::RightThumb },
+    constexpr ControlInfo kControlTable[kControls] = {
+        { Control::RightTrigger, Role::RightTrigger, 0, Axis::LX, "RT" },
+        { Control::LeftTrigger, Role::LeftTrigger, 0, Axis::LX, "LT" },
+        { Control::LeftStickLeft, Role::AxisNeg, 0, Axis::LX, "L-Stick Left" },
+        { Control::LeftStickRight, Role::AxisPos, 0, Axis::LX, "L-Stick Right" },
+        { Control::LeftStickUp, Role::AxisPos, 0, Axis::LY, "L-Stick Up" },
+        { Control::LeftStickDown, Role::AxisNeg, 0, Axis::LY, "L-Stick Down" },
+        { Control::A, Role::Button, button::A, Axis::LX, "A" },
+        { Control::B, Role::Button, button::B, Axis::LX, "B" },
+        { Control::X, Role::Button, button::X, Axis::LX, "X" },
+        { Control::Y, Role::Button, button::Y, Axis::LX, "Y" },
+        { Control::LB, Role::Button, button::LeftShoulder, Axis::LX, "LB" },
+        { Control::RB, Role::Button, button::RightShoulder, Axis::LX, "RB" },
+        { Control::DpadUp, Role::Button, button::DpadUp, Axis::LX, "D-pad Up" },
+        { Control::DpadDown, Role::Button, button::DpadDown, Axis::LX, "D-pad Down" },
+        { Control::DpadLeft, Role::Button, button::DpadLeft, Axis::LX, "D-pad Left" },
+        { Control::DpadRight, Role::Button, button::DpadRight, Axis::LX, "D-pad Right" },
+        { Control::Start, Role::Button, button::Start, Axis::LX, "Start" },
+        { Control::Back, Role::Button, button::Back, Axis::LX, "Back" },
+        { Control::RightStickUp, Role::AxisPos, 0, Axis::RY, "R-Stick Up" },
+        { Control::RightStickDown, Role::AxisNeg, 0, Axis::RY, "R-Stick Down" },
+        { Control::RightStickLeft, Role::AxisNeg, 0, Axis::RX, "R-Stick Left" },
+        { Control::RightStickRight, Role::AxisPos, 0, Axis::RX, "R-Stick Right" },
+        { Control::LeftStickClick, Role::Button, button::LeftThumb, Axis::LX, "L-Stick Click" },
+        { Control::RightStickClick, Role::Button, button::RightThumb, Axis::LX, "R-Stick Click" },
     };
 
-    consteval bool EntriesInOrder()
+    consteval bool ControlsInOrder()
     {
         for (size_t i = 0; i < kControls; i++)
-            if (size_t(kEntries[i].control) != i || size_t(kEntries[i].id) != size_t(settings::Id::KeyRightTrigger) + 2 * i ||
-                size_t(kEntries[i].id2) != size_t(kEntries[i].id) + 1)
+            if (size_t(kControlTable[i].control) != i)
                 return false;
         return true;
     }
-    static_assert(EntriesInOrder(), "one Entry per Control, in Control order, over the Key options in pairs");
+    static_assert(ControlsInOrder(), "one ControlInfo per Control, in Control order");
 
-    // The control either of a Key option's keys belongs to.
-    constexpr const Entry& EntryOf(settings::Id id)
+    constexpr const ControlInfo& Info(Control c)
     {
-        return kEntries[(size_t(id) - size_t(settings::Id::KeyRightTrigger)) / 2];
+        return kControlTable[size_t(c)];
     }
 
-    // What the held keys amount to.
+    // What held keyboard inputs amount to as an Xbox 360 pad state.
     struct Resolved
     {
         uint16_t buttons = 0;
         bool leftTrigger = false, rightTrigger = false;  // a trigger key is down: that trigger at full
         bool axisSet[size_t(Axis::Count)] = {};          // either key of the axis is down: the keyboard has the axis
         float axis[size_t(Axis::Count)] = {};            // +1, 0 (both keys) or -1 while set; up is positive, as XInput has it
+
+        constexpr bool Any() const
+        {
+            return buttons || leftTrigger || rightTrigger ||
+                axisSet[0] || axisSet[1] || axisSet[2] || axisSet[3];
+        }
     };
+
+    constexpr void Apply(Resolved& r, Control c)
+    {
+        if (size_t(c) >= kControls)
+            return;
+        const ControlInfo& info = kControlTable[size_t(c)];
+        switch (info.role)
+        {
+        case Role::Button:
+            r.buttons |= info.button;
+            break;
+        case Role::LeftTrigger:
+            r.leftTrigger = true;
+            break;
+        case Role::RightTrigger:
+            r.rightTrigger = true;
+            break;
+        case Role::AxisNeg:
+            r.axisSet[size_t(info.axis)] = true;
+            r.axis[size_t(info.axis)] -= 1.0f;
+            break;
+        case Role::AxisPos:
+            r.axisSet[size_t(info.axis)] = true;
+            r.axis[size_t(info.axis)] += 1.0f;
+            break;
+        }
+    }
 
     // pressed[i]: either key bound to Control(i) is down. Buttons OR in; an axis
     // is its positive key minus its negative one, and belongs to the
@@ -112,31 +141,25 @@ namespace hid::keymap
     {
         Resolved r;
         for (size_t i = 0; i < kControls; i++)
-        {
-            if (!pressed[i])
-                continue;
-            const Entry& e = kEntries[i];
-            switch (e.role)
-            {
-            case Role::Button:
-                r.buttons |= e.button;
-                break;
-            case Role::LeftTrigger:
-                r.leftTrigger = true;
-                break;
-            case Role::RightTrigger:
-                r.rightTrigger = true;
-                break;
-            case Role::AxisNeg:
-                r.axisSet[size_t(e.axis)] = true;
-                r.axis[size_t(e.axis)] -= 1.0f;
-                break;
-            case Role::AxisPos:
-                r.axisSet[size_t(e.axis)] = true;
-                r.axis[size_t(e.axis)] += 1.0f;
-                break;
-            }
-        }
+            if (pressed[i])
+                Apply(r, Control(i));
+        for (float& v : r.axis)
+            v = std::clamp(v, -1.0f, 1.0f);
         return r;
+    }
+
+    // Combines two Resolved states (ORs buttons/triggers; sums and clamps active axes).
+    constexpr Resolved Merge(Resolved a, Resolved b)
+    {
+        a.buttons |= b.buttons;
+        a.leftTrigger |= b.leftTrigger;
+        a.rightTrigger |= b.rightTrigger;
+        for (size_t i = 0; i < size_t(Axis::Count); i++)
+            if (b.axisSet[i])
+            {
+                a.axisSet[i] = true;
+                a.axis[i] = std::clamp(a.axis[i] + b.axis[i], -1.0f, 1.0f);
+            }
+        return a;
     }
 }

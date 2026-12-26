@@ -100,7 +100,7 @@ namespace hid
     void Suspend();
     void Resume();
     // The calling thread's last read of player 1's state (XamInputGetState,
-    // user 0): which of it the keyboard or a wheel held (hid/input_sources.h;
-    // game/controller_split.h). Nothing read yet: all the controller's.
+    // user 0): physical gamepad / wheel / script state plus held keyboard
+    // scancodes (hid/input_sources.h; game/controller_remap.cpp).
     Sources PlayerOneSources();
 }

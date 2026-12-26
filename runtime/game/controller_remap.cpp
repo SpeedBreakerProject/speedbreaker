@@ -1,41 +1,16 @@
-// SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
+// SpeedBreaker runtime. GPL-3.0-or-later (see COPYING). See controller_remap.h.
 //
-// Settings > Controls > Controller (GitHub #27): the player's layout
-// (game/controller_layout.h) given to the game as its own controller data.
-// Built on feelbadinc's "Modern Gamepad Layouts" (PR #109): the bindings are
-// attrib data (class "controller": one collection per control type, and the
-// HUD's map), an input map is built from a collection by sub_8239D8F0 ->
-// sub_8239E438, which asks the attribute lookup sub_8214B758 for each
-// action's records, and while one of our builds runs, the lookup's answer for
-// a remapped action is our node; the controls picture's labels are the
-// game's own table, rewritten around each fill.
-//
-// With the layout at its default (every row the game's configuration 1),
-// nothing here changes anything: each hook calls the original, after one
-// cached settings check (sub_8239D8F0, the controls and loading screens'
-// fills, the picture's choice) or one relaxed load (sub_8214B758). Otherwise:
-//   - every control type's map (whichever the game's Options > Controller
-//     has, both steering choices, every player's) is built from
-//     configuration 1 with the layout's actions: steering on the left stick;
-//   - the HUD's map is built from the stick types' with the layout's D-pad
-//     actions; its Pause, Skip Cutscene and Next Song stay as they are;
-//   - the menus' maps (another collection) are not touched: A, B and the rest
-//     keep their menu meanings;
-//   - a change applies at once: each map rebuilds at the game's next call
-//     (the game asks every frame; its own early-out is kept, against the
-//     caller's key);
-//   - the keyboard and a wheel keep the game's own bindings: where the game
-//     reads player 1's maps (sub_8239DB08), their part of the state is read
-//     by the map the game builds itself for that player, the controller's
-//     by the layout's (game/controller_split.h). With no layout of ours ever
-//     in effect this run, that hook calls the original after one load.
-//
-// NFSMW_CONTROLLER_LOG=1 logs every controller collection the game builds
-// (each action's key and records, and what replaced them); =all also builds
-// every control type and both HUD maps once, at the first build (a
-// diagnostic). Either, or
-// =split alone, logs each action the keyboard's or wheel's part moves.
+// Combines GitHub #27 custom controller remapping (game/controller_layout.h)
+// with per-context keyboard operation mapping (game/controller_keys.h):
+//   - Physical controllers use the game's active Control Type (1-10) when
+//     [controller] is at its default, or the player's #27 layout when modified.
+//   - Keyboards resolve per map context (Driving, HUD, Menus) from holder + 628
+//     without leaking across transitions; when #27 is active on player 1,
+//     controller and keyboard/wheel read separate maps and merge by action
+//     (game/controller_split.h).
 #include <stdafx.h>
+#include "controller_remap.h"
+#include <game/controller_keys.h>
 #include <game/controller_layout.h>
 #include <game/controller_split.h>
 #include <game/fe.h>
@@ -44,12 +19,15 @@
 #include <region/region.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <kernel/function.h>
@@ -57,30 +35,37 @@
 #include <kernel/memory.h>
 #include <user/settings.h>
 
+extern "C" PPC_FUNC(__imp__sub_8239D8F0);
+extern "C" PPC_FUNC(__imp__sub_8239DB08);
+extern "C" PPC_FUNC(__imp__sub_8214B758);
+extern "C" PPC_FUNC(__imp__sub_8223F708);
+extern "C" PPC_FUNC(__imp__sub_8223FC18);
+extern "C" PPC_FUNC(__imp__sub_822BA768);
+
 namespace
 {
     namespace ctl = game::controller;
+    namespace keys = game::keys;
+    namespace km = hid::keymap;
+    namespace split = game::controller::split;
 
-    // The control types' collections, in the game's own table's order
-    // (0x8206247C: configuration * 2 + stick steering), feelbadinc's types
-    // 6, 1, 7, 2, 8, 3, 9, 4, 10, 5; then the HUD's (D-pad, stick).
-    constexpr uint32_t kTypeCollections[] = { 0x73928352, 0xAD37E45A, 0x35229E26, 0x58341EC2, 0xEAA1761D,
-        0x58CB8BB8, 0xE7901ECC, 0xCFA829CC, 0x80D3785A, 0x2BC75215 };
-    constexpr uint32_t kConfiguration1 = 0xAD37E45A;  // stick steering: the game's default, and the layout's base
-    constexpr uint32_t kHudDpad = 0xCAAE372F;
-    constexpr uint32_t kHudStick = 0x26190AC6;
-    constexpr uint32_t kHolderDevice = 616;  // the map holder: its device...
-    constexpr uint32_t kHolderKey = 628;     // ...and collection (sub_8239D8F0's early-out compares both)
+    constexpr uint32_t kConfiguration1 = 0xAD37E45A;  // stick steering: the game's default, and #27's base
+    constexpr uint32_t kHolderDevice = 616;             // the map holder: its device...
+    constexpr uint32_t kHolderKey = 628;                // ...and collection (sub_8239D8F0's early-out compares both)
+    constexpr uint32_t kX360Stick = 0xEC3C0443;         // LOADING_CONTROLLER_X360; the D-pad one is +1
+    constexpr uint32_t kLabelTable = 0x828FFBB0;        // 17 slots x 5 configurations, label hashes
+    constexpr uint32_t kControlsPlayer = 0x82A2C518;    // the controls screen's player
+    constexpr uint32_t kFeDatabase = 0x82A2C684;        // its +0x10: the players' settings
+    constexpr uint32_t kGameFlowState = 0x82A39AD8;     // 3 = Frontend
 
     enum class Map : uint8_t { Other, Type, Hud };
 
     Map MapOf(uint32_t collection)
     {
-        if (collection == kHudDpad || collection == kHudStick)
+        if (collection == keys::kHudDpad || collection == keys::kHudStick)
             return Map::Hud;
-        for (uint32_t c : kTypeCollections)
-            if (c == collection)
-                return Map::Type;
+        if (keys::ControlTypeFromCollectionHash(collection) > 0)
+            return Map::Type;
         return Map::Other;
     }
 
@@ -95,14 +80,45 @@ namespace
         return level;
     }
 
-    // The layout in effect, re-read when any setting changes. Any thread.
+    // Active Control Type (1-10) observed from player 1's map / JoystickSettings.
+    std::atomic<int> s_detectedControlType{ 1 };
+
+    uint32_t JoystickSettings(uint8_t* base, uint32_t player)
+    {
+        const uint32_t db = PPC_LOAD_U32(region::Addr(kFeDatabase));
+        const uint32_t players = db ? PPC_LOAD_U32(db + 0x10) : 0;
+        return players && player < 4 ? players + 20 * player + 136 : 0;
+    }
+
+    void SyncDetectedTypeFromJoystick(uint8_t* base, uint32_t player)
+    {
+        if (player != 0)
+            return;
+        const uint32_t js = JoystickSettings(base, player);
+        if (!js)
+            return;
+        const uint8_t stick = PPC_LOAD_U8(js + 7);
+        const uint32_t config = PPC_LOAD_U32(js + 8);
+        if (config < 5)
+            s_detectedControlType.store((stick ? 1 : 6) + int(config), std::memory_order_relaxed);
+    }
+
+    bool FrontendActive(uint8_t* base)
+    {
+        if (!base)
+            return false;
+        return PPC_LOAD_U32(region::Addr(kGameFlowState)) == 3;
+    }
+
+    // #27 controller layout in effect, re-read when any setting changes. Any thread.
     struct State
     {
         uint64_t generation = ~0ull;
         ctl::Layout layout = ctl::DefaultLayout();
-        bool active = false;  // not the default: ours replaces the game's
+        ctl::SecondaryLayout secondary = ctl::DefaultSecondaryLayout();
+        bool active = false;
     };
-    std::atomic<bool> s_everActive = false;  // a layout of ours was in effect at some point this run
+    std::atomic<bool> s_everActive = false;
 
     const State& Current()
     {
@@ -112,22 +128,22 @@ namespace
         {
             state.generation = generation;
             state.layout = ctl::EffectiveLayout();
-            state.active = !ctl::IsDefault(state.layout);
+            state.secondary = ctl::EffectiveSecondaryLayout();
+            state.active = !ctl::IsDefault(state.layout) || !ctl::IsSecondaryDefault(state.secondary);
             if (state.active && !s_everActive.exchange(true))
-                fprintf(stderr, "[controller] a layout of Settings > Controls > Controller is in use\n");
+                fprintf(stderr, "[controller] a custom controller layout is in use\n");
         }
         return state;
     }
 
-    // The map holders the game builds into (one per map and player), with
-    // the layout each was built with: a holder whose map is from another
-    // layout (or from before one of ours was ever in effect) rebuilds.
+    // The map holders the game builds into, with the #27 layout each was built with.
     struct Holder
     {
         uint32_t at;
         ctl::Layout layout;
+        ctl::SecondaryLayout secondary;
         bool active;
-        uint32_t own = 0;  // a holder of ours with the game's own map for the same player (the split's; 0: none yet)
+        uint32_t own = 0;  // our own-map holder with the game's Control Type bindings for split/merge
     };
     std::mutex s_holdersMutex;
     std::vector<Holder> s_holders;
@@ -138,18 +154,17 @@ namespace
         for (Holder& h : s_holders)
             if (h.at == at)
             {
-                if (h.active == st.active && (!st.active || h.layout == st.layout))
+                if (h.active == st.active && (!st.active || (h.layout == st.layout && h.secondary == st.secondary)))
                     return false;
                 h.layout = st.layout;
+                h.secondary = st.secondary;
                 h.active = st.active;
                 return true;
             }
-        s_holders.push_back({ at, st.layout, st.active });
+        s_holders.push_back({ at, st.layout, st.secondary, st.active });
         return true;
     }
 
-    // The holder has a map built with a layout of ours; `own`: its
-    // own-map holder, if it has one yet.
     bool LayoutHolder(uint32_t at, uint32_t& own)
     {
         std::lock_guard lock(s_holdersMutex);
@@ -170,9 +185,6 @@ namespace
                 h.own = own;
     }
 
-    // A map that isn't ours goes into the holder (another collection's: a
-    // menu's, say, in a holder the game made where a freed one of ours
-    // was): from now on the address holds the game's own map.
     void NotLayout(uint32_t at)
     {
         std::lock_guard lock(s_holdersMutex);
@@ -181,10 +193,6 @@ namespace
                 h.active = false;
     }
 
-    // Our attrib data, in guest memory, written for the layout at each
-    // build: per attribute a node ({?, data, ?, flags at +0xB}) and an array
-    // ({u16 count, u16 count, u16 record size, u16 0}, then the records:
-    // {hash64 high, low, hash32, name, flag, deadzone, 0, 0}).
     constexpr uint32_t kRecordSize = 0x20;
     constexpr uint32_t kMaxRecords = 2;  // Look Back's two rows
     struct Attribute
@@ -194,7 +202,7 @@ namespace
         uint32_t node = 0, array = 0;
         uint32_t count = 0;
     };
-    std::vector<Attribute> s_attributes;  // built once, on the game thread
+    std::vector<Attribute> s_attributes;
     uint32_t s_names[ctl::kInputs] = {};
     std::mutex s_dataMutex;
 
@@ -205,8 +213,7 @@ namespace
         return g_memory.MapVirtual(p);
     }
 
-    // The attributes and their records for `layout`. Under s_dataMutex.
-    void WriteData(uint8_t* base, const ctl::Layout& layout)
+    void WriteData(uint8_t* base, const ctl::Layout& layout, const ctl::SecondaryLayout& sec)
     {
         if (s_attributes.empty())
         {
@@ -241,18 +248,25 @@ namespace
                 const ctl::ActionInfo& a = ctl::kActionTable[i];
                 if (ctl::hash::Key32(a.attrib) != at.key || at.count >= kMaxRecords)
                     continue;
-                const ctl::Input input = layout[i];
-                const char* name = ctl::Info(input).attrib;
-                const uint64_t h64 = ctl::hash::Key64(name);
-                const uint32_t r = at.array + 8 + kRecordSize * at.count++;
-                PPC_STORE_U32(r + 0, uint32_t(h64 >> 32));
-                PPC_STORE_U32(r + 4, uint32_t(h64));
-                PPC_STORE_U32(r + 8, ctl::hash::Key32(name));
-                PPC_STORE_U32(r + 12, s_names[size_t(input)]);
-                PPC_STORE_U32(r + 16, a.flag);
-                PPC_STORE_U32(r + 20, std::bit_cast<uint32_t>(ctl::RecordDeadzone(a, input)));
-                PPC_STORE_U32(r + 24, 0);
-                PPC_STORE_U32(r + 28, 0);
+                auto append = [&](ctl::Input input) {
+                    if (size_t(input) >= ctl::kInputs || at.count >= kMaxRecords)
+                        return;
+                    const char* name = ctl::Info(input).attrib;
+                    const uint64_t h64 = ctl::hash::Key64(name);
+                    const uint32_t r = at.array + 8 + kRecordSize * at.count++;
+                    PPC_STORE_U32(r + 0, uint32_t(h64 >> 32));
+                    PPC_STORE_U32(r + 4, uint32_t(h64));
+                    PPC_STORE_U32(r + 8, ctl::hash::Key32(name));
+                    PPC_STORE_U32(r + 12, s_names[size_t(input)]);
+                    PPC_STORE_U32(r + 16, a.flag);
+                    PPC_STORE_U32(r + 20, std::bit_cast<uint32_t>(ctl::RecordDeadzone(a, input)));
+                    PPC_STORE_U32(r + 24, 0);
+                    PPC_STORE_U32(r + 28, 0);
+                };
+                append(layout[i]);
+                if (const size_t secIdx = ctl::SecondaryIndex(a.action);
+                    secIdx < ctl::kSecondaryActions && sec[secIdx] != ctl::Input::Count && sec[secIdx] != layout[i])
+                    append(sec[secIdx]);
             }
             PPC_STORE_U16(at.array + 0, uint16_t(at.count));
             PPC_STORE_U16(at.array + 2, uint16_t(at.count));
@@ -261,21 +275,18 @@ namespace
         }
     }
 
-    // A build of ours on this thread: which map's attributes it replaces.
-    std::atomic<int> s_builds = 0;  // any thread's (the lookup's one test when there's none)
+    std::atomic<int> s_builds = 0;
     thread_local Map t_building = Map::Other;
     thread_local bool t_logging = false;
 
     const char* GuestName(uint8_t* base, uint32_t at)
     {
-        // Heap strings and the image's; anything else is not a name.
         if (at == 0 || at >= 0xC0000000u)
             return "?";
         const char* s = reinterpret_cast<const char*>(base + at);
         return strnlen(s, 16) < 16 ? s : "?";
     }
 
-    // One record (see WriteData), as the map builder reads it.
     void LogRecord(uint8_t* base, uint32_t r, std::string& line)
     {
         char buf[160];
@@ -286,8 +297,6 @@ namespace
         line += buf;
     }
 
-    // The lookup's result (out: {instance, ?, node, single value}) as the
-    // builder walks it (sub_82145E10's count, sub_8214EDA8's elements).
     void LogLookup(uint8_t* base, uint32_t out, uint32_t key, const char* what)
     {
         const uint32_t node = PPC_LOAD_U32(out + 8);
@@ -320,17 +329,50 @@ namespace
         fprintf(stderr, "%s\n", line.c_str());
     }
 
-    void Build(PPCContext& ctx, uint8_t* base, uint32_t collection, Map ours, const State* st);
+    void Build(PPCContext& ctx, uint8_t* base, uint32_t collection, Map ours, const State* st)
+    {
+        PPCContext call = ctx;
+        call.r5.u64 = collection;
+        const bool log = LogLevel() != 0;
+        if (log)
+            fprintf(stderr, "[controller] build %08X for %08X (device %d, lr %08X)%s\n", collection, ctx.r5.u32, int(call.r4.s32),
+                uint32_t(ctx.lr), ours == Map::Other ? "" : ours == Map::Type ? ": the layout's actions" : ": the layout's HUD actions");
+        else if (ours != Map::Other)
+            fprintf(stderr, "[controller] player %d's %s map: the layout (from %08X; the game asked for %08X)\n", int(call.r4.s32),
+                ours == Map::Type ? "driving" : "HUD", collection, ctx.r5.u32);
+        std::unique_lock lock(s_dataMutex, std::defer_lock);
+        if (ours != Map::Other)
+        {
+            lock.lock();
+            WriteData(base, st->layout, st->secondary);
+        }
+        t_building = ours;
+        t_logging = log;
+        s_builds.fetch_add(1, std::memory_order_relaxed);
+        SB_ORIGINAL(sub_8239D8F0)(call, base);
+        s_builds.fetch_sub(1, std::memory_order_relaxed);
+        t_building = Map::Other;
+        t_logging = false;
+    }
 }
 
-// Builds an input map (r3: its holder) for a device (r4) from a controller
-// collection (r5: its key). The game calls it every frame for the player's
-// map and the HUD's; it returns at once when the holder has that device and
-// collection already.
+namespace game::controller
+{
+    int DetectedControlType()
+    {
+        return s_detectedControlType.load(std::memory_order_relaxed);
+    }
+}
+
+// Builds an input map (r3: holder, r4: device, r5: collection key).
 SB_HOOK(sub_8239D8F0)
 {
-    const int log = LogLevel();
     const uint32_t key = ctx.r5.u32;
+    if (ctx.r4.s32 == 0)
+        if (const int type = keys::ControlTypeFromCollectionHash(key); type > 0)
+            s_detectedControlType.store(type, std::memory_order_relaxed);
+
+    const int log = LogLevel();
     if (log == 0 && !s_everActive.load(std::memory_order_relaxed) && !Current().active)
     {
         SB_ORIGINAL(sub_8239D8F0)(ctx, base);
@@ -342,12 +384,12 @@ SB_HOOK(sub_8239D8F0)
         static std::atomic<bool> s_dumped = false;
         if (!s_dumped.exchange(true))
         {
-            for (uint32_t c : kTypeCollections)
+            for (uint32_t c : keys::kTypeCollections)
                 Build(ctx, base, c, Map::Other, nullptr);
-            Build(ctx, base, kHudStick, Map::Other, nullptr);
-            Build(ctx, base, kHudDpad, Map::Other, nullptr);
+            Build(ctx, base, keys::kHudDpad, Map::Other, nullptr);
+            Build(ctx, base, keys::kHudStick, Map::Other, nullptr);
             fprintf(stderr, "[controller] (the dump's builds end; the game's own follows)\n");
-            PPC_STORE_U32(holder + kHolderKey, 0);  // the game's own builds next
+            PPC_STORE_U32(holder + kHolderKey, 0);
         }
     }
     const Map map = key ? MapOf(key) : Map::Other;
@@ -364,7 +406,7 @@ SB_HOOK(sub_8239D8F0)
         return;
     }
     if (s_everActive.load(std::memory_order_relaxed) && Stale(holder, st))
-        PPC_STORE_U32(holder + kHolderKey, 0);  // built with another layout: build again
+        PPC_STORE_U32(holder + kHolderKey, 0);
     if (!st.active)
     {
         const bool builds = int32_t(ctx.r4.s32) != int32_t(PPC_LOAD_U32(holder + kHolderDevice)) || key != PPC_LOAD_U32(holder + kHolderKey);
@@ -374,47 +416,16 @@ SB_HOOK(sub_8239D8F0)
             SB_ORIGINAL(sub_8239D8F0)(ctx, base);
         return;
     }
-    // The game's own early-out, against the caller's key (ours builds from another).
     if (int32_t(ctx.r4.s32) == int32_t(PPC_LOAD_U32(holder + kHolderDevice)) && key == PPC_LOAD_U32(holder + kHolderKey))
         return;
-    const uint32_t from = map == Map::Type ? kConfiguration1 : kHudStick;
+    // Stick steering's HUD collection (`0x26190AC6` = keys::kHudDpad) is the base for #27 HUD maps.
+    const uint32_t from = map == Map::Type ? kConfiguration1 : keys::kHudDpad;
     Build(ctx, base, from, map, &st);
     if (PPC_LOAD_U32(holder + kHolderKey) == from)
         PPC_STORE_U32(holder + kHolderKey, key);
 }
 
-namespace
-{
-    void Build(PPCContext& ctx, uint8_t* base, uint32_t collection, Map ours, const State* st)
-    {
-        PPCContext call = ctx;
-        call.r5.u64 = collection;
-        const bool log = LogLevel() != 0;
-        if (log)
-            fprintf(stderr, "[controller] build %08X for %08X (device %d, lr %08X)%s\n", collection, ctx.r5.u32, int(call.r4.s32),
-                uint32_t(ctx.lr), ours == Map::Other ? "" : ours == Map::Type ? ": the layout's actions" : ": the layout's HUD actions");
-        else if (ours != Map::Other)
-            fprintf(stderr, "[controller] player %d's %s map: the layout (from %08X; the game asked for %08X)\n", int(call.r4.s32),
-                ours == Map::Type ? "driving" : "HUD", collection, ctx.r5.u32);
-        std::unique_lock lock(s_dataMutex, std::defer_lock);
-        if (ours != Map::Other)
-        {
-            lock.lock();
-            WriteData(base, st->layout);
-        }
-        t_building = ours;
-        t_logging = log;
-        s_builds.fetch_add(1, std::memory_order_relaxed);
-        SB_ORIGINAL(sub_8239D8F0)(call, base);
-        s_builds.fetch_sub(1, std::memory_order_relaxed);
-        t_building = Map::Other;
-        t_logging = false;
-    }
-}
-
-// The attribute lookup (r3: the result {instance, ?, node, single value},
-// r5: the attribute key). While a build of ours runs on this thread, a
-// remapped action's answer is our node: the original's fields, our array.
+// Attribute lookup hook for #27 custom controller map builds.
 SB_HOOK(sub_8214B758)
 {
     const uint32_t out = ctx.r3.u32;
@@ -439,7 +450,7 @@ SB_HOOK(sub_8214B758)
         for (uint32_t i = 0; i < 16; i += 4)
             if (i != 4)
                 PPC_STORE_U32(at.node + i, original ? PPC_LOAD_U32(original + i) : (i == 0 ? key : 0));
-        PPC_STORE_U8(at.node + 0xB, ((original ? PPC_LOAD_U8(original + 0xB) : 0) & ~0x30) | 0x02);  // an array, at an address
+        PPC_STORE_U8(at.node + 0xB, ((original ? PPC_LOAD_U8(original + 0xB) : 0) & ~0x30) | 0x02);
         PPC_STORE_U32(at.node + 4, at.array);
         PPC_STORE_U32(out + 8, at.node);
         PPC_STORE_U32(out + 12, 0);
@@ -451,28 +462,17 @@ SB_HOOK(sub_8214B758)
         LogLookup(base, out, key, "");
 }
 
-// The keyboard and a wheel keep the game's own bindings (the split:
-// game/controller_split.h has the rules).
 namespace
 {
-    namespace split = ctl::split;
-
-    // A map holder's entries (sub_8239E438 makes them, sub_8239DB08 reads
-    // them): a list at +624 ({?, the end node, ...}; the end node's +0, the
-    // first entry; each entry's +0, the next), each entry {next, prev, flag,
-    // deadzone, ?, action, the device input's number, last value, value}.
     constexpr uint32_t kHolderList = 624;
-    constexpr uint32_t kHolderSize = 0x300;   // past the last field the build touches (+648)
+    constexpr uint32_t kHolderSize = 0x300;
     constexpr uint32_t kEntryAction = 20;
     constexpr uint32_t kEntryInput = 24;
     constexpr uint32_t kEntryValue = 32;
-    // The device (sub_823A3F28 sets it up, sub_823A4050 updates it): +24 its
-    // inputs (16 bytes each: +4 the name's key, +12 where its value is), +36
-    // the XInput port it reads, +776 how many inputs.
     constexpr uint32_t kDeviceInputArray = 24;
     constexpr uint32_t kDevicePort = 36;
     constexpr uint32_t kDeviceInputCount = 776;
-    constexpr uint32_t kMaxDeviceInputs = 32;  // its value arrays hold 30
+    constexpr uint32_t kMaxDeviceInputs = 32;
 
     float LoadFloat(uint8_t* base, uint32_t at) { return std::bit_cast<float>(uint32_t(PPC_LOAD_U32(at))); }
     void StoreFloat(uint8_t* base, uint32_t at, float v) { PPC_STORE_U32(at, std::bit_cast<uint32_t>(v)); }
@@ -506,57 +506,113 @@ namespace
         return on;
     }
 
-    void ReadSplit(PPCContext& ctx, uint8_t* base, uint32_t holder, uint32_t device, uint32_t own, const hid::Sources& src);
-}
-
-// Reads an input map's values (r3: its holder) from a device (r4: its
-// inputs' values, 0..1) into the map's entries; the game calls it every
-// frame for each map (sub_8239DD68), then acts on what changed. With no
-// layout of ours ever in effect this run, the original, after one load.
-// PAL (Spanish): sub_8239DAE0 (survey/region_map.py, reloc-equal). PAL
-// (German): the same address, which survey/region_map.py gives on the German
-// disc too (checked by a German disc's owner, issue #133, with
-// region_addresses_check passing at all 162 addresses).
-SB_HOOK(sub_8239DB08)
-{
-    if (!s_everActive.load(std::memory_order_relaxed))
+    // Prevents a single physical press that enters or leaves a menu from
+    // double-firing on the newly active context while the key stays held.
+    struct TransitionLatch
     {
-        SB_ORIGINAL(sub_8239DB08)(ctx, base);
-        return;
-    }
-    const uint32_t holder = ctx.r3.u32;
-    const uint32_t device = ctx.r4.u32;
-    uint32_t own = 0;
-    const bool layoutMap = LayoutHolder(holder, own);
-    const uint32_t port = device ? PPC_LOAD_U32(device + kDevicePort) : ~0u;
-    const hid::Sources src = hid::PlayerOneSources();
-    if (!split::Wanted(true, layoutMap, port, src))
-    {
-        SB_ORIGINAL(sub_8239DB08)(ctx, base);
-        return;
-    }
-    ReadSplit(ctx, base, holder, device, own, src);
-}
+        hid::KeyMask prevKeys;
+        hid::KeyMask suppressMenu;
+        hid::KeyMask suppressGameplay;
+        std::vector<uint32_t> cycleHolders;
+        bool cycleHadGameplay = false;
+        bool gameplayWasActive = false;
 
-namespace
-{
-    // A read of one of player 1's maps built with a layout of ours, while
-    // the keyboard or a wheel holds something: the controller's part by the
-    // layout's map (the holder), the keyboard's and wheel's by the game's
-    // own map for the same player (a holder of ours: `own`), merged into
-    // the holder's entries, which the game then acts on as it always does.
-    void ReadSplit(PPCContext& ctx, uint8_t* base, uint32_t holder, uint32_t device, uint32_t own, const hid::Sources& src)
+        hid::KeyMask MaskFor(uint8_t* base, uint32_t holder, Map map, const hid::KeyMask& raw)
+        {
+            if (std::find(cycleHolders.begin(), cycleHolders.end(), holder) != cycleHolders.end())
+            {
+                gameplayWasActive = cycleHadGameplay && !FrontendActive(base);
+                cycleHolders.clear();
+                cycleHadGameplay = false;
+            }
+            cycleHolders.push_back(holder);
+            if (map == Map::Type || map == Map::Hud)
+                cycleHadGameplay = true;
+
+            for (size_t w = 0; w < std::size(raw.words); w++)
+            {
+                prevKeys.words[w] &= raw.words[w];
+                suppressMenu.words[w] &= raw.words[w];
+                suppressGameplay.words[w] &= raw.words[w];
+            }
+
+            hid::KeyMask rising;
+            bool anyRising = false;
+            for (size_t w = 0; w < std::size(raw.words); w++)
+            {
+                rising.words[w] = raw.words[w] & ~prevKeys.words[w];
+                anyRising |= rising.words[w] != 0;
+                prevKeys.words[w] |= raw.words[w];
+            }
+
+            if (anyRising)
+            {
+                const bool inMenu = !gameplayWasActive || FrontendActive(base);
+                auto hasBinding = [](keys::Context ctx, uint16_t code) {
+                    for (const keys::Entry& e : keys::kEntries)
+                        if (e.context == ctx &&
+                            (settings::GetInt(e.id) == int(code) || settings::GetInt(e.id2) == int(code)))
+                            return true;
+                    return false;
+                };
+                for (uint16_t code = 1; code < hid::KeyMask::kMaxScancodes; code++)
+                {
+                    if (!rising.Down(code))
+                        continue;
+                    if (inMenu && hasBinding(keys::Context::Menu, code))
+                        suppressGameplay.Set(code);
+                    else if (!inMenu && (hasBinding(keys::Context::Driving, code) || hasBinding(keys::Context::Hud, code)))
+                        suppressMenu.Set(code);
+                }
+            }
+
+            hid::KeyMask out = raw;
+            const hid::KeyMask& mask = map == Map::Other ? suppressMenu : suppressGameplay;
+            for (size_t w = 0; w < std::size(out.words); w++)
+                out.words[w] &= ~mask.words[w];
+            return out;
+        }
+    };
+    TransitionLatch s_latch;
+
+    void ReadDirect(uint8_t* base, uint32_t device, const hid::BasePad& basePad, const km::Resolved& key,
+        const std::function<void()>& callOriginal)
+    {
+        const uint32_t count = std::min<uint32_t>(PPC_LOAD_U32(device + kDeviceInputCount), kMaxDeviceInputs);
+        const uint32_t inputs = PPC_LOAD_U32(device + kDeviceInputArray);
+        std::array<uint32_t, kMaxDeviceInputs> addrs{};
+        std::array<float, kMaxDeviceInputs> saved{};
+
+        for (uint32_t i = 0; i < count; i++)
+        {
+            const uint32_t nameKey = PPC_LOAD_U32(inputs + 16 * i + 4);
+            const uint32_t valAddr = PPC_LOAD_U32(inputs + 16 * i + 12);
+            if (!valAddr)
+                continue;
+            addrs[i] = valAddr;
+            saved[i] = LoadFloat(base, valAddr);
+            StoreFloat(base, valAddr, split::DeviceInputValue(split::Find(nameKey), basePad, key, saved[i]));
+        }
+
+        callOriginal();
+
+        for (uint32_t i = count; i-- > 0;)
+            if (addrs[i])
+                StoreFloat(base, addrs[i], saved[i]);
+    }
+
+    // Reads #27 remapped map (`holder`) for controller and `own` (Control Type)
+    // for keyboard + wheel, then merges per action into `holder`.
+    void ReadSplit(PPCContext& ctx, uint8_t* base, uint32_t holder, uint32_t device, uint32_t own,
+        const hid::Sources& src, const km::Resolved& keyPad)
     {
         if (!own)
         {
             own = GuestAlloc(kHolderSize);
             SetOwnHolder(holder, own);
-            fprintf(stderr, "[controller] the keyboard's and the wheel's presses go by the game's own controls "
-                            "(player 1's map %08X: its own map built beside it)\n", PPC_LOAD_U32(holder + kHolderKey));
+            fprintf(stderr, "[controller] keyboard/wheel use native bindings alongside custom controller layout "
+                            "(map %08X)\n", PPC_LOAD_U32(holder + kHolderKey));
         }
-        // The game's own map for the holder's device and collection (the
-        // caller's: whichever Control Type the player has), built by the
-        // game's own code; its early-out keeps it while both stay.
         PPCContext call = ctx;
         call.r3.u64 = own;
         call.r4.s64 = int32_t(PPC_LOAD_U32(holder + kHolderDevice));
@@ -567,31 +623,32 @@ namespace
             SB_ORIGINAL(sub_8239DB08)(ctx, base);
             return;
         }
-        // The device's values (as the game read them from the merged state),
-        // then each part's, each read by its map, then put back.
+
         const uint32_t count = std::min<uint32_t>(PPC_LOAD_U32(device + kDeviceInputCount), kMaxDeviceInputs);
         const uint32_t inputs = PPC_LOAD_U32(device + kDeviceInputArray);
-        uint32_t at[kMaxDeviceInputs];
-        float merged[kMaxDeviceInputs];
-        const split::DeviceInput* what[kMaxDeviceInputs];
+        uint32_t at[kMaxDeviceInputs]{};
+        float saved[kMaxDeviceInputs]{};
+        const split::DeviceInput* what[kMaxDeviceInputs]{};
         for (uint32_t k = 0; k < count; k++)
         {
             at[k] = PPC_LOAD_U32(inputs + 16 * k + 12);
             what[k] = split::Find(PPC_LOAD_U32(inputs + 16 * k + 4));
-            merged[k] = LoadFloat(base, at[k]);
+            saved[k] = at[k] ? LoadFloat(base, at[k]) : 0.0f;
         }
-        auto read = [&](uint32_t map, float (*part)(float, const hid::Sources&, const split::DeviceInput*)) {
+        auto read = [&](uint32_t map, float (*part)(float, const hid::Sources&, const km::Resolved&, const split::DeviceInput*)) {
             for (uint32_t k = 0; k < count; k++)
-                StoreFloat(base, at[k], part(merged[k], src, what[k]));
+                if (at[k])
+                    StoreFloat(base, at[k], part(saved[k], src, keyPad, what[k]));
             PPCContext c = ctx;
             c.r3.u64 = map;
             c.r4.u64 = device;
             SB_ORIGINAL(sub_8239DB08)(c, base);
         };
         read(holder, split::ControllerValue);
-        read(own, split::KeyboardValue);
+        read(own, split::KeyboardAndWheelValue);
         for (uint32_t k = 0; k < count; k++)
-            StoreFloat(base, at[k], merged[k]);
+            if (at[k])
+                StoreFloat(base, at[k], saved[k]);
 
         thread_local std::vector<split::Entry> layoutEntries, ownEntries;
         thread_local std::vector<uint32_t> layoutAt;
@@ -610,15 +667,13 @@ namespace
             StoreFloat(base, layoutAt[i] + kEntryValue, layoutEntries[i].value);
         if (lost)
         {
-            static std::atomic<bool> s_told = false;
-            if (!s_told.exchange(true))
-                fprintf(stderr, "[controller] the keyboard's press of an action the layout's map %08X doesn't bind: not passed on\n",
+            static std::atomic<bool> told = false;
+            if (!told.exchange(true))
+                fprintf(stderr, "[controller] keyboard press of an action unbound on layout map %08X\n",
                     PPC_LOAD_U32(holder + kHolderKey));
         }
         if (SplitLog())
         {
-            // NFSMW_CONTROLLER_LOG: each action the keyboard's (or the wheel's)
-            // part moves, where the game's own map has it and the layout's.
             thread_local std::vector<std::pair<uint64_t, float>> said;
             ForEachEntry(base, own, [&](uint32_t e) {
                 const int32_t action = int32_t(PPC_LOAD_U32(e + kEntryAction));
@@ -637,41 +692,18 @@ namespace
                     if (int32_t(PPC_LOAD_U32(l + kEntryAction)) == action)
                         layoutOn += std::string(layoutOn.empty() ? "" : "+") + InputName(base, device, PPC_LOAD_U32(l + kEntryInput));
                 });
-                fprintf(stderr, "[controller] split: map %08X action %d, the game's own on %s: %.2f -> %.2f (the layout's map has it on %s)\n",
+                fprintf(stderr, "[controller] split: map %08X action %d on %s: %.2f -> %.2f (layout has %s)\n",
                     PPC_LOAD_U32(holder + kHolderKey), action, InputName(base, device, PPC_LOAD_U32(e + kEntryInput)),
                     std::max(before, 0.0f), std::max(v, 0.0f), layoutOn.empty() ? "nothing" : layoutOn.c_str());
             });
         }
     }
-}
-
-// The controls picture: the stick one while a layout of ours is in use
-// (its steering is the left stick's), and the labels of its slots.
-namespace
-{
-    constexpr uint32_t kX360Stick = 0xEC3C0443;      // LOADING_CONTROLLER_X360; the D-pad one is +1
-    constexpr uint32_t kLabelTable = 0x828FFBB0;     // 17 slots x 5 configurations, label hashes
-    constexpr uint32_t kControlsPlayer = 0x82A2C518; // the controls screen's player
-    constexpr uint32_t kFeDatabase = 0x82A2C684;     // its +0x10: the players' settings
 
     uint32_t ControllerPicture(uint32_t picture)
     {
         return Current().active && (picture == kX360Stick || picture == kX360Stick + 1) ? kX360Stick : picture;
     }
 
-    // The player's joystick settings: +7 stick steering, +8 configuration (0-4).
-    uint32_t JoystickSettings(uint8_t* base, uint32_t player)
-    {
-        const uint32_t db = PPC_LOAD_U32(region::Addr(kFeDatabase));
-        const uint32_t players = db ? PPC_LOAD_U32(db + 0x10) : 0;
-        return players && player < 4 ? players + 20 * player + 136 : 0;
-    }
-
-    // Runs a controls picture's label fill with the layout's labels in the
-    // game's table: each slot names the action on its input (with the label
-    // configuration 1 gives that action), or "not used"; the left stick and
-    // Start keep theirs. Drawn as the stick picture of the configuration
-    // whose right-stick icons fit (ctl::PictureOf), then all put back.
     template <typename Fill>
     void WithLayoutLabels(uint8_t* base, uint32_t player, Fill fill)
     {
@@ -682,7 +714,7 @@ namespace
             return fill();
         const ctl::Picture picture = ctl::PictureOf(st.layout);
         const uint32_t table = region::Addr(kLabelTable);
-        uint32_t first[ctl::kSlots];  // configuration 1's labels, as the game has them
+        uint32_t first[ctl::kSlots];
         for (size_t s = 0; s < ctl::kSlots; s++)
             first[s] = PPC_LOAD_U32(table + 20 * s);
         static constexpr uint32_t kNotUsed = game::fe::Hash("BUTTON_NOT_USED");
@@ -711,34 +743,96 @@ namespace
     }
 }
 
-// Where the controls screen (sub_8223F708, sub_8223FC68) and the loading
-// screen (sub_822BAC70) pick the controller picture's texture hash
-// (config/nfsmw.toml).
+// Reads an input map's values (r3: holder, r4: device): combines #27 custom
+// controller layout with context-isolated keyboard operations from holder + 628.
+// PAL (Spanish & German, issue #133): sub_8239DAE0; PAL (UK): sub_8239DAF0.
+SB_HOOK(sub_8239DB08)
+{
+    const uint32_t holder = ctx.r3.u32;
+    const uint32_t device = ctx.r4.u32;
+    const uint32_t port = device ? PPC_LOAD_U32(device + kDevicePort) : ~0u;
+    if (!holder || !device || port != 0)
+    {
+        SB_ORIGINAL(sub_8239DB08)(ctx, base);
+        return;
+    }
+
+    const uint32_t collection = PPC_LOAD_U32(holder + kHolderKey);
+    const Map map = MapOf(collection);
+
+    int controlType = game::controller::DetectedControlType();
+    if (map == Map::Type)
+    {
+        if (const int type = keys::ControlTypeFromCollectionHash(collection); type > 0)
+        {
+            controlType = type;
+            s_detectedControlType.store(type, std::memory_order_relaxed);
+        }
+    }
+    else if (map == Map::Hud)
+    {
+        controlType = collection == keys::kHudStick ? 6 : 1;
+    }
+
+    const hid::Sources src = hid::PlayerOneSources();
+    const hid::KeyMask filtered = s_latch.MaskFor(base, holder, map, src.keys);
+    const keys::Context kctx = map == Map::Type ? keys::Context::Driving
+                             : map == Map::Hud  ? keys::Context::Hud
+                                                : keys::Context::Menu;
+    km::Resolved keyPad;
+    if (src.anyKey && filtered.Any())
+        keyPad = keys::ResolveKeys(filtered, controlType, kctx);
+    const km::Resolved padSec = keys::ResolvePadSecondaries(src.base, controlType, kctx);
+    if (padSec.Any())
+        keyPad = km::Merge(keyPad, padSec);
+
+    uint32_t own = 0;
+    const State& st = Current();
+    const bool layoutMap = s_everActive.load(std::memory_order_relaxed) && LayoutHolder(holder, own);
+    const bool hasPadPrimOverride = keys::HasPadPrimaryOverrides(kctx);
+    const hid::BasePad effectiveBase = hasPadPrimOverride
+        ? keys::RemapPadBase(src.base, controlType, kctx, layoutMap, st.layout)
+        : src.base;
+    if (split::NeedsSplitMerge(layoutMap, port, src.wheel, keyPad.Any()))
+    {
+        hid::Sources ctrlSrc = src;
+        if (!src.wheel && hasPadPrimOverride)
+            ctrlSrc.base = effectiveBase;
+        ReadSplit(ctx, base, holder, device, own, ctrlSrc, keyPad);
+        return;
+    }
+    if (hasPadPrimOverride || (!layoutMap && keyPad.Any()))
+    {
+        ReadDirect(base, device, effectiveBase, keyPad, [&] { SB_ORIGINAL(sub_8239DB08)(ctx, base); });
+        return;
+    }
+    SB_ORIGINAL(sub_8239DB08)(ctx, base);
+}
+
 void ControllerPictureChosen(PPCRegister& picture)
 {
     picture.u64 = ControllerPicture(picture.u32);
 }
 
-// ...and the controls screen's getter for it.
 SB_HOOK(sub_8223FC18)
 {
     SB_ORIGINAL(sub_8223FC18)(ctx, base);
     ctx.r3.u64 = ControllerPicture(ctx.r3.u32);
 }
 
-// Controls screen (Options > Controller): the picture's labels; then the
-// Gamepad Prompts sets other than the 360's hide "Xbox Guide" (game/mods.cpp).
 SB_HOOK(sub_8223F708)
 {
     const uint32_t screen = ctx.r3.u32;
-    WithLayoutLabels(base, PPC_LOAD_U32(region::Addr(kControlsPlayer)), [&] { SB_ORIGINAL(sub_8223F708)(ctx, base); });
+    const uint32_t player = PPC_LOAD_U32(region::Addr(kControlsPlayer));
+    WithLayoutLabels(base, player, [&] { SB_ORIGINAL(sub_8223F708)(ctx, base); });
+    SyncDetectedTypeFromJoystick(base, player);
     mods::HideGuideText(ctx, base, screen);
 }
 
-// The loading screen's controller picture (player 1's).
 SB_HOOK(sub_822BA768)
 {
     const uint32_t screen = ctx.r3.u32;
     WithLayoutLabels(base, 0, [&] { SB_ORIGINAL(sub_822BA768)(ctx, base); });
+    SyncDetectedTypeFromJoystick(base, 0);
     mods::HideGuideText(ctx, base, screen);
 }

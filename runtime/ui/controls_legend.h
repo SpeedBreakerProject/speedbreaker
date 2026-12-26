@@ -12,13 +12,14 @@
 
 namespace ui::controls
 {
-    enum class Row { Keyboard, Controller, ControllerReset, ControllerWaiting };
+    enum class Row { Keyboard, Controller, ControllerSecondary, ControllerReset, ControllerWaiting };
 
     constexpr const char* Legend(Row row)
     {
         switch (row)
         {
         case Row::Controller: return "A: set button   X: default   LB RB: page   B: close";
+        case Row::ControllerSecondary: return "A: set button   Y: clear   X: default   LB RB: page   B: close";
         case Row::ControllerReset: return "A: reset   LB RB: page   B: close";
         case Row::ControllerWaiting: return "Any button: set   Start: cancel";
         case Row::Keyboard: break;

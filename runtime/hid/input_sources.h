@@ -1,26 +1,66 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// Which parts of player 1's controller state (XInput user 0, as the game
-// reads it) came from the keyboard or a steering wheel rather than from the
-// controller. hid/input.cpp merges them into one state, as the game has
-// always had it; game/controller_split.h uses this to give the keyboard's
-// and the wheel's presses the game's own bindings while a controller layout
-// of Settings > Controls > Controller is in use (GitHub #27). Header only,
-// SDL-free.
+// Player 1's inputs separated by source: `base` holds the physical gamepad /
+// wheel / script state without keyboard keys, `wheel` marks whether a steering
+// wheel owns `base`, and `keys` holds the currently held, unlatched keyboard
+// scancodes (USB HID usages < 512). Game-side routing resolves `keys` for each
+// input map without putting game-specific actions inside hid/.
+//
+// Header only and SDL-free so tests can use it directly.
 #pragma once
+#include <hid/key_map.h>
+
+#include <cstddef>
 #include <cstdint>
 
 namespace hid
 {
+    struct KeyMask
+    {
+        static constexpr size_t kMaxScancodes = 512;
+        uint64_t words[kMaxScancodes / 64] = {};
+
+        constexpr bool Down(uint16_t code) const
+        {
+            return code > 0 && code < kMaxScancodes && ((words[code >> 6] >> (code & 63)) & 1u) != 0;
+        }
+
+        constexpr void Set(uint16_t code)
+        {
+            if (code > 0 && code < kMaxScancodes)
+                words[code >> 6] |= uint64_t(1) << (code & 63);
+        }
+
+        constexpr void Clear(uint16_t code)
+        {
+            if (code > 0 && code < kMaxScancodes)
+                words[code >> 6] &= ~(uint64_t(1) << (code & 63));
+        }
+
+        constexpr bool Any() const
+        {
+            for (uint64_t w : words)
+                if (w)
+                    return true;
+            return false;
+        }
+    };
+
+    struct BasePad
+    {
+        uint16_t buttons = 0;
+        float lt = 0.0f;
+        float rt = 0.0f;
+        float axes[size_t(keymap::Axis::Count)] = {};  // LX, LY, RX, RY in -1..1 (right/up positive)
+    };
+
     struct Sources
     {
-        uint16_t keyButtons = 0;      // XInput button bits a key holds
-        bool keyLeftTrigger = false;  // a key holds the trigger (at full: the controller's value is replaced)
-        bool keyRightTrigger = false;
-        uint8_t keyAxes = 0;          // bit n: a key holds stick axis n (LX, LY, RX, RY; the controller's value is replaced)
-        bool wheel = false;           // a wheel is playing: the whole state is the wheel's (and the keyboard's)
-        uint16_t padButtons = 0;      // the controller's own buttons (with NFSMW_INPUT_SCRIPT's taps)
+        BasePad base;
+        bool wheel = false;  // a wheel is playing: `base` is the wheel's whole state
+        KeyMask keys;        // held, unlatched keyboard scancodes for [keys] bindings
+        bool anyKey = false;
 
-        constexpr bool Any() const { return wheel || keyButtons || keyLeftTrigger || keyRightTrigger || keyAxes; }
+        constexpr bool Any() const { return wheel || anyKey; }
     };
 }

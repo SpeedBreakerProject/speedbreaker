@@ -685,9 +685,9 @@ if(ANDROID)
         target_link_libraries(${t} PRIVATE SDL3::SDL3 log)
     endforeach()
 endif()
-# The Key options (Settings > Controls): the table, the [keys] names in the
-# file, and what Set accepts (user/settings.cpp and the toml++ XenonRecomp
-# vendors; no SDL).
+# Settings > Controls options (user/settings.h): all 76 operation Key
+# options in [keys], v0.2.8 defaults, and one-time legacy [keys] migration
+# (user/settings.cpp, platform/file_io, and XenonRecomp's vendored toml++; no SDL).
 sb_test(settings_keys_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(settings_keys_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(settings_keys_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
@@ -708,17 +708,20 @@ target_include_directories(fixes_rows_test SYSTEM PRIVATE ${ROOT}/tools/XenonRec
 sb_test(language_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(language_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(language_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
-# Settings > Controls > Controller (GitHub #27): the game's attrib keys, a
-# layout's rules (game/controller_layout.h, header only) and its [controller]
-# options (user/settings.cpp): defaults, swaps, the settings.toml round trip.
-sb_test(controller_layout_test SOURCES ${SB_SETTINGS_SOURCES} ARGS ${CMAKE_CURRENT_BINARY_DIR}/controller_layout_scratch)
+# Settings > Controls > Controller (game/controller_layout.h, header only, and
+# settings.cpp): every default button, swaps without leaving an action unbound
+# or two on the same control, every alias and every ControlType/Normalize round
+# trip. Uses a scratch directory inside build/tests/.
+sb_test(controller_layout_test SOURCES ${SB_SETTINGS_SOURCES}
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/controller_layout_scratch)
 target_link_libraries(controller_layout_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(controller_layout_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
-# ...the keyboard and a wheel keeping the game's own bindings while a layout
-# is in use (game/controller_split.h), and the Controls page's legend on the
-# Controller rows (ui/controls_legend.h); header only.
+# ...per-map context routing, keyboard/wheel split & merge (game/controller_split.h,
+# game/controller_keys.h), and the Controls page's footer legend (ui/controls_legend.h);
+# header only.
 sb_test(controller_split_test)
-# The keyboard's controls and how held keys become a pad (hid/key_map.h), header only.
+# Xbox 360 control primitives (hid/key_map.h) and NFSMW operation mapping across
+# all 10 Control Types (game/controller_keys.h); header only.
 sb_test(key_map_test)
 # A USB steering wheel as the pad (hid/wheel_map.h, header only): which
 # joystick is a wheel, which of its axes is the wheel and which are its
