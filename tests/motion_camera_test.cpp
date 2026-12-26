@@ -1139,6 +1139,29 @@ static void CheckArrowMotion()
     Publish(identity, vp1, {}, false, {}, 1);
     assert(ArrowMotion(921, Multiply(turned, vp1), r, LookupPictures(921, 1)));
     assert(!ArrowMotion(921, Multiply(turned, vp1), r, LookupPictures(921, 0)));
+
+    // ArrowMotion's per-picture cache: the first query of a picture builds it (under the lock), every
+    // later candidate draw of the picture compares its clip against it; an arrow matrix recorded
+    // after the first query of the same picture (the guest thread arriving late) is still seen.
+    g_guestPictures.store(930);
+    Publish(identity, vp0, {}, false, {});
+    const Matrix clip6 = Multiply(arrow, vp0);
+    Matrix r6;
+    assert(!ArrowMotion(930, clip6, r6, LookupPictures(930)));   // no record yet: cached as "absent"
+    assert(!ArrowMotion(930, clip6, r6, LookupPictures(930)));   // the rest of the picture's draws: absent
+    NoteArrowRender(1, arrow);                                   // recorded after the first queries
+    assert(ArrowMotion(930, clip6, r6, LookupPictures(930)));    // the cache saw the new record
+    assert(r6 == identity);                                      // the first picture with the arrow: off
+    NoteGuestSwap();
+    Publish(identity, vp1, {}, false, {});
+    NoteArrowRender(1, turned);
+    const Matrix clip7 = Multiply(turned, vp1);
+    assert(ArrowMotion(931, clip7, r6, LookupPictures(931)));    // the arrow
+    Matrix inverseClip7;
+    assert(Inverse(clip7, inverseClip7));
+    assert(r6 == Multiply(inverseClip7, Multiply(arrow, vp0)));
+    assert(!ArrowMotion(931, clip6, r6, LookupPictures(931)));   // another draw of the picture: not the arrow
+    assert(ArrowMotion(931, clip7, r6, LookupPictures(931)));    // the arrow's draw again: still recognised
 }
 
 static motionvectors::SmackableScope MakeSmackable(uint64_t picture, uint64_t generation, uint32_t node, float x)

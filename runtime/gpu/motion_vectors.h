@@ -1456,6 +1456,9 @@ namespace motionvectors
     //     inverse(clip_now) * arrow_world_before * viewProjection_before
     // exactly as a car's part is inverse(clip_now) * local_before * car_before * VP_before.
     inline std::atomic<uint32_t> g_arrowModel{ 0 };
+    // Bumped under g_arrowMutex by every NoteArrowRender: ArrowMotion's cache uses it to know
+    // that the ring holds a newer matrix than the one it derived its expected clip from.
+    inline std::atomic<uint64_t> g_arrowGeneration{ 0 };
     inline std::mutex g_arrowMutex;
     struct ArrowPicture
     {
@@ -1473,7 +1476,11 @@ namespace motionvectors
 
     // Guest render thread, from sub_8243E1F0 when it renders the arrow model: the model matrix
     // the game passed (fixed camera-space pose, turn and pulse included) for the picture being
-    // drawn. `viewId` is the eView's id (1: the player's view).
+    // drawn. `viewId` is the eView's id (1: the player's view). Only called when the game actually
+    // renders the arrow: Gps::Render is invoked by the HUD every gameplay picture but returns at
+    // once unless the player is using the GPS (its state is not GPS_DOWN), and NoteArrowModel above
+    // was already called by the hook before that check — so g_arrowModel is set for the rest of
+    // the session even when the arrow is never drawn again.
     inline void NoteArrowRender(uint32_t viewId, const Matrix& world)
     {
         if (viewId < 1 || viewId > kViewCount)
@@ -1481,45 +1488,74 @@ namespace motionvectors
         const uint64_t picture = g_guestPictures.load(std::memory_order_relaxed);
         std::lock_guard lock(g_arrowMutex);
         g_arrowPictures[viewId - 1][picture % 8] = { picture, world };
+        g_arrowGeneration.fetch_add(1, std::memory_order_release);
     }
 
-    // Command processor only: is the draw with this clip matrix the arrow, and if so, where its
-    // pixels were in the picture before.
+    // Command processor only: what the arrow's record says for one picture of one view, as the
+    // cache ArrowMotion keeps. Built under g_arrowMutex on the first draw of a picture (or when a
+    // new arrow matrix was recorded), then reused by every other candidate draw of the picture
+    // without the lock, the ring copies or the 4x4 multiply.
+    struct ArrowPictureInfo
+    {
+        uint64_t frame = ~0ull;
+        uint64_t generation = ~0ull;
+        bool present = false;       // the arrow was rendered for this picture and view
+        float tolerance = 0.0f;     // 1e-3 * max(1, max |expected|)
+        Matrix expected{};          // arrow world * picture's view-projection: the arrow's clip matrix
+        bool reprojects = false;    // the arrow has its own motion (a usable picture before, no cut)
+        Matrix beforeClip{};        // arrow world before * that picture's view-projection
+    };
+
+    // Is the draw with this clip matrix the arrow, and if so, where its pixels were in the
+    // picture before. Every candidate draw in the velocity pass asks (cars, smackables, props), so
+    // the record is looked up once per picture into a per-view cache; a draw only compares its
+    // clip matrix against the cached expectation (first entry out on a mismatch).
     inline bool ArrowMotion(uint64_t frame, const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
         if (!g_arrowModel.load(std::memory_order_relaxed))
             return false;
-        Matrix nowWorld, beforeWorld;
-        bool haveBefore = false;
+        const uint64_t generation = g_arrowGeneration.load(std::memory_order_acquire);
+        static std::array<ArrowPictureInfo, kViewCount> caches;
+        ArrowPictureInfo& cache = caches[pictures.viewIndex % kViewCount];
+        if (cache.frame != frame || cache.generation != generation)
         {
+            ArrowPictureInfo fresh;
+            fresh.frame = frame;
+            fresh.generation = generation;
             std::lock_guard lock(g_arrowMutex);
             const auto& ring = g_arrowPictures[pictures.viewIndex % g_arrowPictures.size()];
             const ArrowPicture& now = ring[frame % ring.size()];
-            if (now.picture != frame)
-                return false;
-            nowWorld = now.world;
-            if (frame > 0)
+            if (now.picture == frame)
             {
-                const ArrowPicture& before = ring[(frame - 1) % ring.size()];
-                haveBefore = before.picture == frame - 1;
-                beforeWorld = before.world;
+                if (const PictureSnapshot* p = pictures.Find(frame); p && p->valid)
+                {
+                    // The draw's clip matrix is the arrow's matrix times the picture's view-projection.
+                    fresh.expected = Multiply(now.world, p->entry.viewProjection);
+                    float scale = 1.0f;
+                    for (int i = 0; i < 16; i++)
+                        scale = std::max(scale, std::fabs(fresh.expected[i]));
+                    fresh.tolerance = 1e-3f * scale;
+                    fresh.present = true;
+                    if (frame > 0)
+                    {
+                        const ArrowPicture& before = ring[(frame - 1) % ring.size()];
+                        const PictureSnapshot* previous = before.picture == frame - 1 ? pictures.Find(frame - 1) : nullptr;
+                        if (previous && previous->valid && !p->entry.cut)
+                        {
+                            fresh.reprojects = true;
+                            fresh.beforeClip = Multiply(before.world, previous->entry.viewProjection);
+                        }
+                    }
+                }
             }
+            cache = fresh;
         }
-        const PictureSnapshot* p = pictures.Find(frame);
-        if (!p || !p->valid)
+        if (!cache.present)
             return false;
-        // The draw's clip matrix is the arrow's matrix times the picture's view-projection.
-        const Matrix expected = Multiply(nowWorld, p->entry.viewProjection);
-        float diff = 0.0f, scale = 1.0f;
         for (int i = 0; i < 16; i++)
-        {
-            diff = std::max(diff, std::fabs(clip[i] - expected[i]));
-            scale = std::max(scale, std::fabs(expected[i]));
-        }
-        if (!(diff <= 1e-3f * scale))
-            return false;
-        const PictureSnapshot* before = haveBefore ? pictures.Find(frame - 1) : nullptr;
-        if (!before || !before->valid || p->entry.cut)
+            if (!(std::fabs(clip[i] - cache.expected[i]) <= cache.tolerance))
+                return false;
+        if (!cache.reprojects)
         {
             // The arrow appeared in this picture, or the camera cut: the blur is off (or the arrow,
             // anchored to the camera, has not moved on the screen).
@@ -1529,7 +1565,7 @@ namespace motionvectors
         Matrix inverse;
         if (!Inverse(clip, inverse))
             return false;
-        reprojection = Multiply(inverse, Multiply(beforeWorld, before->entry.viewProjection));
+        reprojection = Multiply(inverse, cache.beforeClip);
         return true;
     }
 
