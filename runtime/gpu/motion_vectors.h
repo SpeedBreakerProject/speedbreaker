@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -579,6 +580,8 @@ namespace motionvectors
     // outside the guest's lock; ownership and part matching use this same snapshot throughout.
     inline const PictureCache& LookupPictures(uint64_t frame, size_t viewIndex = 0)
     {
+        if (viewIndex >= kViewCount)
+            viewIndex = 0;
         static std::array<PictureCache, kViewCount> caches;
         PictureCache& cache = caches[viewIndex];
         cache.viewIndex = viewIndex;
@@ -672,9 +675,11 @@ namespace motionvectors
     // Appends a packet to the guest's D3D command buffer at `device` (+0: the write cursor, +4: the
     // command limit, +8: D3D's soft flush trigger, 160 bytes below the limit). Past the trigger the
     // game's own reserve helper (`flush`) gets the next segment; the packet is only written when it
-    // fits before the real limit at +4.
+    // fits before the real limit at +4. False when there is no valid command space (full or bad
+    // cursor): the caller skips this prop's vectors and the game keeps running (a throw here would
+    // terminate the process from the guest-thread hook).
     template<class Load, class Store, class Flush>
-    inline void WriteSmackablePacket(uint32_t device, const SmackablePacket& packet,
+    inline bool WriteSmackablePacket(uint32_t device, const SmackablePacket& packet,
         const Load& load, const Store& store, const Flush& flush)
     {
         uint32_t cursor = load(device);
@@ -687,9 +692,12 @@ namespace motionvectors
         const uint32_t limit = load(device + 4);
         if (!cursor || (cursor & 3) || uint64_t(cursor) + sizeof(packet) >= limit)
         {
-            fprintf(stderr, "smackable metadata: invalid D3D command space: device %08X cursor %08X trigger %08X limit %08X packet %zu bytes\n",
-                device, cursor, load(device + 8), limit, sizeof(packet));
-            throw std::runtime_error("Smackable metadata exceeds D3D command space");
+            static std::atomic<uint32_t> failures{ 0 };
+            const uint32_t seen = failures.fetch_add(1, std::memory_order_relaxed);
+            if (seen < 4)
+                fprintf(stderr, "[smackgpu] no command space for metadata: device %08X cursor %08X trigger %08X limit %08X packet %zu bytes; prop vectors skipped\n",
+                    device, cursor, load(device + 8), limit, sizeof(packet));
+            return false;
         }
         for (const uint32_t word : packet)
         {
@@ -697,6 +705,7 @@ namespace motionvectors
             store(cursor, word);
         }
         store(device, cursor);
+        return true;
     }
 
     inline SmackablePacket EncodeSmackableScope(const SmackableScope& scope)
@@ -734,6 +743,14 @@ namespace motionvectors
 
     // Command-processor state only: the begin/end packets, not guest thread state, delimit ownership.
     inline SmackableScope g_smackableScope;
+    // Set by the guest thread when a scope's closing packet could not be written (no command space):
+    // the scope open in the command processor must then not match any draw (it cannot be closed by a
+    // packet). Cleared at the next picture swap, which also clears the scope.
+    inline std::atomic<bool> g_smackableScopeTainted{ false };
+    inline void NoteSmackableScopeTainted()
+    {
+        g_smackableScopeTainted.store(true, std::memory_order_release);
+    }
 
     inline void SetSmackableScope(const SmackableScope& scope)
     {
@@ -743,12 +760,13 @@ namespace motionvectors
     inline void ClearSmackableScope()
     {
         g_smackableScope = {};
+        g_smackableScopeTainted.store(false, std::memory_order_relaxed);
     }
 
     inline bool SmackableScopeMatches(uint64_t picture, uint32_t indices, uint32_t count)
     {
         const auto& scope = g_smackableScope;
-        if (!scope.generation)
+        if (!scope.generation || g_smackableScopeTainted.load(std::memory_order_acquire))
             return false;
         if (scope.picture != picture)
             return false;
@@ -772,7 +790,23 @@ namespace motionvectors
     // world matrix did not change is stationary (the blur pass's camera reprojection covers it); one
     // seen for the first time, not drawn in the picture before (a gap), invalid, skinned, or under a
     // camera cut has no history to compare with and keeps the camera's motion.
+    inline DrawMotion NoteSmackableDrawImpl(uint64_t picture, uint64_t shader, uint32_t indices, uint32_t count,
+        const Matrix& clip, Matrix& reprojection, const PictureCache& pictures);
+
     inline DrawMotion NoteSmackableDraw(uint64_t picture, uint64_t shader, uint32_t indices, uint32_t count,
+        const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
+    {
+        try
+        {
+            return NoteSmackableDrawImpl(picture, shader, indices, count, clip, reprojection, pictures);
+        }
+        catch (const std::exception&)
+        {
+            return DrawMotion::NoPrevious;
+        }
+    }
+
+    inline DrawMotion NoteSmackableDrawImpl(uint64_t picture, uint64_t shader, uint32_t indices, uint32_t count,
         const Matrix& clip, Matrix& reprojection, const PictureCache& pictures)
     {
         const auto& scope = g_smackableScope;

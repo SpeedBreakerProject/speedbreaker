@@ -505,6 +505,7 @@ static void CheckIndependentViews()
     assert(LookupBlurMotion(401, blur, 1) && blur.nitrous);
     assert(LookupPictures(401, 0).Find(401)->entry.viewProjection == top);
     assert(LookupPictures(401, 1).Find(401)->entry.viewProjection == bottom);
+    assert(LookupPictures(401, 2).Find(401)->entry.viewProjection == top);  // out-of-range view falls back to 0
 
     // A view absent for a picture must not acquire either stale or other-view motion.
     NoteGuestSwap();
@@ -1176,9 +1177,9 @@ static void CheckSmackableCommandSpace()
             memory[device + 4] = rollover ? 0x4000 : limit;
             memory[device + 8] = memory[device + 4] - 160;
         };
-        WriteSmackablePacket(device, packet,
+        assert(WriteSmackablePacket(device, packet,
             [&](uint32_t address) { return memory.at(address); },
-            [&](uint32_t address, uint32_t word) { memory[address] = word; }, flush);
+            [&](uint32_t address, uint32_t word) { memory[address] = word; }, flush));
         assert(flushes == (cursor > trigger ? 1u : 0u));
         const uint32_t start = cursor > trigger ? 0x3000 : cursor;
         assert(memory.at(cursor) == 0xDEADBEEF);
@@ -1192,30 +1193,14 @@ static void CheckSmackableCommandSpace()
     {
         uint32_t stores = 0;
         const auto load = [&](uint32_t address) { return address == device ? cursor : 0xFFFFFFFFu; };
-        bool rejected = false;
-        try
-        {
-            WriteSmackablePacket(device, packet, load, [&](uint32_t, uint32_t) { ++stores; }, [] {});
-        }
-        catch (const std::runtime_error&)
-        {
-            rejected = true;
-        }
-        assert(rejected && !stores);
+        assert(!WriteSmackablePacket(device, packet, load, [&](uint32_t, uint32_t) { ++stores; }, [] {}));
+        assert(!stores);
     }
     uint32_t stores = 0;
-    bool rejected = false;
-    try
-    {
-        WriteSmackablePacket(device, packet,
-            [&](uint32_t address) { return address == device ? trigger : trigger + uint32_t(sizeof(packet)); },
-            [&](uint32_t, uint32_t) { ++stores; }, [] {});
-    }
-    catch (const std::runtime_error&)
-    {
-        rejected = true;
-    }
-    assert(rejected && !stores);
+    assert(!WriteSmackablePacket(device, packet,
+        [&](uint32_t address) { return address == device ? trigger : trigger + uint32_t(sizeof(packet)); },
+        [&](uint32_t, uint32_t) { ++stores; }, [] {}));
+    assert(!stores);
 }
 
 // Encode/decode round trip and the scope match: a draw matches inside the bracketed index span of the
@@ -1246,6 +1231,15 @@ static void CheckSmackablePackets()
     SetSmackableScope(source);
     ClearSmackableScope();  // a swap clears the scope
     assert(!SmackableScopeMatches(source.picture, 0x1000, 6));
+    // A closing packet that could not be written (no command space) taints the open scope: its draws
+    // must not match it any more; the next picture's swap clears both the scope and the taint.
+    SetSmackableScope(source);
+    assert(SmackableScopeMatches(source.picture, 0x1002, 5));
+    NoteSmackableScopeTainted();
+    assert(!SmackableScopeMatches(source.picture, 0x1002, 5));
+    ClearSmackableScope();
+    SetSmackableScope(source);
+    assert(SmackableScopeMatches(source.picture, 0x1002, 5));
     assert(IndexPhysicalAddress(0x897CAC00) == 0x097CAC00);
     assert(IndexPhysicalAddress(0xA97CAC00) == 0x097CAC00);
     assert(IndexPhysicalAddress(0xE97CAC00) == 0x097CBC00);

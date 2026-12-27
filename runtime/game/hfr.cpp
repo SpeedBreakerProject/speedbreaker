@@ -1518,6 +1518,18 @@ SB_HOOK(sub_824E9C38)
     car.step = Step(base);
 }
 
+static bool GuestRange(uint32_t address, uint32_t bytes)
+{
+    return address >= 0x1000 && bytes && uint64_t(address) + bytes <= 0x100000000ull;
+}
+
+static void LogAllocationFailure(const char* where, const std::exception& e)
+{
+    static std::atomic<uint32_t> failures{ 0 };
+    if (failures.fetch_add(1, std::memory_order_relaxed) < 4)
+        fprintf(stderr, "[motionvec] %s: allocation failed (%s); motion data skipped\n", where, e.what());
+}
+
 // The vertex buffers of the parts a car is built from: its CarRenderInfo's part table (+0xB78: a model per slot,
 // model and level of detail, each an eModel whose word 3 points to its eSolid) and the address blocks those solids
 // occupy (a solid's block runs to the next solid in its list). A draw whose vertex buffers fall in a car's blocks
@@ -1532,8 +1544,10 @@ static CarPartTable CarPartBuffers(uint8_t* base, uint32_t object)
 {
     static std::unordered_map<uint32_t, std::pair<uint64_t, CarPartTable>> cars;
     const CarPartTable none;
+    if (!GuestRange(object, 72))
+        return none;
     const uint32_t info = PPC_LOAD_U32(object + 68);
-    if (!info)
+    if (!info || !GuestRange(info, 0xB78 + 380 * 4))
         return none;
     auto plausible = [](uint32_t p) { return p >= 0x10000000 && p < 0xC0000000 && (p & 3) == 0; };
     std::vector<uint32_t> solids;
@@ -1647,17 +1661,25 @@ extern "C" PPC_FUNC(__imp__sub_8243EAC0);
 SB_HOOK(sub_8243EAC0)
 {
     const uint32_t view = ctx.r4.u32;
+    const bool viewValid = GuestRange(view, 72);
     // M3: an in-between picture that leaves a pass out keeps that pass's
     // views as the real picture set them up (KeepView).
     if (KeepView(view))
         return;
-    if (s_enabled && !s_inBetween.load(std::memory_order_acquire) && s_ownFraction.load(std::memory_order_acquire) == 0.0f && view)
-        if (const uint32_t camera = PPC_LOAD_U32(view + 64))
+    if (s_enabled && !s_inBetween.load(std::memory_order_acquire) && s_ownFraction.load(std::memory_order_acquire) == 0.0f && viewValid)
+        if (const uint32_t camera = PPC_LOAD_U32(view + 64); camera && GuestRange(camera, std::max<uint32_t>(64, kCameraFov + 2)))
         {
-            Camera& c = s_cameras[camera];
-            Load(base, camera, c.m);
-            c.fov = PPC_LOAD_U16(camera + kCameraFov);
-            c.step = Step(base);
+            try
+            {
+                Camera& c = s_cameras[camera];
+                Load(base, camera, c.m);
+                c.fov = PPC_LOAD_U16(camera + kCameraFov);
+                c.step = Step(base);
+            }
+            catch (const std::exception& e)
+            {
+                LogAllocationFailure("camera snapshot", e);
+            }
         }
     hfrdiag::OnViewSetup(base, view);
     const uint32_t matrices = ctx.r3.u32;
@@ -1665,82 +1687,92 @@ SB_HOOK(sub_8243EAC0)
     // Player views (ids 1 and 2) lay out their matrices at the first argument:
     // view +0, projection +64, view-projection +128 (16 floats each). Only the
     // per-object motion blur or a motion-vector consumer uses them and the car list below.
-    const uint32_t viewId = view ? PPC_LOAD_U32(view + 4) : 0;
-    if (matrices && (viewId == 1 || (viewId == 2 && game::split_screen::GameSaysSplit())) &&
+    const uint32_t viewId = viewValid ? PPC_LOAD_U32(view + 4) : 0;
+    if (matrices && viewValid && GuestRange(matrices, 192) && (viewId == 1 || (viewId == 2 && game::split_screen::GameSaysSplit())) &&
         motionvectors::g_captureRequired.load(std::memory_order_acquire))
     {
-        motionvectors::Matrix v, vp;
-        Load(base, matrices, v.data());
-        Load(base, matrices + 128, vp.data());
-        // The vehicle render list (the same one hfr_diag reads): render objects, count.
-        std::vector<motionvectors::Vehicle> vehicles;
-        // eView::GetCameraMover (sub_820EA630) uses the first link at +68.
-        // Its virtual GetAnchor (+16) identifies the followed car by world id:
-        // anchor +148, VehicleRenderConn +48 (as in RenderFlares, sub_824E6220).
-        uint32_t anchor = 0;
-        const uint32_t moverLink = PPC_LOAD_U32(view + 68);
-        if (moverLink && moverLink != view + 68)
+        try
         {
-            const uint32_t mover = moverLink - 4;
-            const uint32_t vtable = PPC_LOAD_U32(mover);
-            anchor = GuestToHostFunction<uint32_t>(PPC_LOAD_U32(vtable + 16), mover);
-        }
-        const uint32_t anchorId = anchor ? PPC_LOAD_U32(anchor + 148) : 0;
-        bool nitrous = false;
-        motionvectors::Matrix anchorWorld{};
-        bool haveAnchor = false;
-        const uint32_t items = PPC_LOAD_U32(0x82C84D3C), count = PPC_LOAD_U32(0x82C84D44);
-        if (items && count < 64)
-            for (uint32_t i = 0; i < count; i++)
-                if (const uint32_t object = PPC_LOAD_U32(items + i * 4))
-                {
-                    motionvectors::Vehicle car;
-                    car.id = object;
-                    // The body's matrix, from the connector's own reference (GetBodyMatrix()), which every
-                    // VehicleRenderConn fills: +816 is only a car's cached copy of it and is zero for the
-                    // helicopter, which kept it out of the list entirely (2026-12-09, helicopter captures).
-                    // Smooth Motion draws an in-between picture (and a step's own picture drawn between)
-                    // from the blended matrix at +816 while the body keeps the step's: the list reads +816
-                    // then too, or the parts are measured against another pose than the one drawn.
-                    const uint32_t bodyMatrix = PPC_LOAD_U32(object + kBodyMatrixPtr);
-                    const bool between = s_enabled && (s_inBetween.load(std::memory_order_acquire) || s_ownFraction.load(std::memory_order_acquire) > 0.0f);
-                    Load(base, between ? object + kCarMatrix : bodyMatrix ? bodyMatrix : object + kCarMatrix, car.world.data());
-                    // A car HFR did not blend (the helicopter has no +816 at all) keeps its body's matrix.
-                    if (between && bodyMatrix && car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
-                        Load(base, bodyMatrix, car.world.data());
-                    // An object not yet placed has no position: nothing to draw.
-                    if (car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
-                        continue;
-                    float wheels[4][3], radius = 0.0f;
-                    for (int w = 0; w < 4; w++)
+            motionvectors::Matrix v, vp;
+            Load(base, matrices, v.data());
+            Load(base, matrices + 128, vp.data());
+            // The vehicle render list (the same one hfr_diag reads): render objects, count.
+            std::vector<motionvectors::Vehicle> vehicles;
+            // eView::GetCameraMover (sub_820EA630) uses the first link at +68.
+            // Its virtual GetAnchor (+16) identifies the followed car by world id:
+            // anchor +148, VehicleRenderConn +48 (as in RenderFlares, sub_824E6220).
+            uint32_t anchor = 0;
+            const uint32_t moverLink = PPC_LOAD_U32(view + 68);
+            if (moverLink && moverLink != view + 68 && GuestRange(moverLink, 4) && moverLink > 4)
+            {
+                const uint32_t mover = moverLink - 4;
+                const uint32_t vtable = PPC_LOAD_U32(mover);
+                const uint32_t getAnchor = GuestRange(vtable, 20) ? PPC_LOAD_U32(vtable + 16) : 0;
+                if (getAnchor && GuestRange(getAnchor, 4))
+                    anchor = GuestToHostFunction<uint32_t>(getAnchor, mover);
+            }
+            const uint32_t anchorId = anchor && GuestRange(anchor, 152) ? PPC_LOAD_U32(anchor + 148) : 0;
+            bool nitrous = false;
+            motionvectors::Matrix anchorWorld{};
+            bool haveAnchor = false;
+            const uint32_t items = PPC_LOAD_U32(0x82C84D3C), count = PPC_LOAD_U32(0x82C84D44);
+            if (items && count && count < 64 && GuestRange(items, count * 4))
+                for (uint32_t i = 0; i < count; i++)
+                    if (const uint32_t object = PPC_LOAD_U32(items + i * 4); object && GuestRange(object, 224))
                     {
-                        for (int k = 0; k < 3; k++)
+                        motionvectors::Vehicle car;
+                        car.id = object;
+                        // The body's matrix, from the connector's own reference (GetBodyMatrix()), which every
+                        // VehicleRenderConn fills: +816 is only a car's cached copy of it and is zero for the
+                        // helicopter, which kept it out of the list entirely (2026-12-09, helicopter captures).
+                        // Smooth Motion draws an in-between picture (and a step's own picture drawn between)
+                        // from the blended matrix at +816 while the body keeps the step's: the list reads +816
+                        // then too, or the parts are measured against another pose than the one drawn.
+                        const uint32_t bodyMatrixRaw = PPC_LOAD_U32(object + kBodyMatrixPtr);
+                        const uint32_t bodyMatrix = GuestRange(bodyMatrixRaw, 64) ? bodyMatrixRaw : 0;
+                        const bool between = s_enabled && (s_inBetween.load(std::memory_order_acquire) || s_ownFraction.load(std::memory_order_acquire) > 0.0f);
+                        Load(base, between ? object + kCarMatrix : bodyMatrix ? bodyMatrix : object + kCarMatrix, car.world.data());
+                        // A car HFR did not blend (the helicopter has no +816 at all) keeps its body's matrix.
+                        if (between && bodyMatrix && car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
+                            Load(base, bodyMatrix, car.world.data());
+                        // An object not yet placed has no position: nothing to draw.
+                        if (car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
+                            continue;
+                        float wheels[4][3], radius = 0.0f;
+                        for (int w = 0; w < 4; w++)
                         {
-                            const uint32_t raw = PPC_LOAD_U32(object + 144 + w * 16 + k * 4);
-                            memcpy(&wheels[w][k], &raw, 4);
+                            for (int k = 0; k < 3; k++)
+                            {
+                                const uint32_t raw = PPC_LOAD_U32(object + 144 + w * 16 + k * 4);
+                                memcpy(&wheels[w][k], &raw, 4);
+                            }
+                            const uint32_t raw = PPC_LOAD_U32(object + 208 + w * 4);
+                            float r;
+                            memcpy(&r, &raw, 4);
+                            radius = std::max(radius, r);
                         }
-                        const uint32_t raw = PPC_LOAD_U32(object + 208 + w * 4);
-                        float r;
-                        memcpy(&r, &raw, 4);
-                        radius = std::max(radius, r);
+                        motionvectors::BoxFromWheels(wheels, radius, car);
+                        const CarPartTable partTable = CarPartBuffers(base, object);
+                        car.buffers = partTable.ranges;
+                        car.tailLow = partTable.tailLow;
+                        car.tailLimit = partTable.tailLow ? partTable.tailLow + motionvectors::Vehicle::kTailSpan : 0;
+                        if (anchor && PPC_LOAD_U32(object + 48) == anchorId)
+                        {
+                            anchorWorld = car.world;
+                            haveAnchor = true;
+                            if (const uint32_t info = PPC_LOAD_U32(object + kCarInfo); info && GuestRange(info, 4496))
+                                nitrous = PPC_LOAD_U32(info + 4492) != 0;  // CarRenderInfo::NOSstate, also used by light trails
+                        }
+                        vehicles.push_back(car);
                     }
-                    motionvectors::BoxFromWheels(wheels, radius, car);
-                    const CarPartTable partTable = CarPartBuffers(base, object);
-                    car.buffers = partTable.ranges;
-                    car.tailLow = partTable.tailLow;
-                    car.tailLimit = partTable.tailLow ? partTable.tailLow + motionvectors::Vehicle::kTailSpan : 0;
-                    if (anchor && PPC_LOAD_U32(object + 48) == anchorId)
-                    {
-                        anchorWorld = car.world;
-                        haveAnchor = true;
-                        if (const uint32_t info = PPC_LOAD_U32(object + kCarInfo))
-                            nitrous = PPC_LOAD_U32(info + 4492) != 0;  // CarRenderInfo::NOSstate, also used by light trails
-                    }
-                    vehicles.push_back(car);
-                }
-        const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
-            anchorId, anchorWorld, double(s_step)) : -1.0f;
-        motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(s_step), carSpeed);
+            const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
+                anchorId, anchorWorld, double(s_step)) : -1.0f;
+            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(s_step), carSpeed);
+        }
+        catch (const std::exception& e)
+        {
+            LogAllocationFailure("vehicle snapshot", e);
+        }
     }
 }
 
@@ -1789,11 +1821,18 @@ namespace
         return origin;
     }
 
-    void EmitSmackableScope(PPCContext& ctx, uint8_t* base, const motionvectors::SmackableScope& scope)
+    bool EmitSmackableScope(PPCContext& ctx, uint8_t* base, const motionvectors::SmackableScope& scope)
     {
         const auto packet = motionvectors::EncodeSmackableScope(scope);
         const uint32_t device = PPC_LOAD_U32(region::Addr(kD3DDevicePointer));
-        motionvectors::WriteSmackablePacket(device, packet,
+        if (!GuestRange(device, 12) || (device & 3))
+        {
+            static std::atomic<uint32_t> invalid{ 0 };
+            if (invalid.fetch_add(1, std::memory_order_relaxed) < 4)
+                fprintf(stderr, "[smackgpu] invalid D3D device pointer %08X; prop vectors skipped\n", device);
+            return false;
+        }
+        return motionvectors::WriteSmackablePacket(device, packet,
             [base](uint32_t address) { return PPC_LOAD_U32(address); },
             [base](uint32_t address, uint32_t word) { PPC_STORE_U32(address, word); },
             [&ctx, base, device] {
@@ -1808,26 +1847,33 @@ namespace
     // for any other model (the scratch matrix memory is reused from picture to picture).
     void NoteSmackableQueued(uint8_t* base, uint32_t model, uint32_t matrix)
     {
-        if (!SmackableCapture() || !model || !matrix)
+        if (!SmackableCapture() || !model || !matrix || !GuestRange(model, 16) || !GuestRange(matrix, 64))
             return;
         std::lock_guard lock(s_smackableMutex);
-        const uint64_t picture = motionvectors::g_guestPictures.load(std::memory_order_relaxed);
-        if (picture / 16 != s_smackablePrunedPicture / 16)
+        try
         {
-            std::erase_if(s_smackableDrawOrigins, [&](const auto& entry) {
-                return entry.second.queuedPicture > picture || picture - entry.second.queuedPicture > 16;
-            });
-            s_smackablePrunedPicture = picture;
+            const uint64_t picture = motionvectors::g_guestPictures.load(std::memory_order_relaxed);
+            if (picture / 16 != s_smackablePrunedPicture / 16)
+            {
+                std::erase_if(s_smackableDrawOrigins, [&](const auto& entry) {
+                    return entry.second.queuedPicture > picture || picture - entry.second.queuedPicture > 16;
+                });
+                s_smackablePrunedPicture = picture;
+            }
+            const uint64_t key = (uint64_t(matrix) << 32) | PPC_LOAD_U32(model + 12);
+            if (s_smackableOrigin.connection && s_smackableOrigin.generation)
+            {
+                auto origin = s_smackableOrigin;
+                origin.queuedPicture = picture;
+                s_smackableDrawOrigins[key] = origin;
+            }
+            else
+                s_smackableDrawOrigins.erase(key);
         }
-        const uint64_t key = (uint64_t(matrix) << 32) | PPC_LOAD_U32(model + 12);
-        if (s_smackableOrigin.connection && s_smackableOrigin.generation)
+        catch (const std::exception& e)
         {
-            auto origin = s_smackableOrigin;
-            origin.queuedPicture = picture;
-            s_smackableDrawOrigins[key] = origin;
+            LogAllocationFailure("smackable queue", e);
         }
-        else
-            s_smackableDrawOrigins.erase(key);
     }
 
     // SmackableRenderConn::SmackableRenderConn (sub_824D9680): a new object, a new generation.
@@ -1835,26 +1881,43 @@ namespace
     {
         std::lock_guard lock(s_smackableMutex);
         static uint64_t generation = 0;
-        s_smackableGenerations[connection] = ++generation;
+        try
+        {
+            s_smackableGenerations[connection] = ++generation;
+        }
+        catch (const std::exception& e)
+        {
+            LogAllocationFailure("smackable creation", e);
+        }
     }
 
     // SmackableRenderConn's WorldModel attach/change (sub_824D9908): +48 is its WorldModel.
     void SmackableModelChanged(uint32_t connection, uint32_t before, uint32_t after)
     {
         std::lock_guard lock(s_smackableMutex);
-        if (before)
-            s_smackableOwners.erase(before);
-        if (after)
-            s_smackableOwners[after] = SmackableOrigin(connection, after);
+        try
+        {
+            if (before)
+                s_smackableOwners.erase(before);
+            if (after)
+                s_smackableOwners[after] = SmackableOrigin(connection, after);
+        }
+        catch (const std::exception& e)
+        {
+            LogAllocationFailure("smackable model change", e);
+        }
     }
 
     // SmackableRenderConn's destructor (sub_824D9860).
     void SmackableDestroyed(uint8_t* base, uint32_t connection)
     {
         std::lock_guard lock(s_smackableMutex);
-        const uint32_t worldModel = PPC_LOAD_U32(connection + 48);
-        if (worldModel)
-            s_smackableOwners.erase(worldModel);
+        if (GuestRange(connection, 52))
+        {
+            const uint32_t worldModel = PPC_LOAD_U32(connection + 48);
+            if (worldModel)
+                s_smackableOwners.erase(worldModel);
+        }
         s_smackableGenerations.erase(connection);
     }
 }
@@ -1895,7 +1958,10 @@ SB_HOOK(sub_824D9680)
 extern "C" PPC_FUNC(__imp__sub_824D9908);
 SB_HOOK(sub_824D9908)
 {
-    const uint32_t connection = ctx.r3.u32, before = PPC_LOAD_U32(connection + 48);
+    const uint32_t connection = ctx.r3.u32;
+    if (!GuestRange(connection, 52))
+        return SB_ORIGINAL(sub_824D9908)(ctx, base);
+    const uint32_t before = PPC_LOAD_U32(connection + 48);
     SB_ORIGINAL(sub_824D9908)(ctx, base);
     const uint32_t after = PPC_LOAD_U32(connection + 48);
     if (before != after)
@@ -1936,32 +2002,38 @@ SB_HOOK(sub_824525C8)
         std::lock_guard lock(s_smackableMutex);
         const uint64_t picture = motionvectors::g_guestPictures.load(std::memory_order_relaxed);
         const uint32_t record = ctx.r3.u32;
-        const uint32_t solid = PPC_LOAD_U32(record + 4), matrix = PPC_LOAD_U32(record + 24);
-        const uint64_t key = (uint64_t(matrix) << 32) | solid;
-        if (const auto origin = s_smackableDrawOrigins.find(key); origin != s_smackableDrawOrigins.end())
+        if (GuestRange(record, 32))
         {
-            scope.generation = origin->second.generation;
-            scope.picture = picture;
-            scope.node = origin->second.node;
-            scope.mesh = PPC_LOAD_U32(record);
-            scope.view = origin->second.view;
-            scope.count = PPC_LOAD_U16(scope.mesh + 40);
-            scope.blendMatrices = PPC_LOAD_U32(record + 28);
-            const uint32_t plat = PPC_LOAD_U32(solid);
-            scope.indices = motionvectors::IndexPhysicalAddress(PPC_LOAD_U32(plat + 44) +
-                (PPC_LOAD_U32(scope.mesh + 24) - PPC_LOAD_U32(plat + 24)));
-            for (size_t i = 0; i < scope.world.size(); ++i)
+            const uint32_t solid = PPC_LOAD_U32(record + 4), matrix = PPC_LOAD_U32(record + 24);
+            const uint64_t key = (uint64_t(matrix) << 32) | solid;
+            if (const auto origin = s_smackableDrawOrigins.find(key); origin != s_smackableDrawOrigins.end())
             {
-                const uint32_t bits = PPC_LOAD_U32(matrix + uint32_t(i) * 4);
-                scope.world[i] = std::bit_cast<float>(bits);
+                const uint32_t mesh = PPC_LOAD_U32(record);
+                const uint32_t plat = GuestRange(solid, 4) ? PPC_LOAD_U32(solid) : 0;
+                if (GuestRange(mesh, 44) && GuestRange(plat, 48) && GuestRange(matrix, 64))
+                {
+                    scope.generation = origin->second.generation;
+                    scope.picture = picture;
+                    scope.node = origin->second.node;
+                    scope.mesh = mesh;
+                    scope.view = origin->second.view;
+                    scope.count = PPC_LOAD_U16(mesh + 40);
+                    scope.blendMatrices = PPC_LOAD_U32(record + 28);
+                    scope.indices = motionvectors::IndexPhysicalAddress(PPC_LOAD_U32(plat + 44) +
+                        (PPC_LOAD_U32(mesh + 24) - PPC_LOAD_U32(plat + 24)));
+                    for (size_t i = 0; i < scope.world.size(); ++i)
+                    {
+                        const uint32_t bits = PPC_LOAD_U32(matrix + uint32_t(i) * 4);
+                        scope.world[i] = std::bit_cast<float>(bits);
+                    }
+                }
             }
         }
     }
-    if (scope.generation)
-        EmitSmackableScope(ctx, base, scope);
+    const bool opened = scope.generation && EmitSmackableScope(ctx, base, scope);
     SB_ORIGINAL(sub_824525C8)(ctx, base);
-    if (scope.generation)
-        EmitSmackableScope(ctx, base, {});
+    if (opened && !EmitSmackableScope(ctx, base, {}))
+        motionvectors::NoteSmackableScopeTainted();
 }
 
 // The GPS direction arrow (Gps::Render, sub_8211D510): renders the Gps singleton's own model (+108)
@@ -1971,7 +2043,7 @@ SB_HOOK(sub_824525C8)
 extern "C" PPC_FUNC(__imp__sub_8211D510);
 SB_HOOK(sub_8211D510)
 {
-    if (const uint32_t gps = ctx.r3.u32)
+    if (const uint32_t gps = ctx.r3.u32; GuestRange(gps, 112))
         motionvectors::NoteArrowModel(PPC_LOAD_U32(gps + 108));
     SB_ORIGINAL(sub_8211D510)(ctx, base);
 }
@@ -1980,7 +2052,7 @@ extern "C" PPC_FUNC(__imp__sub_8243E1F0);
 SB_HOOK(sub_8243E1F0)
 {
     const uint32_t model = ctx.r4.u32, matrix = ctx.r5.u32, view = ctx.r3.u32;
-    if (model && model == motionvectors::g_arrowModel.load(std::memory_order_relaxed) && matrix && view)
+    if (model && model == motionvectors::g_arrowModel.load(std::memory_order_relaxed) && GuestRange(matrix, 64) && GuestRange(view, 8))
     {
         motionvectors::Matrix world;
         Load(base, matrix, world.data());
