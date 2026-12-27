@@ -922,6 +922,10 @@ namespace gpu::renderer
         uint64_t s_lastConstantsSubmission = 0; // submission holding s_lastConstantsOffset
         const void* s_lastConstLayoutVs = nullptr;  // the layout of that upload (see Draw)
         const void* s_lastConstLayoutPs = nullptr;
+        // The cached constants' per-draw vehicle block is the marker-only one (zero matrix, marker,
+        // y scale) with this SplitFrame() yScale: consecutive opaque marker draws reuse the upload.
+        bool s_lastConstMarkerOnly = false;
+        bool s_lastConstMarkerSplit = false;
         VkCommandBuffer s_cmd = VK_NULL_HANDLE;
         bool s_recording = false;
         std::chrono::steady_clock::time_point s_recordStart;
@@ -14940,6 +14944,12 @@ void main()
             }
         }
 
+        // An opaque draw that only writes the "not written" velocity marker has a fixed per-draw
+        // vehicle block (zero matrix, marker bit, y scale by SplitFrame()); unlike a moving vehicle's
+        // reprojection or a character's skeletalPrevious it does not change from draw to draw, and
+        // its shader never reads the clip position map. Consecutive marker draws (the bulk of the
+        // scene's opaque draws) can therefore share the cached constants upload.
+        const bool markerOnly = vehicleIndex >= 0 && !haveVehicleReprojection && !skeletalDraw && velocityMarker && !velocityDraw;
         // Per-draw data in the ring (may submit when full, so before
         // recording). Constants are uploaded only when the game wrote any
         // constant register since the last upload (g_constantsDirty) or the
@@ -14982,9 +14992,12 @@ void main()
 #endif
         while (true)
         {
+            const bool splitNow = SplitFrame();
+            const bool markerCached = markerOnly && s_lastConstMarkerOnly && s_lastConstMarkerSplit == splitNow;
             bool uploadConstants = g_constantsDirty.load(std::memory_order_relaxed) ||
                 s_lastConstantsSubmission != s_submissionCounter || !s_recording ||
-                constLayoutVs != s_lastConstLayoutVs || constLayoutPs != s_lastConstLayoutPs || velocityDraw || vehicleIndex >= 0;
+                constLayoutVs != s_lastConstLayoutVs || constLayoutPs != s_lastConstLayoutPs ||
+                ((velocityDraw || vehicleIndex >= 0) && !markerCached);
 #ifdef __ANDROID__
             // (NFSMW_CP_COPY_REUSE: room for the new copies only.)
             VkDeviceSize need = (uploadConstants ? constantBytes : 0) + (useIndices ? 256 + indexBytes : 0) +
@@ -15095,6 +15108,8 @@ void main()
                 memcpy(c + 562 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 8 * 16);
                 s_lastConstantsOffset = at;
                 s_lastConstantsSubmission = s_submissionCounter;
+                s_lastConstMarkerOnly = markerOnly;
+                s_lastConstMarkerSplit = markerOnly && splitNow;
                 s_stats.constantUploads++;
             }
             if (useIndices)
@@ -16458,7 +16473,7 @@ void main()
         // gl_FragCoord (the host viewport covers the whole target; the final
         // posScale, after the ultrawide and bar adjustments above, is what
         // the vertex shader used), for the velocity the pixel shader writes.
-        if (vehicleIndex >= 0)
+        if (vehicleIndex >= 0 && !markerOnly)
         {
             float* map = reinterpret_cast<float*>(s_ringHost + constantsOffset + kVehicleInfoOffset + 4 * 16);
             map[0] = 2.0f / (viewport.width * pc.posScale[0]);

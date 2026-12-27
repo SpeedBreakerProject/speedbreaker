@@ -996,6 +996,13 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(draw.find("constboolpicturePass=combinePs||s_ps->hash==gpu::bloom::kShotCombinePs||!depth||!depthControl.z_enable;") !=
         std::string::npos);
     assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0||picturePass;") != std::string::npos);
+    // Opaque marker-only draws share the cached constants upload: their per-draw vehicle block is
+    // fixed (zero matrix, marker, y scale by SplitFrame) and their shader never reads the clip map.
+    assert(all.find("constboolmarkerOnly=vehicleIndex>=0&&!haveVehicleReprojection&&!skeletalDraw&&velocityMarker&&!velocityDraw;") !=
+        std::string::npos);
+    assert(draw.find("constboolmarkerCached=markerOnly&&s_lastConstMarkerOnly&&s_lastConstMarkerSplit==splitNow;") != std::string::npos);
+    assert(draw.find("((velocityDraw||vehicleIndex>=0)&&!markerCached)") != std::string::npos);
+    assert(draw.find("if(vehicleIndex>=0&&!markerOnly)") != std::string::npos);
     assert(all.find("if(blurSetting!=s_motionBlurSetting){s_motionBlurSetting=blurSetting;s_waitPipelinesUntil=s_frame+120;}") !=
         std::string::npos);
     const size_t held = all.find("RenderTarget*HeldSceneVelocityTarget(boolwide)");
