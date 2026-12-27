@@ -5230,7 +5230,7 @@ vec4 sbVehicleInfo(uint i)
                                      // 5: four samples a pixel (NFSMW_CUBE_AA=msaa: the cube's 4-sample images);
                                      // 8-12: NFSMW_BLOOM=filter's slots (gpu/bloom.h), read through the B-spline
                                      // 13: (Android) NFSMW_BLOOM_HALF, the slots read through H;
-                                     // 16-21: motion blur, shutter and object-velocity shader variants
+                                     // 16-22: motion blur, shutter, object-velocity, JFA and skeletal shader variants (kPipelineMotionMask)
 
             bool operator==(const PipelineKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
         };
