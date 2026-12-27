@@ -62,6 +62,35 @@ namespace motionvectors
         return r;
     }
 
+    // The last column of m * n: the four entries the clip-matrix test reads (a world * view-projection
+    // maps w to 1, so its last column is (0, 0, 0, 1)). Same double accumulation as Multiply.
+    inline std::array<float, 4> MultiplyLastColumn(const Matrix& m, const Matrix& n)
+    {
+        std::array<float, 4> r{};
+        for (int i = 0; i < 4; i++)
+        {
+            double s = 0;
+            for (int k = 0; k < 4; k++)
+                s += double(m[i * 4 + k]) * double(n[k * 4 + 3]);
+            r[i] = float(s);
+        }
+        return r;
+    }
+
+    // The translation (row 3, columns 0-2) of m * n: the world origin of clip * inverse(view-projection).
+    inline std::array<float, 3> MultiplyTranslation(const Matrix& m, const Matrix& n)
+    {
+        std::array<float, 3> r{};
+        for (int j = 0; j < 3; j++)
+        {
+            double s = 0;
+            for (int k = 0; k < 4; k++)
+                s += double(m[12 + k]) * double(n[k * 4 + j]);
+            r[j] = float(s);
+        }
+        return r;
+    }
+
     // The inverse by Gauss-Jordan elimination in double; false when singular.
     inline bool Inverse(const Matrix& m, Matrix& out)
     {
@@ -1212,23 +1241,49 @@ namespace motionvectors
             const PictureSnapshot* p = pictures.Find(frame + k);
             if (!p || !p->valid)
                 continue;
-            const Matrix w = Multiply(clip, p->inverseViewProjection);
+            const std::array<float, 3> origin = MultiplyTranslation(clip, p->inverseViewProjection);
+            Matrix w{};
+            bool haveWorld = false;
             // Whether any car of this picture owns one of the draw's buffers (its merged part tables):
-            // when none does no car can return 1, and only whether it has a table matters.
-            const bool pictureOwns = AnyDrawBufferInRanges(p->owned);
+            // when none does no car can return 1, and only whether it has a table matters. Asked only
+            // when a car with a table is near the draw.
+            bool pictureOwnsKnown = false, pictureOwns = false;
             for (size_t i = 0; i < p->entry.vehicles.size(); i++)
             {
                 const Vehicle& v = p->entry.vehicles[i];
                 // The draw's origin is L's translation from the car's. 8 m is the widest a part of the
                 // car can be from it (a car is 4.5 m long): anything further is not a candidate, so the
                 // ownership test below is only asked about the cars around the draw.
-                const float d = std::hypot(w[12] - v.world[12], w[13] - v.world[13], w[14] - v.world[14]);
-                if (!(d < 8.0f))
+                const float dx = origin[0] - v.world[12], dy = origin[1] - v.world[13], dz = origin[2] - v.world[14];
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (!(d2 < 64.0f))
                     continue;
+                const float d = std::sqrt(d2);
                 // A car whose part table is known owns only the draws that use its parts' buffers.
-                const int owns = (!v.buffers || v.buffers->empty()) ? -1 : pictureOwns ? CarOwnsDraw(v) : 0;
+                int owns;
+                if (!v.buffers || v.buffers->empty())
+                    owns = -1;
+                else
+                {
+                    if (!pictureOwnsKnown)
+                    {
+                        pictureOwns = AnyDrawBufferInRanges(p->owned);
+                        pictureOwnsKnown = true;
+                    }
+                    owns = pictureOwns ? CarOwnsDraw(v) : 0;
+                }
                 if (!(d < (owns == 1 ? 8.0f : 4.0f)))
                     continue;
+                // With strict ownership only a buffer-owned car can take the draw (no origin or
+                // wheel-hub fallback): a car that does not own the buffers can never win, so it is no
+                // candidate at all (diagnostics still see every candidate).
+                if (g_strictOwnership && owns != 1)
+                    continue;
+                if (!haveWorld)
+                {
+                    w = Multiply(clip, p->inverseViewProjection);
+                    haveWorld = true;
+                }
                 int at = candidateCount;
                 if (at == kMaxCandidates)
                 {
@@ -1483,6 +1538,22 @@ namespace motionvectors
         return AnyDrawBufferInRanges(p->owned);
     }
 
+    // AnyCarOwnsDraw over the pictures VehicleLocalMotion matches a draw against (the renderer's
+    // picture and its two neighbours): used to skip NoteDraw for a strict (wheel/prop) shader draw
+    // when no listed car in any of them owns one of its buffers.
+    inline bool AnyCarOwnsDrawNear(uint64_t frame, const PictureCache& pictures)
+    {
+        for (int k = -1; k <= 1; k++)
+        {
+            if (int64_t(frame) + k < 0)
+                continue;
+            const PictureSnapshot* p = pictures.Find(frame + k);
+            if (p && p->valid && AnyDrawBufferInRanges(p->owned))
+                return true;
+        }
+        return false;
+    }
+
     // The HUD's GPS direction arrow: the game's Gps::Render (sub_8211D510) draws its own model
     // (MARKER_DIRECTION_AID, the model pointer the Gps singleton holds at +108) with the world's
     // own shaders, at a place fixed in the camera's space; it turns about its centre and pulses
@@ -1640,9 +1711,9 @@ namespace motionvectors
             const PictureSnapshot* now = pictures.Find(frame + o);
             if (!now || !now->valid)
                 continue;
-            const Matrix world = Multiply(clip, now->inverseViewProjection);
-            if (std::fabs(world[15] - 1.0f) < 0.05f && std::fabs(world[3]) < 0.02f && std::fabs(world[7]) < 0.02f &&
-                std::fabs(world[11]) < 0.02f)
+            const std::array<float, 4> lastColumn = MultiplyLastColumn(clip, now->inverseViewProjection);
+            if (std::fabs(lastColumn[3] - 1.0f) < 0.05f && std::fabs(lastColumn[0]) < 0.02f && std::fabs(lastColumn[1]) < 0.02f &&
+                std::fabs(lastColumn[2]) < 0.02f)
             {
                 isClip = true;
                 break;

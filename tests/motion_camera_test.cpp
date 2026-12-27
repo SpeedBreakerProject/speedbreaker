@@ -538,6 +538,20 @@ static void CheckMergedOwnership()
     g_drawBufferCount = 1;
     g_drawBuffers[0] = 0x5004;
     assert(!AnyCarOwnsDraw(800, merged));
+    // The strict-shader skip asks ownership over the draw's picture and its two neighbours
+    // (VehicleLocalMotion matches against frame-1, frame, frame+1).
+    g_guestPictures.store(900);
+    Publish(identity, identity, { a }, false, {});
+    const PictureCache& nearCache = LookupPictures(900);
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0x5004;
+    assert(AnyCarOwnsDrawNear(899, nearCache));
+    assert(AnyCarOwnsDrawNear(900, nearCache));
+    assert(AnyCarOwnsDrawNear(901, nearCache));
+    assert(!AnyCarOwnsDrawNear(903, nearCache));
+    assert(!AnyCarOwnsDrawNear(897, nearCache));
+    g_drawBuffers[0] = 0xA0FC;
+    assert(!AnyCarOwnsDrawNear(900, nearCache));
 }
 
 static void CheckIndependentViews()
@@ -1080,6 +1094,12 @@ static void CheckRendererPausedVelocity(const char* path)
     const size_t arrowTest = draw.find("if(arrow&&motionvectors::ArrowMotion(*arrow,clip(),reprojection))");
     const size_t vehicleTest = draw.find("if(vehiclePart&&!skeletalDraw)");
     assert(arrowTest != std::string::npos && vehicleTest != std::string::npos && arrowTest < vehicleTest);
+    // Strict (wheel/prop) shader draws only pass NoteDraw when a car of the picture or its neighbours
+    // owns one of the draw's buffers; non-strict listed shaders keep the unconditional vehicle path.
+    assert(draw.find("constboolstrictShader=vertexShaderId==0x580d1cb7||vertexShaderId==0x4ad5b44a||vertexShaderId==0xabfb2daf;") !=
+        std::string::npos);
+    assert(draw.find("constboolvehiclePart=listedShader?(!strictShader||motionvectors::AnyCarOwnsDrawNear(frame,pictures)):ownsCar;") !=
+        std::string::npos);
     // Smackable props (barrels, fences, lightposts): a draw inside the ownership scope game/hfr.cpp's
     // sorted-playback hook brackets it with gets its own motion from NoteSmackableDraw, before the
     // vehicle path (the wheel shaders draw props and cars alike; the arrow test still comes first).

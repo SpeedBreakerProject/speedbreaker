@@ -13994,11 +13994,18 @@ void main()
                         &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X], view, cut, skeletalPrevious);
                     skeletalDraw = result == skeletal_vectors::MatchResult::Matched;
                 }
+                const bool strictShader = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
                 // A draw of a listed vertex shader is a vehicle part whatever its buffers; only a draw of
                 // another shader is asked of the cars' part tables.
                 const bool ownsCar = !listedShader && motionvectors::AnyCarOwnsDraw(frame, pictures);
-                const bool vehiclePart = listedShader || ownsCar;
-                motionvectors::g_strictOwnership = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
+                // A strict (wheel/prop) shader draw is a car's part only through a car's part-table buffers:
+                // the origin and wheel-hub fallbacks are off for these (g_strictOwnership), so when no car
+                // of the picture or its neighbours owns one of the draw's buffers NoteDraw can only decline
+                // it. Skip that call.
+                const bool vehiclePart = listedShader
+                    ? (!strictShader || motionvectors::AnyCarOwnsDrawNear(frame, pictures))
+                    : ownsCar;
+                motionvectors::g_strictOwnership = strictShader;
                 const uint64_t meshKey = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32);
                 motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
                 // The draw's clip matrix (its constants c0-c3), gathered only when a test below needs it:
