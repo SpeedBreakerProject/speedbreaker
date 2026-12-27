@@ -1011,12 +1011,18 @@ static void CheckRendererPausedVelocity(const char* path)
         std::string::npos);
     assert(draw.find("if(combineMotion&&(pipelinePending||pipeline==VK_NULL_HANDLE))") != std::string::npos);
     assert(draw.find("key.pad&=~kPipelineMotionMask;") != std::string::npos);
-    // Opaque marker-only draws share the cached constants upload: their per-draw vehicle block is
-    // fixed (zero matrix, marker, y scale by SplitFrame) and their shader never reads the clip map.
+    // Static opaque marker draws take the dedicated marker variant (writes only 1000): no
+    // per-draw vehicle block and no forced constants upload. The vehicle velocity variant's
+    // marker path (skeletal fallback) still shares its fixed block through markerCached.
     assert(all.find("constboolmarkerOnly=vehicleIndex>=0&&!haveVehicleReprojection&&!skeletalDraw&&velocityMarker&&!velocityDraw;") !=
         std::string::npos);
+    assert(all.find("constboolstaticMarker=(motionVariant&kPipelineVariantVelocityMarker)!=0&&!haveVehicleReprojection&&!skeletalDraw&&velocityMarker&&!velocityDraw;") !=
+        std::string::npos);
+    assert(all.find("constexpruint32_tkPipelineVariantVelocityMarker=128;") != std::string::npos);
+    assert(all.find("if(variant&kPipelineVariantVelocityMarker)patch(kVehicleVelocityFind,kVelocityMarkerReplace);") != std::string::npos);
     assert(draw.find("constboolmarkerCached=markerOnly&&s_lastConstMarkerOnly&&s_lastConstMarkerSplit==splitNow;") != std::string::npos);
-    assert(draw.find("((velocityDraw||vehicleIndex>=0)&&!markerCached)") != std::string::npos);
+    assert(draw.find("((velocityDraw||(vehicleIndex>=0&&!staticMarker))&&!markerCached)") != std::string::npos);
+    assert(draw.find("if(velocityDraw||(vehicleIndex>=0&&!staticMarker)||skeletalDraw)") != std::string::npos);
     assert(draw.find("if(vehicleIndex>=0&&!markerOnly)") != std::string::npos);
     assert(all.find("if(blurSetting!=s_motionBlurSetting){s_motionBlurSetting=blurSetting;s_waitPipelinesUntil=s_frame+120;}") !=
         std::string::npos);
@@ -1060,8 +1066,9 @@ static void CheckRendererPausedVelocity(const char* path)
     // (NFSMW_MV_JFA=0): the blur then draws the pre-JFA variant (PerObjectBlur without the JFA
     // bit: the same shader, binding 31 only, the same pipeline) and no dilation runs at all.
     assert(all.find("constexpruint32_tkPipelineVariantJfaBlur=64;") != std::string::npos);
-    assert(all.find("constexpruint32_tkPipelineMotionMask=0x7Fu<<kPipelineMotionShift;") != std::string::npos);
-    assert(all.find("key|=uint64_t(variant&0x7F)<<32;") != std::string::npos);
+    assert(all.find("constexpruint32_tkPipelineMotionMask=0xFFu<<kPipelineMotionShift;") != std::string::npos);
+    assert(all.find("key|=uint64_t(variant&0xFF)<<32;") != std::string::npos);
+    assert(all.find("key|=uint64_t((bloomMask>>gpu::bloom::kSlotBits)&1)<<40;") != std::string::npos);
     assert(all.find("staticconstboolenabled=[]{constchar*v=std::getenv(\"NFSMW_MV_JFA\");constboolon=!v||v[0]!='0';") != std::string::npos);
     assert(all.find("constbooljfaBlurDraw=velocityViewDraw&&!shotBlurDraw&&JfaBlurEnabled();") != std::string::npos);
     assert(all.find("constuint32_textraPs2D=jfaBlurDraw?(1u<<kVelocityTextureBinding)|(1u<<kVelocityDilationBinding):velocityViewDraw?1u<<kVelocityTextureBinding:0u;") != std::string::npos);

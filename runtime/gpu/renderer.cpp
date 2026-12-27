@@ -2244,8 +2244,9 @@ namespace gpu::renderer
         constexpr uint32_t kPipelineVariantVehicleVelocity = 4;  // writes the vehicle's velocity to colour output 3
         constexpr uint32_t kPipelineVariantSkeletalVelocity = 32;
         constexpr uint32_t kPipelineVariantJfaBlur = 64;  // the per-object blur reads the JFA-dilated object velocities (NFSMW_MV_JFA)
+        constexpr uint32_t kPipelineVariantVelocityMarker = 128;  // static opaque draw: writes only the "not written" marker (1000)
         constexpr uint32_t kPipelineMotionShift = 16;
-        constexpr uint32_t kPipelineMotionMask = 0x7Fu << kPipelineMotionShift;
+        constexpr uint32_t kPipelineMotionMask = 0xFFu << kPipelineMotionShift;
 
         // NFSMW_MV_JFA (default on): the JFA velocity dilation of the picture's object velocities
         // and the per-object blur that reads it (kPipelineVariantJfaBlur: the dilated map's trail
@@ -2821,6 +2822,11 @@ vec4 sbVehicleInfo(uint i)
         o_c3 = vec4(clamp(sbVelocity, vec2(-16.0), vec2(16.0)), 0.0, 0.0);
         }
     })GLSL";
+        // A static opaque draw's velocity variant: it only writes the "not written" marker, so it
+        // needs no per-draw vehicle block and no forced constants upload.
+        constexpr std::string_view kVelocityMarkerReplace = R"GLSL({
+        o_c3 = vec4(1000.0, 0.0, 0.0, 0.0);
+    })GLSL";
         std::string VehicleVelocityGlsl(std::string_view source)
         {
             std::string s(source);
@@ -2845,7 +2851,7 @@ vec4 sbVehicleInfo(uint i)
             // NFSMW_MV_JFA: the per-object blur reads the JFA dilation map too (never the cutscene
             // shot's blur, which keeps the original form).
             const bool jfaBlur = !shot && (variant & kPipelineVariantJfaBlur) != 0;
-            if (!o && !shot && !(variant & (kPipelineVariantVehicleVelocity | kPipelineVariantSkeletalVelocity)))
+            if (!o && !shot && !(variant & (kPipelineVariantVehicleVelocity | kPipelineVariantSkeletalVelocity | kPipelineVariantVelocityMarker)))
                 return source;
             std::string glsl = source;
             auto patch = [&](std::string_view find, std::string_view replace) {
@@ -2908,6 +2914,8 @@ vec4 sbVehicleInfo(uint i)
                     glsl.insert(main, VehicleVelocityGlsl(kVehicleVelocityHelper));
                 patch(kVehicleVelocityFind, VehicleVelocityGlsl(kVehicleVelocityReplace));
             }
+            if (variant & kPipelineVariantVelocityMarker)
+                patch(kVehicleVelocityFind, kVelocityMarkerReplace);
             if (variant & kPipelineVariantSkeletalVelocity)
             {
                 glsl = skeletal_shader::Pixel(glsl, ps.info.registerCount);
@@ -3267,10 +3275,10 @@ vec4 sbVehicleInfo(uint i)
             uint64_t key = (outputs & 0xF) | ((inputs & 0xFFFF) << 4) | (alphaTest ? 1u << 20 : 0) | gpu::sharp_ui::VariantBits(sharp) |
                 ((uiMask & 3u) << 24) | (classicEdges ? 1u << 26 : 0);
             key |= (bloomMask & ((1u << gpu::bloom::kSlotBits) - 1)) << 27;  // NFSMW_BLOOM=filter's slots
-            key |= uint64_t(variant & 0x7F) << 32;
+            key |= uint64_t(variant & 0xFF) << 32;
 #ifdef __ANDROID__
-            // NFSMW_BLOOM_HALF: the slots read through H. Bit 39, as key bits 32-38 hold the 7-bit motion variant.
-            key |= uint64_t((bloomMask >> gpu::bloom::kSlotBits) & 1) << 39;
+            // NFSMW_BLOOM_HALF: the slots read through H. Bit 40, as key bits 32-39 hold the 8-bit motion variant.
+            key |= uint64_t((bloomMask >> gpu::bloom::kSlotBits) & 1) << 40;
 #endif
             std::lock_guard lock(ps.compileMutex);
             auto it = ps.variants.find(key);
@@ -5234,7 +5242,7 @@ vec4 sbVehicleInfo(uint i)
                                      // 5: four samples a pixel (NFSMW_CUBE_AA=msaa: the cube's 4-sample images);
                                      // 8-12: NFSMW_BLOOM=filter's slots (gpu/bloom.h), read through the B-spline
                                      // 13: (Android) NFSMW_BLOOM_HALF, the slots read through H;
-                                     // 16-22: motion blur, shutter, object-velocity, JFA and skeletal shader variants (kPipelineMotionMask)
+                                     // 16-23: motion blur, shutter, static-marker, object-velocity, JFA and skeletal shader variants (kPipelineMotionMask)
 
             bool operator==(const PipelineKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
         };
@@ -5345,10 +5353,10 @@ vec4 sbVehicleInfo(uint i)
             // (NFSMW_BLOOM_HALF: bit kSlotBits of the bloom mask, the slots read through H.)
             VkShaderModule psModule = PixelVariant(ps, outputs, inputs, (key.raster >> 5) & 1, gpu::sharp_ui::Mode(key.pad & 3), (key.pad >> 2) & 3,
                 ((key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1)) | (((key.pad >> 13) & 1u) << gpu::bloom::kSlotBits), (key.pad >> 4) & 1,
-                (key.pad >> kPipelineMotionShift) & 0x7F);
+                (key.pad >> kPipelineMotionShift) & 0xFF);
 #else
             VkShaderModule psModule = PixelVariant(ps, outputs, inputs, (key.raster >> 5) & 1, gpu::sharp_ui::Mode(key.pad & 3), (key.pad >> 2) & 3,
-                (key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1), (key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0x7F);
+                (key.pad >> 8) & ((1u << gpu::bloom::kSlotBits) - 1), (key.pad >> 4) & 1, (key.pad >> kPipelineMotionShift) & 0xFF);
 #endif
             if (!psModule)
                 return VK_NULL_HANDLE;
@@ -14559,6 +14567,8 @@ void main()
             motionVariant |= kPipelineVariantJfaBlur;
         if (skeletalDraw)
             motionVariant |= kPipelineVariantSkeletalVelocity;
+        else if (velocityMarker && vehicleIndex >= 0 && !haveVehicleReprojection)
+            motionVariant |= kPipelineVariantVelocityMarker;
         else if (vehicleIndex >= 0)
             motionVariant |= kPipelineVariantVehicleVelocity;
         key.pad |= motionVariant << kPipelineMotionShift;
@@ -14953,6 +14963,11 @@ void main()
         // its shader never reads the clip position map. Consecutive marker draws (the bulk of the
         // scene's opaque draws) can therefore share the cached constants upload.
         const bool markerOnly = vehicleIndex >= 0 && !haveVehicleReprojection && !skeletalDraw && velocityMarker && !velocityDraw;
+        // The static marker variant writes only the 1000 marker in its shader: unlike the vehicle
+        // velocity variant (including the skeletal fallback), it needs no per-draw vehicle block
+        // and does not force a constants upload.
+        const bool staticMarker = (motionVariant & kPipelineVariantVelocityMarker) != 0 && !haveVehicleReprojection &&
+            !skeletalDraw && velocityMarker && !velocityDraw;
         // Per-draw data in the ring (may submit when full, so before
         // recording). Constants are uploaded only when the game wrote any
         // constant register since the last upload (g_constantsDirty) or the
@@ -14966,14 +14981,14 @@ void main()
         // were 9 KB an upload, ~2,500 uploads a frame into the BAR ring.
         const Shader* constLayoutVs = s_vs->info.constPacked ? s_vs : nullptr;
         const Shader* constLayoutPs = s_ps->info.constPacked ? s_ps : nullptr;
-        const VkDeviceSize constantBytes = kConstantsSize + (vehicleIndex >= 0 ? kVehicleInfoBytes : 0) +
+        const VkDeviceSize constantBytes = kConstantsSize + (vehicleIndex >= 0 && !staticMarker ? kVehicleInfoBytes : 0) +
             (skeletalDraw ? sizeof(velocityDrawResult.skeletalPrevious) : 0);
 #ifdef __ANDROID__
         // NFSMW_CP_CONST_REUSE: constants written again with the values the
         // last upload holds (this submission, the same layouts) aren't dirty.
         // Only for draws without the per-draw motion vector block, which the
         // constant image does not hold.
-        const bool perDrawVelocityData = velocityDraw || vehicleIndex >= 0 || skeletalDraw;
+        const bool perDrawVelocityData = velocityDraw || (vehicleIndex >= 0 && !staticMarker) || skeletalDraw;
         const bool constReuse = gpu::cptune::g_on.constReuse && !perDrawVelocityData;
         bool constImageBuilt = false;
         if (constReuse && g_constantsDirty.load(std::memory_order_relaxed))
@@ -15000,7 +15015,7 @@ void main()
             bool uploadConstants = g_constantsDirty.load(std::memory_order_relaxed) ||
                 s_lastConstantsSubmission != s_submissionCounter || !s_recording ||
                 constLayoutVs != s_lastConstLayoutVs || constLayoutPs != s_lastConstLayoutPs ||
-                ((velocityDraw || vehicleIndex >= 0) && !markerCached);
+                ((velocityDraw || (vehicleIndex >= 0 && !staticMarker)) && !markerCached);
 #ifdef __ANDROID__
             // (NFSMW_CP_COPY_REUSE: room for the new copies only.)
             VkDeviceSize need = (uploadConstants ? constantBytes : 0) + (useIndices ? 256 + indexBytes : 0) +
@@ -15101,8 +15116,8 @@ void main()
                 };
                 copyStage(constLayoutVs, 0);    // pc.vsConstBase
                 copyStage(constLayoutPs, 256);  // pc.psConstBase
-                if (velocityDraw || vehicleIndex >= 0 || skeletalDraw)
-                    WriteVelocityDrawData(c, velocityDraw, constLayoutPs != nullptr, vehicleIndex >= 0, velocityMarker, skeletalDraw,
+                if (velocityDraw || (vehicleIndex >= 0 && !staticMarker) || skeletalDraw)
+                    WriteVelocityDrawData(c, velocityDraw, constLayoutPs != nullptr, vehicleIndex >= 0 && !staticMarker, velocityMarker, skeletalDraw,
                         haveVehicleReprojection, velocityDrawResult.vehicleReprojection, velocityDrawResult.skeletalPrevious);
                 s_lastConstLayoutVs = constLayoutVs;
                 s_lastConstLayoutPs = constLayoutPs;
