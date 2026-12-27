@@ -22,7 +22,11 @@
 //     and 2x on 16:10, a MacBook's 803 rows, 4:3 and ultrawide columns,
 //     mixed with a 3/2 or whole other axis; a reader from another first
 //     texel still reads its own texel's samples;
-//   - NFSMW_RENDER_SCALE's parse and the settings' half steps;
+//   - below 1x (0.75x: 3/4, and its rows and columns on other screens):
+//     texel axes where a guest pixel owns one host pixel or none, every host
+//     pixel still one owner, a pixel that owns none sampling one it overlaps,
+//     and the same round trips;
+//   - NFSMW_RENDER_SCALE's parse and the settings' steps;
 //   - with renderer.cpp's path (ctest passes it): the shaders that read or
 //     write the scaled memory splice the shared code in.
 // Planted bugs this catches (each tried): sbBlockIndex keeping bit 2,
@@ -561,6 +565,78 @@ static void TestTexelAxis()
     CHECK((RenderScale{ { 1, 1 }, deck }.SlotWords() == 2048), "1x10/9: %u words a page", (RenderScale{ { 1, 1 }, deck }.SlotWords()));
 }
 
+// Below 1x: 0.75x (3/4), and what video::NativeShape gives it for a 16:10
+// picture (960x600: 5/6), a 4:3 one (960x720: whole rows, 1/1) and a 19.5:9
+// phone's (1170x540: 117/128). Ratios above 1/2 only.
+static const AxisScale kBelowOne[] = { { 3, 4 }, { 5, 6 }, { 117, 128 }, { 2, 3 }, { 9, 10 } };
+
+static void TestBelowOne()
+{
+    printf("below 1x: edges, one owner a host pixel, what a guest pixel without one reads\n");
+    for (const AxisScale& a : kBelowOne)
+    {
+        const uint32_t n = a.num, d = a.den;
+        CHECK(a.Texel() && a.Stride() == 1 && !a.IsOne(), "%u/%u: a texel axis of one sample a texel", n, d);
+        uint32_t none = 0;
+        for (uint32_t g = 0; g < 4096; g++)
+        {
+            const uint32_t e = G.sbHostEdge(g, n, d), next = G.sbHostEdge(g + 1, n, d);
+            CHECK(uint64_t(2 * e + 1) * d >= uint64_t(2) * g * n && (e == 0 || uint64_t(2 * e - 1) * d < uint64_t(2) * g * n),
+                "%u/%u: edge %u -> %u", n, d, g, e);
+            CHECK(a.Size(g) == e, "%u/%u: size of %u is %u, not its edge %u", n, d, g, a.Size(g), e);
+            CHECK(next - e <= 1, "%u/%u: guest %u spans %u", n, d, g, next - e);
+            none += next == e;
+            // The one sample it keeps: its own host pixel, else one that lies
+            // partly inside it.
+            const uint32_t h = G.sbSampleHost(g, 0, 0, n, d);
+            CHECK(next > e ? h == e && G.sbOwner(h, n, d) == g : G.sbOverlap(g, h, n, d) > 0, "%u/%u: guest %u keeps host %u", n, d, g, h);
+            // A resolve straight into the texture stores it only where it owns the host pixel.
+            CHECK(G.sbReaderHost(g, 0, 0, n, d) == (next > e ? e : ~0u), "%u/%u: guest %u stores to %u", n, d, g, G.sbReaderHost(g, 0, 0, n, d));
+            // The depth sample: the host pixel holding its centre.
+            const uint32_t c = G.sbCenterHost(g, n, d);
+            CHECK(uint64_t(2) * c * d <= uint64_t(2 * g + 1) * n && uint64_t(2 * g + 1) * n < uint64_t(2) * (c + 1) * d,
+                "%u/%u: depth sample of %u is %u", n, d, g, c);
+            uint32_t sum = 0;
+            for (uint32_t i = g * n / d; i < G.sbHostSize(g + 1, n, d); i++)
+                sum += G.sbOverlap(g, i, n, d);
+            CHECK(sum == n, "%u/%u: guest %u weighs %u", n, d, g, sum);
+            // A resolve's one bilinear read (renderer.cpp's SB_ONE_READ) takes
+            // the first host pixel and the next: together the whole guest
+            // pixel, and nothing of the next where it doesn't reach it.
+            const uint32_t first = g * n / d, second = G.sbNextOverlap(g, n, d);
+            CHECK(G.sbOverlap(g, first, n, d) + second == n, "%u/%u: guest %u: one read weighs %u + %u", n, d, g, G.sbOverlap(g, first, n, d), second);
+            CHECK((second > 0) == (G.sbHostSize(g + 1, n, d) == first + 2), "%u/%u: guest %u: %u of the next", n, d, g, second);
+        }
+        CHECK(none > 0 && none <= 4096 - 4096 * n / d + 1, "%u/%u: %u guest pixels own no host pixel", n, d, none);
+        for (uint32_t h = 0; h < 2048; h++)
+        {
+            const uint32_t g = G.sbOwner(h, n, d);
+            CHECK(G.sbHostEdge(g, n, d) == h && G.sbHostEdge(g + 1, n, d) == h + 1, "%u/%u: host %u: owner %u spans %u..%u", n, d, h, g,
+                G.sbHostEdge(g, n, d), G.sbHostEdge(g + 1, n, d));
+            CHECK(G.sbBlockTexel(h, n, d) == g && G.sbBlockSample(h, n, d) == 0, "%u/%u: host %u: texel %u sample %u", n, d, h,
+                G.sbBlockTexel(h, n, d), G.sbBlockSample(h, n, d));
+            CHECK(G.sbHostEdge(G.sbGuestEdge(h, n, d), n, d) == h, "%u/%u: host edge %u -> guest %u -> %u", n, d, h, G.sbGuestEdge(h, n, d),
+                G.sbHostEdge(G.sbGuestEdge(h, n, d), n, d));
+        }
+    }
+    const AxisScale q{ 3, 4 };
+    CHECK(q.Size(1280) == 960 && q.Size(720) == 540 && q.Edge(256) == 192 && q.Edge(512) == 384 && q.Edge(640) == 480 && q.GuestEdge(960) == 1280 &&
+        q.GuestEdge(540) == 720, "0.75x: %ux%u", q.Size(1280), q.Size(720));
+    CHECK((AxisScale{ 5, 6 }.Size(720) == 600) && (AxisScale{ 5, 6 }.GuestEdge(600) == 720) && (AxisScale{ 117, 128 }.Size(1280) == 1170) &&
+        (AxisScale{ 117, 128 }.GuestEdge(1170) == 1280), "its rows at 16:10, its columns at 19.5:9");
+    CHECK((RenderScale{ q, q }.SlotWords() == 1024) && gpu::ScaledPoolMegabytes(RenderScale{ q, q }, false) == 64, "0.75x: a word a texel, 64 MB");
+    CHECK(gpu::HostScaledResolves(RenderScale{ q, q }, false) && gpu::HostScaledResolves(RenderScale{ q, q }, true), "0.75x: hosted everywhere");
+    CHECK((gpu::AxisFor(600, 720) == AxisScale{ 5, 6 }) && (gpu::AxisFor(1170, 1280) == AxisScale{ 117, 128 }) && (gpu::AxisFor(720, 720) == AxisScale{}) &&
+        (gpu::AxisFor(800, 720) == AxisScale{ 10, 9 }) && (gpu::AxisFor(360, 720) == AxisScale{}), "AxisFor below its guest length, down to a half");
+    CHECK((gpu::AxisFromSetting(1) == q) && (gpu::AxisFromSetting(2) == AxisScale{ 1, 1 }) && (gpu::AxisFromSetting(3) == kHalf) &&
+        (gpu::AxisFromSetting(4) == AxisScale{ 2, 1 }) && (gpu::AxisFromSetting(6) == AxisScale{ 3, 1 }) && (gpu::AxisFromSetting(9) == AxisScale{ 3, 1 }),
+        "the setting's steps, 0.75x the lowest");
+    CHECK(gpu::ScaleName(RenderScale{ q, q }) == "0.75x0.75", "%s", gpu::ScaleName(RenderScale{ q, q }).c_str());
+    // One read: where no axis is above 1x (a 21:9 picture's 1290 columns are).
+    CHECK((RenderScale{ q, q }.OneReadBox()) && (RenderScale{ { 117, 128 }, q }.OneReadBox()) && (RenderScale{ { 1, 1 }, q }.OneReadBox()) &&
+        !(RenderScale{ { 129, 128 }, q }.OneReadBox()), "one read averages where no axis is above 1x");
+}
+
 // The round trip of TestRoundTrip at the native scales: the scene's strips
 // and halves resolved, the whole texture read back sample for sample; the
 // right-half texture (its own first texel 640 columns in) sample for sample
@@ -582,6 +658,9 @@ static void TestTexelRoundTrip()
         { { 43, 16 }, { 2, 1 } },    // and 2x: 3440x1440
         { { 1561, 1280 }, { 1, 1 } },// a 19.5:9 phone at 1x
         { { 5, 2 }, { 1, 1 } },      // a 2.5x block axis (NativeShape can give one)
+        { { 3, 4 }, { 3, 4 } },      // 0.75x: 960x540
+        { { 3, 4 }, { 5, 6 } },      // and on 16:10: 960x600
+        { { 117, 128 }, { 3, 4 } },  // a 19.5:9 phone's: 1170x540
     };
     for (const RenderScale& r : scales)
         for (bool coalesced : { false, true })
@@ -660,7 +739,12 @@ static void TestParse()
         { "3/2", true, { kHalf, kHalf } },
         { "4/2", true, RenderScale::Whole(2, 2) },
         { "5/2", false, {} },                           // 2.5x, as "2.5"
-        { "9/10", false, {} },                          // below 1
+        { "3/4", true, { { 3, 4 }, { 3, 4 } } },        // below 1: 0.75x
+        { "0.75", true, { { 3, 4 }, { 3, 4 } } },
+        { "117/128x3/4", true, { { 117, 128 }, { 3, 4 } } },
+        { "9/10", true, { { 9, 10 }, { 9, 10 } } },
+        { "1/2", false, {} },                           // a half or less
+        { "2/5", false, {} },
         { "17/4", false, {} },                          // above 4
         { "10/0", false, {} },
         { "10/", false, {} },
@@ -713,7 +797,7 @@ static void TestHostedTexture()
         { kHalf, kHalf }, { kHalf, { 1, 1 } }, { { 2, 1 }, kHalf }, RenderScale::Whole(2, 2), RenderScale::Whole(3, 2),
         { { 1, 1 }, { 10, 9 } }, { { 3, 2 }, { 5, 3 } }, { { 2, 1 }, { 20, 9 } }, { { 3, 1 }, { 10, 3 } }, { { 1, 1 }, { 803, 720 } },
         { { 2, 1 }, { 1607, 720 } }, { { 1, 1 }, { 4, 3 } }, { { 43, 32 }, { 1, 1 } }, { { 43, 16 }, { 2, 1 } }, { { 1561, 1280 }, { 1, 1 } },
-        { { 5, 2 }, { 1, 1 } },
+        { { 5, 2 }, { 1, 1 } }, { { 3, 4 }, { 3, 4 } }, { { 3, 4 }, { 5, 6 } }, { { 117, 128 }, { 3, 4 } },
     };
     for (const RenderScale& r : scales)
         for (bool coalesced : { false, true })
@@ -847,6 +931,16 @@ static void TestShaders(const char* rendererPath)
             "%s doesn't take SB_FIXED_*", shader);
     }
     CHECK(text.find("#define SB_FIXED_NUM_X {}u") != std::string::npos, "no pipeline defines SB_FIXED_*");
+    // A guest pixel that owns no host pixel (TestBelowOne) as a draw's whole
+    // rectangle: an empty one before anything else is made of it (its targets'
+    // area), and the draw ends before a pass is opened over nothing.
+    const std::string host = "HostRect(scale, x0, y0, x1, y1)",
+        empty = "        if (scale.BelowOne() && x1 > x0 && y1 > y0)\n            if (const VkRect2D host = " + host +
+        "; !host.extent.width || !host.extent.height)\n                x1 = x0;\n";
+    const size_t rect = text.find("int32_t x1 = std::clamp(sc.x1, x0, int32_t(w)), y1 = std::clamp(sc.y1, y0, int32_t(h));"), made = text.find(empty, rect);
+    CHECK(rect != std::string::npos && made != std::string::npos && text.find(host, rect) == made + empty.find(host), "a draw's empty rectangle isn't made one at once");
+    CHECK(text.find("        if (x1 <= x0 || y1 <= y0)\n            return;\n        VkRect2D scissor = " + host + ";", made) != std::string::npos,
+        "a draw's empty rectangle isn't left out");
     const std::string glsl = GLSL_SCALE_CODE;
     for (const char* fn : { "uint sbHostEdge(", "uint sbOverlap(", "uint sbCenterHost(", "uint sbBlockIndex(", "uint sbSampleWord(" })
         CHECK(glsl.find(fn) != std::string::npos, "GLSL_SCALE_CODE lacks %s", fn);
@@ -864,6 +958,7 @@ int main(int argc, char** argv)
     TestSlotLayout();
     TestRoundTrip();
     TestTexelAxis();
+    TestBelowOne();
     TestTexelRoundTrip();
     TestHostedTexture();
     TestPoolSize();

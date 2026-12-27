@@ -4,15 +4,21 @@
 // (ShadowLend, RunLend, LendTargetWrite, LendGuestRead, LendTextureWrite)
 // driven by random frames against the resolve-every-time behaviour of
 // v0.1.9: every sample, guest read and CPU store must see what v0.1.9's would;
-// also with NFSMW_SHADOW_COPY (the target goes on in a copy), and a bad copy is caught.
+// also with NFSMW_SHADOW_COPY (the target goes on in a copy), and a bad copy is caught;
+// and a scaled map (sampled from its target's image, its guest memory alone owed).
+// Then gpu/renderer.cpp's own lines for the scaled map: what the model takes for
+// granted (a CPU store is noticed, the owed part runs as its scale's resolve).
 // From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/shadow_lend_test.cpp -o build/shadow_lend_test
-//   build/shadow_lend_test
+//   build/shadow_lend_test runtime/gpu/renderer.cpp
 #include <gpu/shadow_lend.h>
 
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <random>
+#include <sstream>
+#include <string>
 #include <vector>
 
 using namespace gpu::shadow_lend;
@@ -114,6 +120,23 @@ static void TestSwizzle()
     CHECK(is(DepthSwizzle(0xB48), C::kR, C::kZero, C::kOne, C::kOne), "the sun maps' B48");
 }
 
+// A scaled map's resolve, deferred with its guest memory owed: only where the
+// deferral is on and every texel is sampled in place; below 1x unless
+// NFSMW_SHADOW_DEFER_SCALED says otherwise.
+static void TestScaledGuestOnly()
+{
+    CHECK(ScaledGuestOnly(true, true, true, -1), "below 1x: deferred");
+    CHECK(!ScaledGuestOnly(true, true, false, -1), "above 1x: as before");
+    CHECK(ScaledGuestOnly(true, true, false, 1) && ScaledGuestOnly(true, true, true, 1), "=1: at every scale");
+    CHECK(!ScaledGuestOnly(true, true, true, 0) && !ScaledGuestOnly(true, true, false, 0), "=0: at none");
+    for (const int setting : { -1, 0, 1 })
+        for (const bool below : { false, true })
+        {
+            CHECK(!ScaledGuestOnly(false, true, below, setting), "deferral off (a GPU that can't sample depth, NFSMW_SHADOW_DEFER=0)");
+            CHECK(!ScaledGuestOnly(true, false, below, setting), "not sampled in place: its texture needs the resolve");
+        }
+}
+
 // ---- The model ------------------------------------------------------------
 // Content is a version number; 0 is "never written". Guest memory of each map
 // has two halves (a partial resolve writes the first). A CPU store writes a
@@ -148,6 +171,13 @@ struct Model
     // image). copyCorrupt: a mutation, the copy loses its content.
     bool copy = false, copyCorrupt = false;
     uint64_t copies = 0;
+    // A scaled map: sampled from the image its last whole resolve read
+    // (renderer.cpp's s_shadowTargetsByResolve), while nothing wrote its
+    // memory since; the target drawn on goes on in a copy. forgetOwed: a
+    // mutation, the deferred resolve's guest memory is never written.
+    bool scaled = false, forgetOwed = false;
+    int held[2] = { -1, -1 };
+    bool heldValid[2] = {};
 
     explicit Model(uint32_t seed) : rng(seed) { image[img] = 0; }
 
@@ -156,7 +186,7 @@ struct Model
         for (const Lend& L : lends)
             if (L.src == id)
                 return true;
-        return textureLend[0] == id || textureLend[1] == id;
+        return textureLend[0] == id || textureLend[1] == id || held[0] == id || held[1] == id;
     }
     void Collect()
     {
@@ -216,7 +246,7 @@ struct Model
         case TargetWrite::kInPlace: break;
         case TargetWrite::kFreshImage: img = nextImg++; image[img] = 0x7FFFFFF0 - img; fresh++; break;
         case TargetWrite::kRunDeferred:
-            if (copy)
+            if (copy || held[0] == img || held[1] == img)
             {
                 const int from = img;
                 img = nextImg++;
@@ -256,10 +286,26 @@ struct Model
             // Writes guest memory only; the texture is stale (reloads at its next use).
             guest[m][0] = image[img];
             textureStale[m] = true;
+            heldValid[m] = false;
             return;
         }
         repurposed[m] = false;
         cpuHalf[m] = -1;
+        if (scaled)
+        {
+            if (ScaledGuestOnly(deferOn, true, true, -1))
+            {
+                if (!forgetOwed)
+                    lends.push_back({ img, m, false, true, false });
+                deferred++;
+            }
+            else
+                guest[m][0] = guest[m][1] = image[img];
+            held[m] = img;
+            heldValid[m] = true;
+            textureStale[m] = true;  // (a 1x texture of it, if anything loads one)
+            return;
+        }
         Candidate c = SunMap();
         bool defer = deferOn && !Ineligible(c);
         TextureWrite(m, true);
@@ -278,6 +324,12 @@ struct Model
     }
     void Sample(int m)
     {
+        if (scaled && heldValid[m])
+        {
+            CHECK(image[held[m]] == truth.texture[m], "step %llu: scaled map %d samples %d, v0.1.9 %d", (unsigned long long)steps, m,
+                image[held[m]], truth.texture[m]);
+            return;
+        }
         if (textureStale[m])
         {
             // A reload: guest memory first (owed parts), then the whole own image.
@@ -321,6 +373,7 @@ struct Model
         if (repurposed[m] && cpuHalf[m] == -1)
             repurposed[m] = false;
         textureStale[m] = true;
+        heldValid[m] = false;
         // What the CPU wrote is never written over afterwards.
     }
     void Frame(bool deferOn, bool rare)
@@ -385,6 +438,51 @@ static void TestModelCopy()
     CHECK(caught > 0, "a bad copy is caught");
 }
 
+// A scaled map against v0.1.9; and the two ways it could go wrong are caught:
+// a copy that loses its content, guest memory that is never written.
+static void TestModelScaled()
+{
+    for (uint32_t seed = 8; seed <= 9; seed++)
+    {
+        Model m(seed);
+        m.scaled = true;
+        for (int i = 0; i < 20000; i++)
+        {
+            const bool deferOn = seed == 9 ? (i / 120) % 2 == 1 : true;  // seed 9: alternating windows
+            m.Frame(deferOn, m.rng() % 5 == 0);
+            if (m.rng() % 50 == 0)
+            {
+                m.ReadGuest(0);
+                m.ReadGuest(1);
+            }
+        }
+        printf("  scaled model seed %u: %llu frames, %llu deferred, %llu copies, %llu fresh images, %llu parts run, %llu superseded\n", seed,
+            (unsigned long long)m.steps, (unsigned long long)m.deferred, (unsigned long long)m.copies, (unsigned long long)m.fresh,
+            (unsigned long long)m.ran, (unsigned long long)m.superseded);
+        CHECK(m.deferred > 0 && m.copies > 0 && m.fresh > 0 && m.ran > 0 && m.superseded > 0, "every path of a scaled map taken");
+        CHECK(m.ran * 4 < m.deferred, "most of a scaled map's resolves are never run");
+    }
+    for (const bool copyLost : { true, false })
+    {
+        const int before = g_failures;
+        g_quiet = true;
+        Model bad(10);
+        bad.scaled = true;
+        (copyLost ? bad.copyCorrupt : bad.forgetOwed) = true;
+        for (int i = 0; i < 2000; i++)
+        {
+            bad.Frame(true, bad.rng() % 5 == 0);
+            if (bad.rng() % 50 == 0)
+                bad.ReadGuest(int(bad.rng() % 2));
+        }
+        g_quiet = false;
+        const int caught = g_failures - before;
+        g_failures = before;
+        printf("  mutation \"%s\": %d failures\n", copyLost ? "a scaled map's copy loses its content" : "a scaled map's guest memory is never written", caught);
+        CHECK(caught > 0, "caught");
+    }
+}
+
 static void TestModel()
 {
     for (uint32_t seed = 1; seed <= 4; seed++)
@@ -408,14 +506,65 @@ static void TestModel()
     }
 }
 
-int main()
+static void TestRenderer(const char* path)
 {
+    std::ifstream in(path, std::ios::binary);
+    std::stringstream file;
+    file << in.rdbuf();
+    const std::string text = file.str();
+    CHECK(!text.empty(), "%s can't be read", path);
+    auto once = [&](const char* what, const char* line) {
+        size_t n = 0;
+        for (size_t at = text.find(line); at != std::string::npos; at = text.find(line, at + 1))
+            n++;
+        CHECK(n == 1, "%s: found %zu times", what, n);
+        return text.find(line);
+    };
+    // Which maps, and what else isn't written then.
+    once("put off by the map's own scale", "gpu::shadow_lend::ScaledGuestOnly(ShadowDeferOn() && !s_shadowVerify, directShadowResolve && wholeBlocks,\n"
+        "                        source->scale.BelowOne(), s_shadowDeferScaled);");
+    once("no scaled memory for it", "const bool shadowFallbackWanted = directShadowResolve && !deferScaled && !s_renderScale.IsOne();");
+    once("recorded as owed", "bool defer = deferScaled;");
+    once("owed until it runs", "bool guestOwed = true;");
+    size_t settled = 0;  // twice in RunLend, by the same resolve again, and by NFSMW_SHADOW_VERIFY, which ran it at once
+    for (size_t at = text.find("guestOwed = false;"); at != std::string::npos; at = text.find("guestOwed = false;", at + 1))
+        settled++;
+    size_t set = 0;
+    for (size_t at = text.find("guestOwed = "); at != std::string::npos; at = text.find("guestOwed = ", at + 1))
+        set++;
+    CHECK(settled == 4 && set == 5, "guestOwed is set in %zu places, to false in %zu", set, settled);
+    // A CPU store after the resolve: its pages are watched from there on
+    // (nothing else does it: no texture was loaded from them, no GPU write
+    // guards them), and it wins.
+    const size_t written = once("the resolve's place among the writes", "uint64_t written = writewatch::MarkWritten(rangeBase, rangeBytes, writewatch::Writer::kResolve, rc.destBase);"),
+        watched = once("a put-off map's memory is watched", "if (scaledWrite || deferScaled)\n                        writewatch::Watch(rangeBase, rangeBytes);");
+    CHECK(written < watched, "watched before the resolve's own write");
+    once("the store wins", "if (guest && writewatch::WrittenSince(L.rangeBase, L.rangeBytes, L.written))");
+    once("the memory isn't the GPU's before it is written", "if (!defer || s_shadowVerify)\n                    {\n                        GuardGpu(rangeBase, rangeBytes, true, \"resolve\");");
+    // The owed part, as the resolve would have run it at that scale.
+    once("its scale's pipeline", "vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ResolvePipeline(false, L.scale));");
+    once("all of its constants", "L.scale.IsOne() ? s_resolvePush : uint32_t(sizeof(ResolveConstants)), &rc);");
+    // A new scale: no map is sampled at the old one.
+    once("a new shadow resolution", "s_shadowScale = WantedShadowScale(setting);\n            s_shadowTargetsByResolve.clear();");
+    once("a new internal resolution", "s_renderScale = scale;\n            BloomAuto();\n            s_shadowTargetsByResolve.clear();");
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 2)
+    {
+        printf("usage: shadow_lend_test <runtime/gpu/renderer.cpp>\n");
+        return 2;
+    }
+    TestRenderer(argv[1]);
     TestEligibility();
     TestOverlap();
     TestTargetWrite();
     TestSwizzle();
+    TestScaledGuestOnly();
     TestModel();
     TestModelCopy();
+    TestModelScaled();
     if (g_failures)
     {
         printf("shadow_lend_test: %d failures\n", g_failures);

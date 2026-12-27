@@ -423,6 +423,14 @@ namespace ui
             at.motion.y = press.button.y;
             return at;
         }
+
+        // Android's Back as the Escape key, for the menus (ProcessEvent).
+        SDL_Event BackAsEscape(SDL_Event e)
+        {
+            e.key.key = SDLK_ESCAPE;
+            e.key.scancode = SDL_SCANCODE_ESCAPE;
+            return e;
+        }
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -814,6 +822,24 @@ namespace ui
         {
         case SDL_EVENT_KEY_DOWN:
         {
+#ifdef __ANDROID__
+            // Android's Back (its button, or the swipe from the screen's
+            // side: SDL sends both as this key; a controller's own Back is a
+            // gamepad button). From the game it opens the settings, as the
+            // three-finger tap does (GitHub #150); in a menu it is Escape,
+            // one step back. Held, it repeats: those do nothing, or one
+            // long press would open the menu and close it again.
+            if (e.key.scancode == SDL_SCANCODE_AC_BACK)
+            {
+                if (e.key.repeat)
+                    return;
+                if (s_settingsOpen || s_modal)
+                    ProcessEvent(BackAsEscape(e));
+                else
+                    OpenSettings();
+                return;
+            }
+#endif
             // F1, and on macOS Cmd+, (F1 is the brightness key on Mac keyboards).
             bool toggle = e.key.key == SDLK_F1;
 #ifdef __APPLE__
@@ -829,6 +855,13 @@ namespace ui
             break;
         }
         case SDL_EVENT_KEY_UP:
+#ifdef __ANDROID__
+            if (e.key.scancode == SDL_SCANCODE_AC_BACK)
+            {
+                ProcessEvent(BackAsEscape(e));
+                return;
+            }
+#endif
             if (s_settingsOpen && SettingsMenuTakesKey(e.key))
                 return;  // the release of a key a Controls row took
             break;

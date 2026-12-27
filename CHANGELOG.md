@@ -4,6 +4,45 @@ What changed in each SpeedBreaker release, newest first. Each release's notes on
 its entry here, and the game shows the entry once, the first time a new version starts (offline:
 it's built into the game).
 
+## v0.2.10
+
+### What's new
+
+- **Faster on Intel's built-in graphics, with the same picture**: on a laptop with Intel UHD 620
+  graphics (Windows), the career's first race runs at about 37 fps at 1x instead of 30, and a busier
+  Quick Race at 34 to 37 instead of 20 to 22. Every object was drawn with steps that only flat
+  rectangles need, and Intel's chips paid most for them. Other graphics chips have less work too: in
+  that Quick Race about 15% less on a Steam Frame, and 8% on an M1 Pro Mac at 2x.
+- **A shorter wait before the first race after installing or updating**: the game builds its shaders
+  then, once. That now takes about 12 seconds instead of 24 on the same laptop, 1 instead of 2 on a
+  Steam Machine, and 7 instead of 8 on an M1 Pro Mac.
+- **Internal Resolution 0.75x**: Settings > Graphics > Internal Resolution has a step below 1x, for
+  slow graphics chips. The picture is a little softer. On the same laptop it makes the menus about
+  25% faster and races about 15%; on an iPhone 18 Pro Max the graphics chip has 20% less work.
+- **Android: Back opens the settings** (GitHub issue #150, asked for by EFIShell0): the phone's Back
+  button or gesture opens SpeedBreaker's settings and closes them again. With the gesture it takes
+  two swipes: the first only brings up Android's own bars. Tapping with three fingers still works.
+
+### Fixed
+
+- **A rare freeze as a race loads**: about one race in 2,500 in our tests never started. The game
+  stopped for good on the way into it and had to be closed. The cause is in the original game's own
+  file loading: now and then it missed that a file was ready, and waited for it forever. Every
+  earlier version could do this, on every system.
+- **Android: the game closed when Internal Resolution was set to 1x or higher.** It happened every
+  time on the Pixel 7 Pro: the phone's graphics driver crashed on a shader that sharpens the menus
+  and movies.
+- **The World Map on 16:10 and 4:3 screens** (GitHub issue #137, reported by SecularSteve): its dark
+  background stopped short of the top and bottom of the screen, which left a bright strip at both.
+  It now covers the whole screen.
+- **The mini-map's roads meet** (GitHub issue #145, found by TheDomTron): where two pieces of the
+  mini-map join, roads jumped by up to one and a half pixels at 720p, and more at higher
+  resolutions. The original game trims half a pixel of texture off each piece's edges. SpeedBreaker
+  now draws the pieces whole.
+- **RecompLauncher on Linux** (GitHub issues #144 and #148, reported by alexhuendemon and
+  Zillaspok038): it started the program in `lib/`, which can't run on its own. The Linux downloads
+  now tell it to start `speedbreaker.sh`.
+
 ## v0.2.9
 
 ### What's new
@@ -37,8 +76,8 @@ it's built into the game).
   device, and with 5.1 or 7.1 speakers (7.1 Speakers on or off), the sound is unchanged.
 - **Black pictures at the start of the first race after installing**: a Quick Race could begin with
   several seconds of black or incomplete pictures while its shaders were built (4 to 6 seconds on a
-  Mac). The game now waits for them instead, once: under a second on that Mac, about 25 seconds on a
-  slow Windows laptop.
+  Mac). The game now waits for them instead, once: about 8 seconds on that Mac, about 25 seconds on
+  a slow Windows laptop.
 - **Zstandard 1.6.0, for texture mods** (from feelbadinc's PR #109): the decoder that unpacks
   texture mods' `.zst` files is updated from 1.5.7 to 1.6.0, which fixes CVE-2026-124851 (streaming
   decompression of a malformed file could expose uninitialized memory). Texture mods are its only

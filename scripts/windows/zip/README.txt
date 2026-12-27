@@ -1,11 +1,11 @@
-SPEEDBREAKER v0.2.9 FOR WINDOWS: BETA 12
-========================================
+SPEEDBREAKER v0.2.10 FOR WINDOWS: BETA 13
+=========================================
 
 SpeedBreaker is an unofficial, native port of the Xbox 360 version of
 Need for Speed: Most Wanted (2005) for Windows. It's a static
 recompilation, not an emulator. SpeedBreaker is made by project(u).
 
-THIS IS A BETA. It's the same v0.2.9 as the Mac and SteamOS downloads,
+THIS IS A BETA. It's the same v0.2.10 as the Mac and SteamOS downloads,
 but the Windows version has been tested here on one laptop with Intel
 UHD Graphics and a 60 Hz screen, and players have reported it on NVIDIA
 and AMD graphics cards. 120 and 144 Hz monitors and recent Intel Arc
@@ -117,7 +117,7 @@ close the window (Alt+F4 when it's fullscreen).
 
 THE FIRST RACE
 The first time a race loads, the game may sit still for a while as it
-prepares its shaders: a few seconds on a fast PC, about 25 on a slow
+prepares its shaders: a few seconds on a fast PC, about 12 on a slow
 laptop. That's normal, and the shaders are kept for next time.
 
 
@@ -144,7 +144,7 @@ makes the game keep all of that in data and cache folders beside it
 instead, so the folder can move to a USB drive or another PC. It starts
 from scratch there: the game needs installing again into that folder.
 
-To update (from beta 11, for example), extract the new zip into a new
+To update (from beta 12, for example), extract the new zip into a new
 folder and run it from there: the installed game, your saves and your
 settings in %LOCALAPPDATA%\SpeedBreaker carry over. Then delete the old
 folder. (The game says when a new beta or release is out, once as it
@@ -159,7 +159,7 @@ there. That deletes your saves too.
 REPORTING A BUG
 1. Open the settings, go to the Advanced page and choose Save Bug Report
    (the last row: press A or Enter on it, or click it).
-2. A zip file whose name starts with speedbreaker-bug-report-v0.2.9
+2. A zip file whose name starts with speedbreaker-bug-report-v0.2.10
    appears on your Desktop, and a notice says where it went.
 3. Open an issue on the project's GitHub page,
    https://github.com/SpeedBreakerProject/speedbreaker/issues

@@ -62,7 +62,7 @@ namespace settings
         ShadowResolution,
         ShadowEdges,     // the sun shadow's edges: Smooth (PCF) or Classic (gpu/shadow_auto.h ShadowEdgesSmooth)
         SharpUi,         // Sharper UI: the front end's magnified art reconstructed (gpu/sharp_ui.h)
-        MovieUpscaling,  // how movies are enlarged while they play at 1x (video/upscale.h MoviePass)
+        MovieUpscaling,  // how movies are enlarged while they play at 1x or below (video/upscale.h MoviePass)
         MotionBlur,    // the game's blur pass (gpu/renderer's ShaderOverride): Original or Off
         WindowWidth,   // hidden: the window's size, remembered between runs
         WindowHeight,  // hidden
@@ -205,7 +205,8 @@ namespace settings
     // device is hot or can't hold 60).
     constexpr int32_t kFrameRateAuto = 0;
     // Internal resolution: the multiple of 720p it renders at, in half steps
-    // (2: 1x, 3: 1.5x = 1080p, 4: 2x, 6: 3x; only the tokens "1x", "1.5x"...
+    // (2: 1x, 3: 1.5x = 1080p, 4: 2x, 6: 3x; and 1: 0.75x, gpu::
+    // AxisFromSetting; only the tokens "1x", "1.5x"...
     // are saved, so the numbers are free to change); Auto picks it from the
     // screen area the picture covers (see renderer).
     constexpr int32_t kResolutionAuto = 0;

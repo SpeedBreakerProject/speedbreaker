@@ -235,6 +235,7 @@ namespace settings
         // before.
         constexpr EnumEntry kResolutionEntries[] = {
             { kResolutionAuto, "auto", "Auto" },
+            { 1, "0.75x", "0.75x (540p)" },
             { 2, "1x", "1x (720p)" },
             { 3, "1.5x", "1.5x (1080p)" },
             { 4, "2x", "2x (1440p)" },
@@ -430,11 +431,11 @@ namespace settings
               .env = "NFSMW_TEXTURE_MIPS", .defaultValue = 1 },
             { .id = Id::InternalResolution, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "internal_resolution", .label = "Internal Resolution",
-              .description = "Render the 3D scene above the 360's 720p. 1.5x is 1080p, a little over half the pixels of 2x. On a screen of another shape filled by Fill Screen, each step renders that shape: 1x on a Steam Deck is its own 1280x800. Auto: from the screen (1440p: 2x; a Steam Deck: its 1280x800).",
+              .description = "Render the 3D scene above the 360's 720p, or below it: 0.75x is softer and lighter work for a slow GPU. 1.5x is 1080p, a little over half the pixels of 2x. On a screen of another shape filled by Fill Screen, each step renders that shape: 1x on a Steam Deck is its own 1280x800. Auto: from the screen (1440p: 2x; a Steam Deck: its 1280x800).",
               .env = "NFSMW_RESOLUTION", .defaultValue = kResolutionAuto, .entries = kResolutionEntries },
             { .id = Id::ShadowResolution, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "shadow_resolution", .label = "Shadow Resolution",
-              .description = "Sharper sun shadows: draw the game's 1600x1600 shadow map at 1.5x or 2x. 1x is the 360's map, spread over the whole picture so shadows reach its sides, which makes them a little softer than on the 360. Higher settings use more GPU time and memory. Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x; always 1x on Steam Deck and Steam Frame.",
+              .description = "Sharper sun shadows: draw the game's 1600x1600 shadow map at 1.5x or 2x. 1x is the 360's map, spread over the whole picture so shadows reach its sides, which makes them a little softer than on the 360. Higher settings use more GPU time and memory. Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x, or a smaller 1200x1200 map on Intel's built-in graphics when Internal Resolution is 0.75x; always 1x on Steam Deck and Steam Frame.",
               .env = "NFSMW_SHADOW_RESOLUTION", .defaultValue = kShadowResolutionDefault, .entries = kShadowResolutionEntries },
             // Shadow Edges (gpu/shadow_auto.h ShadowEdgesSmooth): the receivers' PCF or the 360's tests, switched live.
             { .id = Id::ShadowEdges, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
@@ -446,12 +447,12 @@ namespace settings
               .table = "video", .key = "sharper_ui", .label = "Sharper UI",
               .description = "Crisper menu and HUD text and icons above 1x Internal Resolution: the game's small UI art is enlarged with a sharper filter instead of a blur. Layout and colors are unchanged. Off: as before.",
               .env = "NFSMW_SHARP_UI", .defaultValue = 1 },
-            // Movie Upscaling (video/upscale.h MoviePass): while a movie plays at 1x.
+            // Movie Upscaling (video/upscale.h MoviePass): while a movie plays at 1x or below.
             { .id = Id::MovieUpscaling, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "movie_upscaling", .label = "Movie Upscaling",
               .description = kFsr1Offered
-                  ? "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, FSR 1's edge-aware upscale where it reaches the screen at 1x, for cleaner edges and text. Original: as before."
-                  : "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, a Lanczos filter where it reaches the screen at 1x. Original: as before.",
+                  ? "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, FSR 1's edge-aware upscale where it reaches the screen at 1x or below, for cleaner edges and text. Original: as before."
+                  : "How the game's 720p movies are enlarged. Sharper: a sharper filter where the movie is drawn into a higher Internal Resolution, a Lanczos filter where it reaches the screen at 1x or below. Original: as before.",
               .env = "NFSMW_MOVIE_UPSCALE", .defaultValue = double(MovieUpscalingMode::Sharper), .entries = kMovieUpscalingEntries },
             { .id = Id::MotionBlur, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "motion_blur", .label = "Motion Blur",

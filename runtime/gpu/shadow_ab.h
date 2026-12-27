@@ -25,6 +25,11 @@
 // map=<sx>x<sy> (NFSMW_SHADOW_SCALE's spellings). A '.' between two digits
 // belongs to a number ("1.5x", "map=1.5x1"), so an option that starts with a
 // digit doesn't follow one that ends with one.
+// Two options aren't the shadow map's: verts=plain / verts=general, every
+// draw's vertex shader without or with the rectangle lists' code
+// (NFSMW_PLAIN_VERTICES), and words=together / words=apart
+// (NFSMW_VERTEX_WORDS): the same picture both ways on one standing scene, and
+// the GPU's time for each.
 // Example: 3@150:1x,map=2x1,map=9/4x1,2x,1x.fit=game,map=3x1.classic.
 // A [shadowab] line names each phase's variant as it starts, and, from
 // <from> seconds on, every N phases the GPU executing time per frame of each
@@ -75,6 +80,8 @@ namespace gpu::shadow_ab
         std::string name;
         int smooth = -1;         // Shadow Edges: -1 the run's, 0 Classic, 1 Smooth
         int fit = -1;            // -1 the run's; FitGame..FitViewH
+        int plainVertices = -1;  // -1 the run's (NFSMW_PLAIN_VERTICES), 0 general, 1 plain
+        int vertexWords = -1;    // -1 the run's (NFSMW_VERTEX_WORDS), 0 apart, 1 together
         bool hasScale = false;   // false: the run's (Shadow Resolution, NFSMW_SHADOW_SCALE)
         RenderScale scale;
     };
@@ -101,6 +108,10 @@ namespace gpu::shadow_ab
             s = dot == std::string_view::npos ? std::string_view() : s.substr(dot + 1);
             if (t == "smooth" || t == "pcf") v.smooth = 1;
             else if (t == "classic" || t == "nopcf") v.smooth = 0;
+            else if (t == "verts=plain") v.plainVertices = 1;
+            else if (t == "verts=general") v.plainVertices = 0;
+            else if (t == "words=together") v.vertexWords = 1;
+            else if (t == "words=apart") v.vertexWords = 0;
             else if (t == "fit=game") v.fit = FitGame;
             else if (t == "fit=aspect") v.fit = FitAspect;
             else if (t == "fit=view") v.fit = FitView;

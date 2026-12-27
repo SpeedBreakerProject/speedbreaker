@@ -291,7 +291,7 @@ static void TestRenderer(const char* path)
         "the pass doesn't resolve the 4-sample colour");
     CHECK(has("ms.rasterizationSamples = (key.pad >> 5) & 1 ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;"),
         "the pipeline's samples don't follow key.pad bit 5");
-    CHECK(has("const uint32_t samplesBit = hostSamples > 1 ? 1u << 5 : 0u;") && has("key.pad = samplesBit;"),
+    CHECK(has("const uint32_t samplesBit = hostSamples > 1 ? 1u << 5 : 0u;") && has("const uint32_t drawBits = samplesBit | (") && has("key.pad = drawBits;"),
         "a pending variant's fallback loses the samples bit");
     // The occlusion count, the textures a cube draw samples, the resolve.
     CHECK(has("gpu::cube_aa::OcclusionWeight(uint32_t(surface.msaa_samples), hostSamples, scale.PixelsNum(), scale.PixelsDen())"),

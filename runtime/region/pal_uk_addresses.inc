@@ -51,6 +51,7 @@ SB_PAL_UK_ADDRESS(0x82282F18, 0x82282F40)  // in sub_82282F18 (reloc-equal), rel
 SB_PAL_UK_ADDRESS(0x82282FAC, 0x82282FD4)  // in sub_82282F18 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82282FD0, 0x82282FF8)  // in sub_82282F18 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x822862A0, 0x822862C8)  // in sub_822862A0 (reloc-equal), exact; game/fixes.cpp
+SB_PAL_UK_ADDRESS(0x8229AD70, 0x8229AD98)  // between neighbours of the same delta (+0x28), reloc-equal in the Spanish build; game/mini_map.cpp
 SB_PAL_UK_ADDRESS(0x822A6BF0, 0x822A6C18)  // in sub_822A6BF0 (reloc-equal), reloc-equal; game/mods.cpp
 SB_PAL_UK_ADDRESS(0x822A9798, 0x822A97C0)  // in sub_822A9798 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x822AA780, 0x822AA7A8)  // in sub_822AA780 (exact), exact; game/fixes.cpp
@@ -124,6 +125,10 @@ SB_PAL_UK_ADDRESS(0x825E3C30, 0x825E3E70)  // in sub_825E3C30 (exact), exact; ap
 SB_PAL_UK_ADDRESS(0x82601528, 0x82601768)  // in sub_82601528 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_UK_ADDRESS(0x826016B8, 0x826018F8)  // in sub_826016B8 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_UK_ADDRESS(0x82601788, 0x826019C8)  // in sub_82601788 (exact), exact; apu/ea_cpu_budget.cpp, apu/ea_cpu_budget.h
+SB_PAL_UK_ADDRESS(0x8261D610, 0x8261D850)  // between neighbours of the same delta (+0x240), reloc-equal in the Spanish build; kernel/imports_sync.cpp
+SB_PAL_UK_ADDRESS(0x8261D6B0, 0x8261D8F0)  // between neighbours of the same delta (+0x240), reloc-equal in the Spanish build; kernel/imports_sync.cpp
+SB_PAL_UK_ADDRESS(0x8261D740, 0x8261D980)  // between neighbours of the same delta (+0x240), reloc-equal in the Spanish build; kernel/imports_sync.cpp
+SB_PAL_UK_ADDRESS(0x8262BE68, 0x8262C0A8)  // between neighbours of the same delta (+0x240), reloc-equal in the Spanish build; kernel/imports_sync.cpp
 SB_PAL_UK_ADDRESS(0x8262D790, 0x8262D9D0)  // outside .pdata, neighbour delta +0x240, exact; kernel/imports_sync.cpp
 SB_PAL_UK_ADDRESS(0x8262DC20, 0x8262DE60)  // in sub_8262DC20 (exact), exact; kernel/imports_sync.cpp
 SB_PAL_UK_ADDRESS(0x826B87F8, 0x826B8A38)  // in sub_826B87F8 (exact), exact; game/fixes.cpp

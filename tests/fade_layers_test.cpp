@@ -7,7 +7,9 @@
 // screen's sides), so the frozen scene showed above and below it for the
 // fade's ~1.5 s; the dim over the loading screen (B8000000, x +-1.104, y
 // -0.978..0.985) is the same shape. Both are now stretched to the screen's
-// edges, at every screen shape. From the repo root:
+// edges, at every screen shape. And for the World Map's dark layer (GitHub
+// #137): three quads side by side, y -1.031..1.039 of the band, which ended
+// inside a 16:10 screen and are now stretched in y alone. From the repo root:
 //   clang++ -std=c++20 -O2 -UNDEBUG -Iruntime tests/fade_layers_test.cpp -o build/fade_layers_test
 //   build/fade_layers_test runtime/gpu/renderer.cpp
 // Planted faults: the match cases run again under deliberately wrong
@@ -131,6 +133,77 @@ static void Planted(const char* what, const LayerRule& wrong)
     g_failures = saved;
     printf("planted %s: %d case(s) failed\n", what, failed);
     CHECK(failed > 0, "planted %s passed every layer case", what);
+}
+
+// ---- A dim in columns (GitHub #137) ----
+
+// As logged (NFSMW_LOG_FRONTEND, 1280x800, 2026-12-26): the World Map's dark
+// layer, a flat middle and two sides fading out.
+constexpr float kMapY0 = -1.031f, kMapY1 = 1.039f;
+constexpr float kMapX[4] = { -1.089f, -0.541f, 0.558f, 1.106f };
+constexpr uint32_t kMapDim = 0xC8000000u;
+// Column i (0 the left side, 1 the middle, 2 the right side).
+static Quad MapColumn(int i, float sx, float sy, float y0 = kMapY0, float y1 = kMapY1)
+{
+    Quad q = Rectangle(kMapX[i], kMapX[i + 1], y0, y1, sx, sy, kMapDim);
+    if (i == 0)
+        q.v[0].argb = q.v[3].argb = 0;  // (Rectangle: vertices 0 and 3 are the left side)
+    if (i == 2)
+        q.v[1].argb = q.v[2].argb = 0;
+    return q;
+}
+
+static void MatchCol(const char* what, const Quad& q, const Shape& s, bool want, const ColumnRule& rule)
+{
+    const bool got = MatchColumn(q.v, s.sx, s.sy, rule);
+    CHECK(got == want, "%s at %s: %s, want %s", what, s.name, got ? "column" : "none", want ? "column" : "none");
+}
+
+static int ColumnCases(const ColumnRule& rule)
+{
+    const int before = g_failures;
+    for (const Shape& s : kShapes)
+    {
+        const bool tall = s.sy < 1.0f;
+        auto at = [&](float x0, float x1, float y0, float y1, uint32_t argb) { return Rectangle(x0, x1, y0, y1, s.sx, s.sy, argb); };
+        // Taken on every screen taller than 16:9, never at 16:9 or wider.
+        MatchCol("the World Map's left side", MapColumn(0, s.sx, s.sy), s, tall, rule);
+        MatchCol("the World Map's middle", MapColumn(1, s.sx, s.sy), s, tall, rule);
+        MatchCol("the World Map's right side", MapColumn(2, s.sx, s.sy), s, tall, rule);
+        MatchCol("the middle, y flipped", at(kMapX[1], kMapX[2], kMapY1, kMapY0, kMapDim), s, tall, rule);
+        MatchCol("the middle fading in (alpha 10)", at(kMapX[1], kMapX[2], kMapY0, kMapY1, 0x10000000u), s, tall, rule);
+        MatchCol("past the screen's top, short of its bottom", at(kMapX[1], kMapX[2], kMapY0, 1.5f / s.sy, kMapDim), s, tall, rule);
+        // Left alone.
+        for (int i = 0; i < 3; i++)
+            MatchCol("the pause menu's dim (y +-1.91)", MapColumn(i, s.sx, s.sy, -1.91f, 1.91f), s, false, rule);
+        MatchCol("a panel the band's height", at(kMapX[1], kMapX[2], -1.0f, 1.0f, kMapDim), s, false, rule);
+        MatchCol("a panel inside the band", at(kMapX[1], kMapX[2], -0.9f, 0.9f, kMapDim), s, false, rule);
+        MatchCol("menu art past the band's top alone (an edge piece's)", at(0.1f, 0.6f, -0.843f, 1.081f, 0xFE7F7F7Fu), s, false, rule);
+        MatchCol("past its bottom alone", at(0.1f, 0.6f, -1.081f, 0.843f, 0xFE7F7F7Fu), s, false, rule);
+        Quad down = MapColumn(1, s.sx, s.sy);
+        down.v[2].argb = down.v[3].argb = 0;  // the upper side clear: fades from top to bottom
+        MatchCol("a gradient from top to bottom", down, s, false, rule);
+        Quad corner = MapColumn(1, s.sx, s.sy);
+        corner.v[2].argb = 0xC7000000u;
+        MatchCol("one corner of another colour", corner, s, false, rule);
+        Quad bent = MapColumn(1, s.sx, s.sy);
+        bent.v[2].x -= 0.05f;
+        MatchCol("a bent quad", bent, s, false, rule);
+    }
+    // Past the band by less than the threshold.
+    MatchCol("a panel 0.005 past the band on the Deck", Rectangle(kMapX[1], kMapX[2], -1.005f, 1.005f, 1.0f, 0.9f, kMapDim), kShapes[1], false, rule);
+    return g_failures - before;
+}
+
+static void PlantedColumn(const char* what, const ColumnRule& wrong)
+{
+    const int saved = g_failures;
+    g_quiet = true;
+    const int failed = ColumnCases(wrong);
+    g_quiet = false;
+    g_failures = saved;
+    printf("planted column %s: %d case(s) failed\n", what, failed);
+    CHECK(failed > 0, "planted column %s passed every column case", what);
 }
 
 // ---- The plan on the draw as the renderer sees it ----
@@ -272,6 +345,58 @@ static void PlanTests()
     CHECK(Run(d, frame, m).fill == Fill::None, "the intro's black frame taken for a layer");
 }
 
+// The World Map's three columns through PlanLayer: on a taller screen their
+// rows reach its top and bottom, their x stays bit for bit (they keep meeting,
+// and the sides fade over the same pixels); at 16:9 and wider nothing is done.
+static void ColumnPlanTests()
+{
+    int stretched = 0;
+    for (const Shape& s : kShapes)
+        for (const int scale : { 1, 2 })
+            for (const bool half : { false, true })
+            {
+                const Matrix m = FrontEndMatrix(s.sx, s.sy);
+                float ps[4];
+                FrontEndPs(ps, half ? 640.5f : 640.0f, half ? 360.5f : 360.0f);
+                const float hostW = 1280.0f * scale, hostH = 2048.0f * scale, screenH = 720.0f * scale;
+                const Draw d = FadeDraw(m, s.sx, s.sy, ps, hostW, hostH);
+                for (int i = 0; i < 3; i++)
+                {
+                    const Plan p = Run(d, MapColumn(i, s.sx, s.sy), m);
+                    if (s.sy >= 1.0f)
+                    {
+                        CHECK(p.fill == Fill::None, "the World Map's column %d taken at %s", i, s.name);
+                        continue;
+                    }
+                    CHECK(p.fill == Fill::Layer && p.rectCount == 0, "the World Map's column %d at %s: not taken", i, s.name);
+                    if (p.fill != Fill::Layer)
+                        continue;
+                    CHECK(p.posScale[0] == ps[0] && p.posScale[2] == ps[2], "column %d at %s: its x moved", i, s.name);
+                    // The oracle: the screen's rows whose centre is outside
+                    // it, as the game draws it and stretched.
+                    auto rows = [&](const float q[4]) {
+                        const float a = p.box.y0 * q[1] + q[3], b = p.box.y1 * q[1] + q[3];
+                        int n = 0;
+                        for (int32_t y = 0; y < int32_t(screenH); y++)
+                        {
+                            const float ndc = (float(y) + 0.5f) / hostH * 2.0f - 1.0f;
+                            n += !(ndc > std::min(a, b) && ndc < std::max(a, b));
+                        }
+                        return n;
+                    };
+                    CHECK(rows(ps) > 0, "column %d as the game draws it covers %s's rows (the oracle sees nothing to fix)", i, s.name);
+                    CHECK(rows(p.posScale) == 0, "column %d at %s, %dx: %d row(s) still outside it", i, s.name, scale, rows(p.posScale));
+                    stretched++;
+                }
+                // Over a picture (not the white texture) it's left alone:
+                // stretched, that would show.
+                Draw picture = d;
+                picture.t0Width = picture.t0Height = 256;
+                CHECK(Run(picture, MapColumn(1, s.sx, s.sy), m).fill == Fill::None, "a picture of the column's shape taken at %s", s.name);
+            }
+    printf("the World Map's dim stretched to the screen's top and bottom: %d column cases\n", stretched);
+}
+
 // ---- gpu/renderer.cpp uses it ----
 
 static std::string Squash(const std::string& source)
@@ -388,7 +513,26 @@ int main(int argc, char** argv)
         r.cornerTolerance = 0.1f;  // the bent quad
         Planted("cornerTolerance 0.1", r);
     }
+    CHECK(ColumnCases({}) == 0, "the column cases");
+    {
+        ColumnRule r;
+        r.pastMin = 0.05f;  // the World Map's own 0.031
+        PlantedColumn("pastMin 0.05", r);
+        r = {};
+        r.pastMin = -0.001f;  // a panel the band's height
+        PlantedColumn("pastMin -0.001", r);
+        r = {};
+        r.shortMin = -2.0f;  // the pause menu's dim
+        PlantedColumn("shortMin -2", r);
+        r = {};
+        r.shortMin = 0.08f;  // the Deck's 0.065
+        PlantedColumn("shortMin 0.08", r);
+        r = {};
+        r.cornerTolerance = 0.1f;  // the bent quad
+        PlantedColumn("cornerTolerance 0.1", r);
+    }
     PlanTests();
+    ColumnPlanTests();
     if (argc > 1)
         RendererTests(argv[1]);
     else

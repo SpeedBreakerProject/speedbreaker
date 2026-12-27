@@ -213,6 +213,78 @@ float xmul(float a, float b)
             VertexFetchInstruction lastFullFetch{};
             // r0 (a vertex shader's incoming vertex index) written so far.
             bool r0Written = false;
+            bool r0xWritten = false;  // its x: the index itself
+
+            // The words of the draw's own vertex, by fetch constant (0..95),
+            // that fetches take from vw<constant>_<n>: loaded once, ahead of
+            // the program (VertexWordsGlsl), instead of each by itself.
+            struct VertexWords
+            {
+                uint32_t stride = 0;
+                uint64_t used = 0;  // bit N: word N of the vertex
+            };
+            bool wordsAhead = false;  // a vertex shader without jumps (VertexWordsAhead())
+            std::map<uint32_t, VertexWords> vertexWords;
+
+            // Whether this fetch can take its words from there: the vertex is
+            // the draw's own (r0.x as it came in), the fetch always runs, and
+            // it ends within the vertex. Two of the game's shaders also fetch
+            // past their stride (vs_7283311a238b0c35, the camera shots' depth
+            // of field: 24 bytes a vertex, fetches up to byte 80, dead in the
+            // end). Asked for with the rest, those words would make the draw's
+            // last vertices reach out of its copy in the ring, and a small
+            // range that is copied there isn't in the GPU's own copy of guest
+            // memory (renderer.cpp, SyncShadow).
+            bool FromVertexWords(const VertexFetchInstruction& op, const VertexFetchInstruction& full, uint32_t slot, uint32_t words)
+            {
+                if (!wordsAhead || indent != 1 || op.is_predicated() || full.src() != 0 || full.is_src_relative() || (full.src_swizzle() & 3) != 0 ||
+                    r0xWritten || op.offset() < 0 || uint32_t(op.offset()) + words > std::min(full.stride(), 64u))
+                    return false;
+                auto [it, added] = vertexWords.try_emplace(slot);
+                if (added)
+                    it->second.stride = full.stride();
+                else if (it->second.stride != full.stride())
+                    return false;
+                it->second.used |= ((1ull << words) - 1) << op.offset();
+                return true;
+            }
+
+            // The loads those fetches rely on, for the start of runVertex()
+            // (r[0].x is the vertex index). One look at where the vertex is
+            // (vertexInRing), then its words side by side, which a driver can
+            // turn into a few wide loads.
+            std::string VertexWordsGlsl() const
+            {
+                std::string g;
+                for (const auto& [slot, v] : vertexWords)
+                {
+                    const uint32_t quads = (63 - uint32_t(__builtin_clzll(v.used))) / 4 + 1;
+                    std::string names, ring, memory, swap;
+                    for (uint32_t q = 0; q < quads; q++)
+                    {
+                        const std::string name = std::format("vw{}_{}", slot, q);
+                        names += (q ? ", " : "") + name;
+                        ring += std::format("            {} = uvec4(", name);
+                        memory += std::format("            {} = uvec4(", name);
+                        for (uint32_t c = 0; c < 4; c++)
+                        {
+                            const uint32_t w = q * 4 + c;
+                            const bool used = (v.used >> w) & 1;
+                            ring += (used ? std::format("g_ring[at + {}u]", w) : std::string("0u")) + (c < 3 ? ", " : ");\n");
+                            memory += (used ? std::format("memLoad(a + {}u)", w) : std::string("0u")) + (c < 3 ? ", " : ");\n");
+                        }
+                        swap += std::format("        {0} = gpuSwap4({0}, vendian);\n", name);
+                    }
+                    g += std::format("    uvec4 {};\n    {{\n", names);
+                    g += std::format("        uint a = ((fetchDword({}u, {}u) & 0xFFFFFFFCu) + uint(int(floor(r[0].x)) * {}) * 4u) & 0x1FFFFFFFu;\n",
+                        slot / 3, slot % 3 * 2, int(v.stride));
+                    g += std::format("        uint vendian = fetchDword({}u, {}u) & 3u;\n        uint at = vertexInRing(a, {}u);\n", slot / 3, slot % 3 * 2 + 1,
+                        (64 - uint32_t(__builtin_clzll(v.used))) * 4);
+                    g += "        if (at != 0xFFFFFFFFu)\n        {\n" + ring + "        }\n        else\n        {\n            a >>= 2;\n" + memory + "        }\n";
+                    g += swap + "    }\n";
+                }
+                return g;
+            }
 
             // The instruction being emitted (its ucode address), for the
             // shadow PCF plan below.
@@ -267,6 +339,8 @@ float xmul(float a, float b)
 
             std::string ConstBase() const
             {
+                if (FixedConstantBase())
+                    return stage == ShaderStage::Vertex ? "0u" : "256u";
                 return stage == ShaderStage::Vertex ? "pc.vsConstBase" : "pc.psConstBase";
             }
 
@@ -633,6 +707,9 @@ float xmul(float a, float b)
                     if ((vecMask && (op.vector_dest() == 0 || op.is_vector_dest_relative())) ||
                         (scaMask && (op.scalar_dest() == 0 || op.is_scalar_dest_relative())))
                         r0Written = true;
+                    if (((vecMask & 1) && op.vector_dest() == 0) || (vecMask && op.is_vector_dest_relative()) ||
+                        ((scaMask & 1) && op.scalar_dest() == 0) || (scaMask && op.is_scalar_dest_relative()))
+                        r0xWritten = true;
                     if (vecMask)
                     {
                         std::string dst = Reg(op.vector_dest(), op.is_vector_dest_relative());
@@ -662,6 +739,8 @@ float xmul(float a, float b)
             {
                 if (dest == 0 || destRelative)
                     r0Written = true;
+                if (destRelative || (dest == 0 && (swizzle & 7) != 7))  // (7: the component stays)
+                    r0xWritten = true;
                 std::string dst = Reg(dest, destRelative);
                 for (uint32_t c = 0; c < 4; c++)
                 {
@@ -670,6 +749,26 @@ float xmul(float a, float b)
                         continue;  // keep
                     std::string v = s < 4 ? value + "." + kComp[s] : (s == 4 ? "0.0" : "1.0");
                     Line(dst + "." + kComp[c] + " = " + v + ";");
+                }
+            }
+
+            // The words a vertex format takes (as VertexFetch reads them).
+            static uint32_t VertexFormatWords(xenos::VertexFormat format)
+            {
+                switch (format)
+                {
+                case xenos::VertexFormat::k_16_16_16_16:
+                case xenos::VertexFormat::k_16_16_16_16_FLOAT:
+                case xenos::VertexFormat::k_32_32:
+                case xenos::VertexFormat::k_32_32_FLOAT:
+                    return 2;
+                case xenos::VertexFormat::k_32_32_32_FLOAT:
+                    return 3;
+                case xenos::VertexFormat::k_32_32_32_32:
+                case xenos::VertexFormat::k_32_32_32_32_FLOAT:
+                    return 4;
+                default:
+                    return 1;
                 }
             }
 
@@ -691,6 +790,11 @@ float xmul(float a, float b)
                     out.vertexExtent[slot] = uint8_t(std::max<int32_t>(out.vertexExtent[slot], op.offset() + 4));
                 }
 
+                xenos::VertexFormat format = op.data_format();
+                bool isSigned = op.is_signed();
+                bool normalized = op.is_normalized();
+                const bool ahead = FromVertexWords(op, full, slot, VertexFormatWords(format));
+
                 if (op.is_predicated())
                 {
                     Line(std::format("if (p0 == {}) {{", op.predicate_condition() ? "true" : "false"));
@@ -698,22 +802,27 @@ float xmul(float a, float b)
                 }
                 Line("{");
                 indent++;
-                std::string index = Reg(full.src(), full.is_src_relative()) + "." + kComp[full.src_swizzle() & 3];
-                Line(std::format("float vindex = {};", index));
-                // Index to integer: floor, or round-to-nearest as floor(x + 0.5).
-                Line(full.is_index_rounded() ? "int ivindex = int(floor(vindex + 0.5));" : "int ivindex = int(floor(vindex));");
-                // Fetch constant: dword 0 bits 2-31 = address >> 2; dword 1 bits 0-1 = endian.
-                uint32_t fetchSlot = slot / 3, sub = slot % 3;
-                Line(std::format("uint vf0 = fetchDword({}u, {}u), vf1 = fetchDword({}u, {}u);",
-                    fetchSlot, sub * 2, fetchSlot, sub * 2 + 1));
-                Line(std::format("uint vbase = (vf0 & 0xFFFFFFFCu) + uint(ivindex * {} + ({})) * 4u;",
-                    int(full.stride()), int(op.offset())));
-                Line("uint vendian = vf1 & 3u;");
+                if (ahead)
+                    NoteRegister(0);
+                else
+                {
+                    std::string index = Reg(full.src(), full.is_src_relative()) + "." + kComp[full.src_swizzle() & 3];
+                    Line(std::format("float vindex = {};", index));
+                    // Index to integer: floor, or round-to-nearest as floor(x + 0.5).
+                    Line(full.is_index_rounded() ? "int ivindex = int(floor(vindex + 0.5));" : "int ivindex = int(floor(vindex));");
+                    // Fetch constant: dword 0 bits 2-31 = address >> 2; dword 1 bits 0-1 = endian.
+                    uint32_t fetchSlot = slot / 3, sub = slot % 3;
+                    Line(std::format("uint vf0 = fetchDword({}u, {}u), vf1 = fetchDword({}u, {}u);",
+                        fetchSlot, sub * 2, fetchSlot, sub * 2 + 1));
+                    Line(std::format("uint vbase = (vf0 & 0xFFFFFFFCu) + uint(ivindex * {} + ({})) * 4u;",
+                        int(full.stride()), int(op.offset())));
+                    Line("uint vendian = vf1 & 3u;");
+                }
 
-                xenos::VertexFormat format = op.data_format();
-                bool isSigned = op.is_signed();
-                bool normalized = op.is_normalized();
-                auto word = [&](int i) { return std::format("gpuSwap(vmem(vbase + {}u), vendian)", i * 4); };
+                auto word = [&](int i) {
+                    return ahead ? std::format("vw{}_{}.{}", slot, (op.offset() + i) / 4, kComp[(op.offset() + i) % 4])
+                                 : std::format("gpuSwap(vmem(vbase + {}u), vendian)", i * 4);
+                };
                 std::string value;
                 // Packed integer formats: widths/offsets per component.
                 auto packed = [&](std::initializer_list<std::pair<int, int>> comps, int words) {
@@ -875,7 +984,8 @@ float xmul(float a, float b)
                     if (options.sharpFetch2D && stage == ShaderStage::Pixel && op.dimension() == xenos::FetchOpDimension::k2D)
                     {
                         out.sharpFetches++;
-                        value = std::format("sharpTex2D(t2d_{}, {}, {}u, {}, {})", slot, uv, slot, computedLod ? "true" : "false", lod);
+                        value = std::format("sharpTex2D(t2d_{}, {}, {}u, {}, {}, textureQueryLevels(t2d_{}))", slot, uv, slot,
+                            computedLod ? "true" : "false", lod, slot);
                     }
                     else
                         value = sample(std::format("t2d_{}", slot), uv);
@@ -1513,6 +1623,7 @@ float xmul(float a, float b)
 #endif
                 if (flat)
                 {
+                    wordsAhead = stage == ShaderStage::Vertex && (options.vertexWords < 0 ? VertexWordsAhead() : options.vertexWords != 0);
                     for (auto& c : cf)
                     {
                         if (!EmitFlatCf(c))
@@ -1726,6 +1837,33 @@ float clampNegInf(float v) { return (isinf(v) && v < 0.0) ? -3.402823466e+38 : v
 float flushInf(float v) { return isinf(v) ? (v > 0.0 ? 0.0 : -0.0) : v; }
 )";
 
+        // A vertex's words read together (Translator::VertexWordsGlsl).
+        // vertexInRing: where in the ring the copy of a vertex at guest
+        // address a begins (a word index), or ~0 where the draw copied no
+        // range that holds it: vmem()'s search, the first range first,
+        // written as selects (see gpuSwap).
+        const char* kVertexWordsHelpers = R"(
+// The ring word of the vertex at byte address a, or 0xFFFFFFFF: the first of
+// the draw's copied ranges that holds all of its `need` bytes.
+uint vertexInRing(uint a, uint need)
+{
+    uvec4 d = uvec4(a) - uvec4(pc.vfRedirect[0].x, pc.vfRedirect[1].x, pc.vfRedirect[2].x, pc.vfRedirect[3].x);
+    uvec4 size = uvec4(pc.vfRedirect[0].y, pc.vfRedirect[1].y, pc.vfRedirect[2].y, pc.vfRedirect[3].y);
+    bvec4 starts = lessThan(d, size), ends = greaterThanEqual(size - d, uvec4(need));
+    uint at = starts.w && ends.w ? (pc.vfRedirect[3].z + d.w) >> 2 : 0xFFFFFFFFu;
+    at = starts.z && ends.z ? (pc.vfRedirect[2].z + d.z) >> 2 : at;
+    at = starts.y && ends.y ? (pc.vfRedirect[1].z + d.y) >> 2 : at;
+    return starts.x && ends.x ? (pc.vfRedirect[0].z + d.x) >> 2 : at;
+}
+
+uvec4 gpuSwap4(uvec4 v, uint endian)
+{
+    uvec4 s8 = ((v << 8) & 0xFF00FF00u) | ((v >> 8) & 0x00FF00FFu);
+    v = (endian == 1u || endian == 2u) ? s8 : v;
+    return (endian == 2u || endian == 3u) ? (v >> 16) | (v << 16) : v;
+}
+)";
+
         // Sun shadow PCF (Shadow Edges: Smooth). spcfW: the bilinear sample
         // at p (texels from the first texel's centre, 0 <= p < 2) of a 3x3
         // block given by rows (depths, or their 0/1 tests against the
@@ -1815,6 +1953,18 @@ vec3 cubeDirection(vec3 c)
     bool RelativeConstantsFromRing()
     {
         static const bool enabled = [] { const char* v = std::getenv("NFSMW_CONST_REL_RING"); return !(v && v[0] == '0'); }();
+        return enabled;
+    }
+
+    bool FixedConstantBase()
+    {
+        static const bool enabled = [] { const char* v = std::getenv("NFSMW_FIXED_CONST_BASE"); return !(v && v[0] == '0'); }();
+        return enabled;
+    }
+
+    bool VertexWordsAhead()
+    {
+        static const bool enabled = [] { const char* v = std::getenv("NFSMW_VERTEX_WORDS"); return !(v && v[0] == '0'); }();
         return enabled;
     }
 
@@ -2004,9 +2154,14 @@ vec4 constRel(int index, int rel)
         {
             // The shader body runs as a function so main() can run it for
             // several source vertices (rectangle lists synthesise a 4th corner).
+            if (!t.vertexWords.empty())
+                g += kVertexWordsHelpers;
             g += R"(
 uint fetchIndex(uint i)
 {
+#ifdef PLAIN_VERTICES
+    return i;
+#else
     if (pc.indexAddress == 0u)
         return i;
     if ((pc.indexInfo & 1u) != 0u)
@@ -2019,6 +2174,7 @@ uint fetchIndex(uint i)
     bool firstInHigh = endian == 2u || endian == 3u;
     bool high = ((i & 1u) != 0u) != firstInHigh;
     return high ? (word >> 16) : (word & 0xFFFFu);
+#endif
 }
 
 void runVertex(uint logicalIndex)
@@ -2029,12 +2185,22 @@ void runVertex(uint logicalIndex)
     o_position = vec4(0.0, 0.0, 0.0, 1.0);
     r[0].x = float(fetchIndex(logicalIndex) + pc.indexOffset);
 )";
+            g += t.VertexWordsGlsl();
             g += t.body;
             g += R"(}
 
 void main()
 {
     uint vid = uint(gl_VertexIndex);
+#ifdef PLAIN_VERTICES
+    // Every draw but a rectangle list: the vertex itself. (The general form
+    // below holds two vertices' outputs while it runs the third: up to 34
+    // vec4s live through the whole shader, which the driver can't know are
+    // for nothing.)
+    runVertex(vid);
+    vec4 pos = o_position;
+#define it o_interpT
+#else
     uint mode = (pc.indexInfo >> 3) & 3u;   // 0 as is, 1 rectangle list, 2 quad list
     // runVertex() has ONE call site: compilers inline every call, and the
     // rectangle's synthesised corner used to add three more copies of the
@@ -2073,6 +2239,7 @@ void main()
             for (int i = 0; i < 16; i++) it[i] = it[i] + o_interpT[i] - it0[i];
         }
     }
+#endif
 @@VS_OUTPUTS@@    // PA_CL_VTE_CNTL formats (as Xenia): bit 1 W is not 1/W, bit 2 XY were
     // already divided by W, bit 3 Z was.
     if ((pc.flags & 2u) == 0u) pos.w = 1.0 / pos.w;

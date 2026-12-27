@@ -142,6 +142,10 @@ if readelf -d "$GAME" | grep -qE '\((RUNPATH|RPATH)\)'; then
 fi
 cp "$SCRIPTS/bundle/speedbreaker.sh" "$STAGE/"
 cp "$SCRIPTS/bundle/$README" "$STAGE/README.md"
+# RecompLauncher starts the program this names. Without it, it takes the
+# biggest one named like the game, lib/SpeedBreaker, which can't start on its
+# own (GitHub #144, #148).
+cp "$SCRIPTS/bundle/recomplauncher.json" "$STAGE/"
 chmod 755 "$GAME" "$STAGE/speedbreaker.sh"
 echo "SpeedBreaker v$VERSION ($COMMIT, built $(date -u -r "$BIN" +%F)), SteamOS $ARCH" > "$STAGE/VERSION"
 

@@ -275,10 +275,12 @@ static void TestRenderer(const std::string& r)
         CHECK(outside == 0, "%s: %zu assignments outside PassDefaultsForDevice and the declarations", v, outside);
     }
     Under("renderer.cpp", r, "        PassDefaultsForDevice();  // before anything reads them\n", { kGate });
-    // Where the renderer reads the flag: Windows' Auto budget, PassDefaultsForDevice, the Linux shadow defer call.
+    // Where the renderer reads the flag: Windows' Auto budget, PassDefaultsForDevice, the Linux shadow defer call, and
+    // IntelIntegratedGpu for the shadow map's size below 1x (gpu/shadow_auto.h).
     Under("renderer.cpp", r, "            if (s_vk->integratedGpuDefaults)\n                s_scaleBudget = 1;\n", { "#ifdef _WIN32" });
     Under("renderer.cpp", r, "            ShadowDeferForDevice(DriverId(props), s_vk->integratedGpuDefaults);  // before the first frame\n", { kLinux });
-    CHECK(Count(r, "s_vk->integratedGpuDefaults") == 3, "s_vk->integratedGpuDefaults read in 3 places: %zu", Count(r, "s_vk->integratedGpuDefaults"));
+    Under("renderer.cpp", r, "            return s_vk && s_vk->integratedGpuDefaults;\n", { kGate });
+    CHECK(Count(r, "s_vk->integratedGpuDefaults") == 4, "s_vk->integratedGpuDefaults read in 4 places: %zu", Count(r, "s_vk->integratedGpuDefaults"));
     Under("renderer.cpp", r, "        void ShadowDeferForDevice(uint32_t driverId, bool intelIntegrated)\n", { kLinux });
     CHECK(r.find("gpu::ShadowDeferDefault(driverId, deck, intelIntegrated)") != std::string::npos &&
               r.find("gpu::ShadowDeferWhy(driverId, deck, intelIntegrated)") != std::string::npos,

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "SpeedBreaker",
+  "start": { "program": ["speedbreaker.sh"] }
+}

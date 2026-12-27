@@ -6,12 +6,13 @@
 // words on each platform (the ways ui.cpp opens the settings there), the
 // platform a machine is; and the record in settings.toml ([app] menu_hint,
 // user/settings.cpp as the game links it), in a scratch folder (the
-// argument).
+// argument). With ui.cpp's and the Android manifest's paths too: Android's
+// Back opens them (GitHub #150).
 //
 // Build by hand (from the repo root):
 //   c++ -std=c++20 -O2 -UNDEBUG -I runtime -isystem tools/XenonRecomp/thirdparty/tomlplusplus/include \
 //     tests/menu_hint_test.cpp runtime/user/settings.cpp runtime/platform/posix/file_io.cpp -o build/menu_hint_test
-//   build/menu_hint_test build/menu_hint_scratch
+//   build/menu_hint_test build/menu_hint_scratch runtime/ui/ui.cpp scripts/android/app/AndroidManifest.xml
 #include <ui/menu_hint.h>
 #include <user/settings.h>
 
@@ -230,6 +231,76 @@ namespace
         printf("  recorded, not shown again, kept by other records and a save: %s\n", s_failures ? "see failures" : "ok");
         std::filesystem::remove_all(scratch, ec);
     }
+
+    // The code without its comments and spaces.
+    std::string Squash(const std::string& source)
+    {
+        std::string code, r;
+        std::istringstream in(source);
+        for (std::string line; std::getline(in, line);)
+            code += line.substr(0, line.find("//")) + "\n";
+        for (char c : code)
+            if (c != ' ' && c != '\n' && c != '\t' && c != '\r')
+                r += c;
+        return r;
+    }
+
+    // Android's Back, as SDL sends it (a key, SDL_SCANCODE_AC_BACK): what is
+    // wrong with ui.cpp's handling of it and the app's manifest, or null.
+    const char* BackFault(const std::string& ui, const std::string& manifest)
+    {
+        const std::string code = Squash(ui);
+        // One press, one step: in a menu Escape's, from the game the settings.
+        // (Held, it repeats: acting on those, a long press would open the
+        // settings and close them again.)
+        if (code.find("caseSDL_EVENT_KEY_DOWN:{#ifdef__ANDROID__if(e.key.scancode==SDL_SCANCODE_AC_BACK){if(e.key.repeat)return;"
+                      "if(s_settingsOpen||s_modal)ProcessEvent(BackAsEscape(e));elseOpenSettings();return;}#endif") == std::string::npos)
+            return "its press";
+        if (code.find("caseSDL_EVENT_KEY_UP:#ifdef__ANDROID__if(e.key.scancode==SDL_SCANCODE_AC_BACK){ProcessEvent(BackAsEscape(e));return;}#endif") ==
+            std::string::npos)
+            return "its release";
+        // Both of them: the menus read the key, a Controls row the scancode.
+        // (Still AC_BACK, ProcessEvent would call itself without end.)
+        if (code.find("e.key.key=SDLK_ESCAPE;e.key.scancode=SDL_SCANCODE_ESCAPE;returne;") == std::string::npos)
+            return "Back as Escape";
+        // From Android 16, an app for it that doesn't opt out gets no Back key.
+        if (manifest.find("android:enableOnBackInvokedCallback=\"false\"") == std::string::npos)
+            return "the manifest";
+        return nullptr;
+    }
+
+    void AndroidBack(const char* uiPath, const char* manifestPath)
+    {
+        printf("Android's Back:\n");
+        const std::string ui = Read(uiPath), manifest = Read(manifestPath);
+        CHECK(!ui.empty() && !manifest.empty(), "can't read %s or %s", uiPath, manifestPath);
+        const char* fault = BackFault(ui, manifest);
+        CHECK(!fault, "%s", fault);
+        // Planted: each cut must be noticed.
+        const struct
+        {
+            const char *what, *from, *to;
+            bool inManifest;
+        } cuts[] = {
+            { "repeats act", "                if (e.key.repeat)\n                    return;\n                if (s_settingsOpen || s_modal)", "                if (s_settingsOpen || s_modal)", false },
+            { "it closes the settings from a dialog", "if (s_settingsOpen || s_modal)\n                    ProcessEvent", "if (s_settingsOpen)\n                    ProcessEvent", false },
+            { "its release is dropped", "                ProcessEvent(BackAsEscape(e));\n                return;", "                return;", false },
+            { "the scancode stays Back's", "            e.key.scancode = SDL_SCANCODE_ESCAPE;\n", "", false },
+            { "no opt-out", "android:enableOnBackInvokedCallback=\"false\"", "", true },
+        };
+        for (const auto& c : cuts)
+        {
+            std::string copy = c.inManifest ? manifest : ui;
+            const size_t at = copy.find(c.from);
+            CHECK(at != std::string::npos, "planted '%s': its text isn't there", c.what);
+            if (at == std::string::npos)
+                continue;
+            copy.replace(at, std::strlen(c.from), c.to);
+            const char* found = c.inManifest ? BackFault(ui, copy) : BackFault(copy, manifest);
+            CHECK(found, "planted '%s' went unnoticed", c.what);
+            printf("  planted '%s': noticed (%s)\n", c.what, found ? found : "-");
+        }
+    }
 }
 
 int main(int argc, char** argv)
@@ -239,6 +310,8 @@ int main(int argc, char** argv)
     Words();
     Platforms();
     Once(scratch);
+    if (argc > 3)
+        AndroidBack(argv[2], argv[3]);
     printf(s_failures ? "\n%d FAILED\n" : "\nall passed\n", s_failures);
     return s_failures ? 1 : 0;
 }

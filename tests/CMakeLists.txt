@@ -49,14 +49,15 @@ sb_test(efficiency_choice_test ARGS ${RT}/cpu/efficiency.cpp)
 # PR #93's blocking waits (cpu/sync_wait.h, header only): the event count they
 # block on (no lost wake-up in 20,000 hand-overs), the vblank addresses, the
 # command processor's park deadline, the write watch's stall while it parks
-# (one ask, no completion lost), the frame hand-over's tests.
-sb_test(sync_wait_test)
+# (one ask, no completion lost), the frame hand-over's tests; and that the waits
+# for a file request use it (the freeze as a race loads).
+sb_test(sync_wait_test ARGS ${RT}/kernel/imports_sync.cpp)
 if(WIN32)
     target_link_libraries(sync_wait_test PRIVATE winmm)  # timeBeginPeriod
 endif()
 # Deferred shadow resolves (gpu/shadow_lend.h, header only): their decisions,
 # and a model of the renderer's against resolving every time.
-sb_test(shadow_lend_test)
+sb_test(shadow_lend_test ARGS ${RT}/gpu/renderer.cpp)
 # NFSMW_SHADOW_COPY's default (gpu/shadow_copy_default.h, header only): on only with
 # the Intel integrated-GPU profile (Windows and desktop Linux), the variable winning;
 # renderer.cpp and presenter.cpp are read to check the game uses the rule there and
@@ -254,6 +255,9 @@ if(SB_GLSLANG_VALIDATOR AND EXISTS ${ROOT}/game/shaders/ps_793a572b6da508d4.bin)
         endforeach()
     endforeach()
 endif()
+# How vertex shaders read their vertices (gpu/shader_translator.h VertexWordsAhead, PLAIN_VERTICES): the same words in both forms, on the
+# game's own shaders where they are; rectangle lists alone take the form with their corner's code (gpu/renderer.cpp).
+sb_test(vertex_form_test SOURCES ${RT}/gpu/shader_translator.cpp ${RT}/gpu/xenos/ucode.cpp ARGS ${ROOT}/game/shaders ${RT}/gpu/renderer.cpp)
 # Anisotropic Filtering's Auto: 16x on a Mac at 1x at every screen shape (gpu/anisotropy_auto.h), as GetSampler applies it.
 sb_test(anisotropy_auto_test SOURCES ${RT}/video/picture_fit.cpp ARGS ${RT}/gpu/renderer.cpp)
 # Shadow Resolution's Auto: while the scene renders at 2x or more, the wider map (9/4 x 1) on Apple GPUs and 2x elsewhere (gpu/shadow_auto.h), as the renderer applies it (GitHub #90).
@@ -323,9 +327,10 @@ target_link_libraries(rumble_note_test PRIVATE ${SB_SETTINGS_LIBS})
 # The one-time hint for opening the settings (ui/menu_hint.h): when it shows
 # (a calm moment, not recorded, not a scripted run), its words on each
 # platform, and the record in settings.toml ([app] menu_hint, which opening
-# the settings sets too), in a scratch folder (user/settings.cpp).
+# the settings sets too), in a scratch folder (user/settings.cpp); Android's
+# Back opens them (ui/ui.cpp, the app's manifest).
 sb_test(menu_hint_test SOURCES ${SB_SETTINGS_SOURCES}
-    ARGS ${CMAKE_CURRENT_BINARY_DIR}/menu_hint_scratch)
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/menu_hint_scratch ${RT}/ui/ui.cpp ${RT}/../scripts/android/app/AndroidManifest.xml)
 target_link_libraries(menu_hint_test PRIVATE ${SB_SETTINGS_LIBS})
 # How late the guest vblank's thread wakes on this machine, alone and with
 # every core busy (video/vblank_timer.cpp; checked on macOS, where its
@@ -402,6 +407,10 @@ sb_test(light_trails_test)
 # The World Map cursor's step at the 360's 30 fps speed (game/map_cursor.h,
 # header only; GitHub issue #14).
 sb_test(map_cursor_test)
+# The mini-map's road tiles meet at their joins (game/mini_map.h; GitHub issue
+# #145): a map of four tiles as the game draws it, with the fix and without,
+# and the hook's order in game/mini_map.cpp.
+sb_test(mini_map_test ARGS ${RT}/game/mini_map.cpp)
 # SPIKE (the 120 fps study): the in-between picture's pose blending (game/hfr_blend.h, header only).
 sb_test(hfr_blend_test)
 sb_test(hfr_schedule_test)

@@ -134,7 +134,7 @@ int main(int argc, char** argv)
     {
         const std::string r = ReadText(argv[1]);
         CHECK(r.find("if (const gpu::RenderScale* forced = ForcedShadowScale())\n                return *forced;\n            return setting == "
-                     "settings::kShadowResolutionAuto ? gpu::AutoShadowScale(") != std::string::npos,
+                     "settings::kShadowResolutionAuto\n                ? gpu::AutoShadowScale(") != std::string::npos,
             "a forced scale first, then Shadow Resolution's");
         CHECK(r.find("return gpu::shadow_ab::EnvScale();") != std::string::npos, "NFSMW_SHADOW_SCALE when no variant has a scale");
         CHECK(r.find("rt->scale = s_shadowScale;") != std::string::npos, "the map's target takes the scale, an axis each");

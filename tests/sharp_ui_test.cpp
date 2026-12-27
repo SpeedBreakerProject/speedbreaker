@@ -224,6 +224,10 @@ int main(int argc, char** argv)
         CHECK(glsl.find(piece) != std::string::npos, "sharpTex2D lacks: %s", piece);
     CHECK(glsl.find("vec4 hw = computedLod ? texture(t2, uv, lod) : textureLod(t2, uv, lod);") < glsl.find("if (!("),
         "the hardware's sample is taken before any branch");
+    // Its mip count comes from the call: Arm's Mali driver (v1.r54p3) crashes
+    // compiling textureQueryLevels of a sampler that is a function's parameter.
+    CHECK(glsl.find("float lod, int levels)") != std::string::npos && glsl.find("textureQueryLevels") == std::string::npos,
+        "sharpTex2D asks for its texture's mip count itself");
 
     // The GLSL compiled as a fragment shader (both variants): with the
     // translator's fetch-constant reader stood in.
@@ -237,7 +241,8 @@ int main(int argc, char** argv)
              "layout(set = 1, binding = 0) uniform sampler2D t2d_0;\n"
           << glsl
           << "layout(location = 0) in vec4 i_i0;\nlayout(location = 0) out vec4 o;\n"
-             "void main() { o = sharpTex2D(t2d_0, i_i0.xy, 0u, true, 0.0) + sharpTex2D(t2d_0, i_i0.zw, 0u, false, 0.0); }\n";
+             "void main() { o = sharpTex2D(t2d_0, i_i0.xy, 0u, true, 0.0, textureQueryLevels(t2d_0)) + "
+             "sharpTex2D(t2d_0, i_i0.zw, 0u, false, 0.0, textureQueryLevels(t2d_0)); }\n";
     }
 
     // The translator: sharpTex2D only for the option's pixel-shader 2D
@@ -245,6 +250,8 @@ int main(int argc, char** argv)
     const std::string tr = Read(rt / "gpu/shader_translator.cpp");
     CHECK(tr.find("if (options.sharpFetch2D && stage == ShaderStage::Pixel && op.dimension() == xenos::FetchOpDimension::k2D)") != std::string::npos,
         "translator: sharpTex2D only for the variant's PS 2D fetches");
+    CHECK(tr.find("\"sharpTex2D(t2d_{}, {}, {}u, {}, {}, textureQueryLevels(t2d_{}))\"") != std::string::npos,
+        "translator: the mip count asked of the texture itself, at the call");
     CHECK(tr.find("if (result.sharpFetches)\n            g += gpu::sharp_ui::kSharpTex2DGlsl;") != std::string::npos,
         "translator: the helper only in the variant");
     CHECK(tr.find("return TranslateShader(stage, ucode, dwordCount, TranslateOptions{});") != std::string::npos,
@@ -254,6 +261,8 @@ int main(int argc, char** argv)
     const std::string r = Read(rt / "gpu/renderer.cpp");
     const size_t candAt = r.find("const bool sharpCandidate = s_drawScaled && color[0] && s_ps->info.texture2DMask &&");
     CHECK(candAt != std::string::npos, "renderer: the candidate test (scaled target, colour, 2D textures)");
+    CHECK(r.find("!color[0]->scale.BelowOne() && gpu::RunsGuestPixelShader(edramMode, s_depthOnlyGuestPs);", candAt) != std::string::npos,
+        "renderer: no candidate below 1x");
     CHECK(r.find("const bool frontEnd = sharpCandidate && IsFrontEndDraw();") != std::string::npos, "renderer: front-end draws");
     CHECK(r.find("const gpu::sharp_ui::Mode sharpMode = frontEnd ? gpu::sharp_ui::ModeForBlend(key.blend[0]) : gpu::sharp_ui::Mode::Off;") !=
             std::string::npos, "renderer: the front end's mode by its blend");
@@ -272,7 +281,7 @@ int main(int argc, char** argv)
     CHECK(r.find("if (sharpMode != gpu::sharp_ui::Mode::Off && SharpUiOn())\n        {\n            key.pad = uint32_t(sharpMode);") != std::string::npos,
         "renderer: the setting (or the A/B) decides, per draw");
     CHECK(r.find("return settings::GetBool(settings::Id::SharpUi);") != std::string::npos, "renderer: reads Sharper UI live");
-    CHECK(r.find("if (pipelinePending && (key.pad & ~samplesBit))") != std::string::npos, "renderer: the plain pipeline while the variant compiles");
+    CHECK(r.find("if (pipelinePending && (key.pad & ~drawBits))") != std::string::npos, "renderer: the plain pipeline while the variant compiles");
     CHECK(r.find("gpu::sharp_ui::Mode(key.pad & 3)") != std::string::npos, "renderer: BuildPipeline passes the mode");
     CHECK(r.find("| gpu::sharp_ui::VariantBits(sharp) |\n                ((uiMask & 3u) << 24) | (classicEdges ? 1u << 26 : 0);") != std::string::npos, "renderer: the variant key holds the mode");
     CHECK(r.find("const std::string* glsl = &ps.info.glsl;") != std::string::npos, "renderer: the plain GLSL is the default");
@@ -305,7 +314,12 @@ int main(int argc, char** argv)
     CHECK(up::ChooseWithMovie(bic, 7, true, true, true, 1280, 720, 3840, 2160) == up::Pass::Bicubic, "an unknown mode: Original");
     CHECK(up::MoviePlaying(1000, 1000 + up::kMovieFreshNs) && !up::MoviePlaying(1000, 1001 + up::kMovieFreshNs), "fresh for kMovieFreshNs");
     CHECK(!up::MoviePlaying(0, 5) && !up::MoviePlaying(1000, 999), "no movie yet; a clock that went back");
-    CHECK(up::AtOneX(1280, 720, 1280, 720) && up::AtOneX(1280, 720, 0, 0) && !up::AtOneX(2560, 1440, 1280, 720), "1x: the frame's own size");
+    CHECK(up::AtMostOneX(1280, 720, 1280, 720) && up::AtMostOneX(1280, 720, 0, 0) && !up::AtMostOneX(2560, 1440, 1280, 720) &&
+            !up::AtMostOneX(1720, 720, 1280, 720) && !up::AtMostOneX(1280, 800, 1280, 720), "1x: the frame's own size");
+    // 0.75x on a 16:9, a 16:10, a 21:9 and a 4:3 screen: drawn smaller, never magnified by the renderer.
+    CHECK(up::AtMostOneX(960, 540, 1280, 720) && up::AtMostOneX(960, 600, 1280, 720) && up::AtMostOneX(1290, 540, 1280, 720) &&
+            up::AtMostOneX(960, 720, 1280, 720), "0.75x: below 1x at every screen shape");
+    CHECK(up::ChooseWithMovie(bic, sharper, true, up::AtMostOneX(960, 540, 1280, 720), true, 960, 540, 1920, 1080) == up::Pass::Fsr1, "a movie at 0.75x: EASU");
     CHECK(up::kMovieRcas == 0.0f, "EASU alone for movies: RCAS at %.2f", up::kMovieRcas);
     CHECK(std::string(up::PassName(up::Pass::Lanczos)) == "Lanczos", "Lanczos named");
 
@@ -331,7 +345,7 @@ int main(int argc, char** argv)
     CHECK(tr.find("g.replace(at, strlen(\"@@UI_MASK@@\"), options.sharpFetch2D ? gpu::sharp_ui::kUiMaskStoreGlsl : \"\");") != std::string::npos,
         "translator: the mask write only in the variant");
     CHECK(r.find("key.pad |= gpu::sharp_ui::UiMaskKind(key.blend[0], small) << 2;") != std::string::npos, "renderer: the mask kind in the key");
-    CHECK(r.find("if (scaled && !b && settings::GetBool(settings::Id::SharpUi) && UiMaskWanted())") != std::string::npos,
+    CHECK(r.find("if (scaled && !b && !s_renderScale.BelowOne() && settings::GetBool(settings::Id::SharpUi) && UiMaskWanted())") != std::string::npos,
         "renderer: a mask for scaled real pictures with Sharper UI on");
     // (The rule moved to video/ui_mask_use.h with NFSMW_UI_MASK_LAZY: tests/ui_mask_use_test.cpp checks it against the old one.)
     const std::string um = Read(rt / "video/ui_mask_use.h");

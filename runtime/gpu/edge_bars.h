@@ -805,12 +805,61 @@ namespace gpu::bars
         return true;
     }
 
+    // A dim in columns, short of a taller screen's top and bottom (GitHub
+    // #137): the World Map's dark layer is three front-end quads side by side
+    // over the 32x32 white texture, all y -1.031..1.039 of the 16:9 band: a
+    // flat one (C8000000, x -0.541..0.558) and one on each side of it that
+    // fades out sideways (alpha C8 to 00, x to -1.089 and 1.106). The pause
+    // menu's dim is the same three at y +-1.91. On a 16:9 screen (and a 360's)
+    // both reach past the top and the bottom; under Vert+ the World Map's
+    // ended inside the screen (a Deck's 1280x800: 26 rows short of the top, 29
+    // of the bottom) and the scene showed undimmed there. Such a quad (past
+    // both band edges in y, short of the screen's edge at one of them at
+    // least, one colour from top to bottom along each of its two upright
+    // sides) is stretched in y alone, to +-kFillEdge: nothing in it changes
+    // from top to bottom, so nothing is distorted, and the three keep meeting
+    // at the same x. Under Vert+ only; at 16:9 and wider nothing changes.
+    // Thresholds in band units. The nearest draws it must not take: the
+    // vid-cam side bars (y +-1.03 too, but opaque black: the bar rule's,
+    // asked first), menu art past one band edge (the edge piece's, asked
+    // first), the pause menu's dim (past the screen's edges already) and a
+    // panel that ends at the band's edges or inside it.
+    struct ColumnRule
+    {
+        float pastMin = 0.01f;   // past the band's top and its bottom by at least this
+        float shortMin = 1e-3f;  // clip units short of the screen's edge that count
+        float cornerTolerance = 1e-3f;
+    };
+
+    inline bool MatchColumn(const Vertex v[4], float scaleX, float scaleY, const ColumnRule& rule = {}, Box* box = nullptr)
+    {
+        if (!(scaleX > 0.0f && scaleY > 0.0f && scaleY < 1.0f))
+            return false;
+        Box b;
+        if (!RectangleBox(v, rule.cornerTolerance, b))
+            return false;
+        const float past = scaleY * (1.0f + rule.pastMin);
+        if (!(b.y0 <= -past && b.y1 >= past))
+            return false;
+        if (!(b.y0 > -1.0f + rule.shortMin || b.y1 < 1.0f - rule.shortMin))
+            return false;
+        const float midX = (b.x0 + b.x1) * 0.5f;
+        for (int i = 0; i < 4; i++)
+            for (int j = i + 1; j < 4; j++)
+                if ((v[i].x < midX) == (v[j].x < midX) && v[i].argb != v[j].argb)
+                    return false;
+        if (box)
+            *box = b;
+        return true;
+    }
+
     // The plan for a layer: the draw's posScale stretched so its box reaches
-    // past every screen edge (CoverFrame), no rectangles. Candidate's
-    // register checks (one quad, the front-end shader, left alone by the
-    // other rules, alpha-blended or opaque, over the 32x32 white texture).
+    // past every screen edge (CoverFrame), no rectangles; for a column, in y
+    // alone (CoverFrame's y half). Candidate's register checks (one quad, the
+    // front-end shader, left alone by the other rules, alpha-blended or
+    // opaque, over the 32x32 white texture).
     template <class ReadWord>
-    Plan PlanLayer(const Draw& d, ReadWord&& read, const LayerRule& rule = {})
+    Plan PlanLayer(const Draw& d, ReadWord&& read, const LayerRule& rule = {}, const ColumnRule& columnRule = {})
     {
         Plan p;
         if (!Candidate(d))
@@ -828,12 +877,18 @@ namespace gpu::bars
             v[k] = { q[0] * c[0] + q[1] * c[1] + q[2] * c[2] + c[3], q[0] * c[4] + q[1] * c[5] + q[2] * c[6] + c[7], w[3] };
         }
         Box box{};
-        if (!MatchLayer(v, d.scaleX, d.scaleY, rule, &box))
+        const bool column = !MatchLayer(v, d.scaleX, d.scaleY, rule, &box);
+        if (column && !MatchColumn(v, d.scaleX, d.scaleY, columnRule, &box))
             return p;
         p.fill = Fill::Layer;
         p.box = box;
         p.argb = v[0].argb;
         CoverFrame(box, d.posScale, p.posScale);
+        if (column)
+        {
+            p.posScale[0] = d.posScale[0];
+            p.posScale[2] = d.posScale[2];
+        }
         return p;
     }
 

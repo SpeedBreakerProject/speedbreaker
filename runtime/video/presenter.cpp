@@ -3866,7 +3866,7 @@ void main()
         }
 
         // Movie Upscaling (video/upscale.h ChooseWithMovie): while a movie
-        // plays at 1x, its Sharper pass, with `sharpen` its RCAS strength
+        // plays at 1x or below, its Sharper pass, with `sharpen` its RCAS strength
         // (kMovieRcas); otherwise Sharpening.
         upscale::Pass ChoosePass(bool tone, uint32_t w, uint32_t h, int32_t dw, int32_t dh, VkPipeline& rcas, uint32_t aspectW,
             uint32_t aspectH, float& sharpen)
@@ -3877,7 +3877,7 @@ void main()
             const bool movie = upscale::MoviePlaying(game::LastMovieFrameNs(), NowNs());
             const upscale::Pass plain = upscale::Choose(settings::GetInt(settings::Id::Scaling), w, h, dw, dh);
             upscale::Pass pass = upscale::ChooseWithMovie(settings::GetInt(settings::Id::Scaling), movieMode, movie,
-                upscale::AtOneX(w, h, aspectW, aspectH), upscale::kFsr1Offered, w, h, dw, dh);
+                upscale::AtMostOneX(w, h, aspectW, aspectH), upscale::kFsr1Offered, w, h, dw, dh);
             const bool moviePass = pass != plain;
             if (moviePass && pass == upscale::Pass::Fsr1)
                 sharpen = upscale::kMovieRcas;
@@ -3890,7 +3890,7 @@ void main()
             {
                 static std::string lastWhy;
                 const std::string why = std::format("a movie frame {}x{} (frame {}x{}) shown at {}x{}: {}", w, h, aspectW, aspectH, dw, dh,
-                    !upscale::AtOneX(w, h, aspectW, aspectH) ? "not at 1x" : !upscale::Enlarged(w, h, dw, dh) ? "not enlarged" : "?");
+                    !upscale::AtMostOneX(w, h, aspectW, aspectH) ? "above 1x" : !upscale::Enlarged(w, h, dw, dh) ? "not enlarged" : "?");
                 if (why != lastWhy)
                 {
                     whyLines++;
