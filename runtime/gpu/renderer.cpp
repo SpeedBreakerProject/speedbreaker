@@ -2578,21 +2578,18 @@ vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShu
                 sbLength = sbMaxPixels;
             }
             vres.xyz = r[3].xyz;
+            // Faked transparency (0.5; the Godot-Motion-Blur-Addon's second layer): an object pixel
+            // counts the taps along its own motion that are static background behind it (further
+            // than the object), weighted by how far behind (10 x the relative nearness difference,
+            // saturating at a tenth of it: the addon's soft_compare with SOFT_DEPTH_SENSITIVITY 10),
+            // and blends their average colour over its own by their share of the taps; the trail
+            // weight also uses it to meet the softened rim continuously.
+            const float sbTrans = 0.5;
             if (sbLength >= 0.75)
             {
                 sbV *= sbShutter;
                 int sbN = clamp(int(sbLength * sbShutter * 0.5) + 3, 4, 16);
                 float sbJitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
-                // Faked transparency (0.5; the Godot-Motion-Blur-Addon's second layer): an object
-                // pixel counts the taps along its own motion that are static background behind it
-                // (further than the object), weighted by how far behind (10 x the relative nearness
-                // difference, saturating at a tenth of it: the addon's soft_compare with
-                // SOFT_DEPTH_SENSITIVITY 10), and blends their average colour over its own by their
-                // share of the taps: the object's outline fades into the background it passes over
-                // instead of ending at its silhouette, and the background it has left behind (taps
-                // beyond the rear edge) shows through as well. Nearer background taps (in front of
-                // the object) are still left out by the depth rule below.
-                const float sbTrans = 0.5;
                 vec3 sbBackSum = vec3(0.0);
                 float sbBackWeight = 0.0;
                 vec3 sbSum = vec3(0.0);
