@@ -110,6 +110,8 @@ namespace report
             const char* os = "iOS";
 #elif defined(__APPLE__)
             const char* os = "macOS";
+#elif defined(__ANDROID__)
+            const char* os = "Android";  // (before Linux: Android defines __linux__ too)
 #elif defined(__linux__)
             const char* os = "Linux";
 #elif defined(_WIN32)

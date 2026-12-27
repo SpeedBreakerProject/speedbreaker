@@ -24,6 +24,11 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+
+#include <cctype>
+#endif
 
 #ifndef _WIN32
 extern char** environ;
@@ -114,6 +119,70 @@ namespace report
                 return v32;
             }
             return value;
+        }
+#endif
+
+#ifdef __ANDROID__
+        // A system property ("ro.product.model"), empty if unset. As a C
+        // string: the NDK's libc++ formats a char array whole, NULs and all.
+        std::string Property(const char* name)
+        {
+            char value[PROP_VALUE_MAX] = {};
+            if (__system_property_get(name, value) <= 0)
+                return {};
+            return Trim(std::string(static_cast<const char*>(value)));
+        }
+
+        bool StartsWithNoCase(const std::string& text, const std::string& prefix)
+        {
+            return text.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), text.begin(), [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+            });
+        }
+
+        // "Google Pixel 7 Pro" ("motorola edge 40", not "motorola motorola
+        // edge 40"), from two properties.
+        std::string MakerAndModel(const char* makerProperty, const char* modelProperty)
+        {
+            std::string maker = Property(makerProperty), model = Property(modelProperty);
+            if (maker.empty() || StartsWithNoCase(model, maker))
+                return model;
+            return Trim(maker + " " + model);
+        }
+
+        // Arm's own cores by the part number in /proc/cpuinfo (Linux's
+        // arch/arm64/include/asm/cputype.h): arm64 has no "model name" there.
+        const char* ArmCoreName(unsigned long implementer, unsigned long part)
+        {
+            if (implementer != 0x41)
+                return nullptr;
+            switch (part)
+            {
+            case 0xd03: return "Cortex-A53";
+            case 0xd04: return "Cortex-A35";
+            case 0xd05: return "Cortex-A55";
+            case 0xd07: return "Cortex-A57";
+            case 0xd08: return "Cortex-A72";
+            case 0xd09: return "Cortex-A73";
+            case 0xd0a: return "Cortex-A75";
+            case 0xd0b: return "Cortex-A76";
+            case 0xd0d: return "Cortex-A77";
+            case 0xd41: return "Cortex-A78";
+            case 0xd44: return "Cortex-X1";
+            case 0xd46: return "Cortex-A510";
+            case 0xd47: return "Cortex-A710";
+            case 0xd48: return "Cortex-X2";
+            case 0xd4b: return "Cortex-A78C";
+            case 0xd4c: return "Cortex-X1C";
+            case 0xd4d: return "Cortex-A715";
+            case 0xd4e: return "Cortex-X3";
+            case 0xd80: return "Cortex-A520";
+            case 0xd81: return "Cortex-A720";
+            case 0xd82: return "Cortex-X4";
+            case 0xd85: return "Cortex-X925";
+            case 0xd87: return "Cortex-A725";
+            }
+            return nullptr;
         }
 #endif
 
@@ -358,12 +427,24 @@ namespace report
         {
             struct utsname u{};
             uname(&u);
-            std::string kernel = std::format("{} {} {}", u.sysname, u.release, u.machine);
+            // As C strings: the NDK's libc++ formats a char array whole, NULs
+            // and all (Android's logs and reports were cut at "OS: Linux,
+            // Linux"); Apple's stops at the NUL.
+            const char *sysname = u.sysname, *release = u.release, *machine = u.machine;
+            std::string kernel = std::format("{} {} {}", sysname, release, machine);
 #if defined(__APPLE__) && TARGET_OS_IOS
             return std::format("{} {} ({}), {}", Sysctl("hw.machine").starts_with("iPad") ? "iPadOS" : "iOS",
                 Sysctl("kern.osproductversion"), Sysctl("kern.osversion"), kernel);
 #elif defined(__APPLE__)
             return std::format("macOS {} ({}), {}", Sysctl("kern.osproductversion"), Sysctl("kern.osversion"), kernel);
+#elif defined(__ANDROID__)
+            // No os-release: the system's own properties, "Android 16 (API 36)".
+            auto property = [](const char* name) {
+                std::string value = Property(name);
+                return value.empty() ? std::string("?") : value;
+            };
+            return std::format("Android {} (API {}), {}", property("ro.build.version.release"), property("ro.build.version.sdk"),
+                kernel);
 #else
             std::string os = OsReleaseName(ReadFile("/etc/os-release"));
             // A distrobox/toolbox container shows the host's root at /run/host:
@@ -382,6 +463,14 @@ namespace report
             return Sysctl("hw.machine");  // e.g. iPad14,6 (hw.model is the board name)
 #elif defined(__APPLE__)
             return Sysctl("hw.model");
+#elif defined(__ANDROID__)
+            // No DMI on a phone: its maker and model as Android names them
+            // ("Google Pixel 7 Pro"), and the device's code name ("cheetah").
+            std::string text = MakerAndModel("ro.product.manufacturer", "ro.product.model");
+            std::string device = Property("ro.product.device");
+            if (!device.empty() && device != Property("ro.product.model"))
+                text = text.empty() ? device : text + " (" + device + ")";
+            return text;
 #else
             std::string vendor = Trim(ReadFile("/sys/class/dmi/id/sys_vendor", 256));
             std::string product = Trim(ReadFile("/sys/class/dmi/id/product_name", 256));
@@ -406,6 +495,64 @@ namespace report
             if (perf > 0 && eff > 0)
                 return std::format("{}, {} performance + {} efficiency cores", model, perf, eff);
             return std::format("{}, {} cores / {} threads", model, SysctlInt("hw.physicalcpu"), logical);
+#elif defined(__ANDROID__)
+            // The chip from the system's properties (Android 12 and later),
+            // else the kernel's Hardware line or the board's name; then the
+            // cores by kind and top clock: "Google GS201, 8 cores: 4x
+            // Cortex-A55 at 1.80 GHz + 2x Cortex-A78 at 2.35 GHz + 2x
+            // Cortex-X1 at 2.85 GHz".
+            std::string soc = MakerAndModel("ro.soc.manufacturer", "ro.soc.model");
+            struct Core
+            {
+                unsigned long implementer = 0, part = 0;
+                long maxKHz = 0;
+                bool operator==(const Core&) const = default;
+            };
+            std::vector<std::pair<int, Core>> cores;  // (processor number, its kind)
+            std::string hardware;
+            std::istringstream in(ReadFile("/proc/cpuinfo", 4 << 20));
+            std::string line;
+            while (std::getline(in, line))
+            {
+                size_t colon = line.find(':');
+                if (colon == std::string::npos)
+                    continue;
+                std::string key = Trim(line.substr(0, colon)), value = Trim(line.substr(colon + 1));
+                if (key == "processor")
+                    cores.push_back({ std::atoi(value.c_str()), Core{} });
+                else if (key == "CPU implementer" && !cores.empty())
+                    cores.back().second.implementer = std::strtoul(value.c_str(), nullptr, 0);
+                else if (key == "CPU part" && !cores.empty())
+                    cores.back().second.part = std::strtoul(value.c_str(), nullptr, 0);
+                else if (key == "Hardware" && hardware.empty())
+                    hardware = value;
+            }
+            if (soc.empty())
+                soc = !hardware.empty() ? hardware : Property("ro.board.platform");
+            if (soc.empty())
+                soc = "unknown SoC";
+            if (cores.empty())
+                return std::format("{}, {} threads", soc, logical);
+            // Kinds in the order first seen (Android numbers the small cores first).
+            std::vector<std::pair<Core, int>> kinds;
+            for (auto& [number, core] : cores)
+            {
+                core.maxKHz = std::atol(ReadFile(std::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", number).c_str(), 64).c_str());
+                auto kind = std::find_if(kinds.begin(), kinds.end(), [&](const auto& k) { return k.first == core; });
+                if (kind == kinds.end())
+                    kinds.push_back({ core, 1 });
+                else
+                    kind->second++;
+            }
+            std::string layout;
+            for (const auto& [core, count] : kinds)
+            {
+                const char* name = ArmCoreName(core.implementer, core.part);
+                layout += std::format("{}{}x {}{}", layout.empty() ? "" : " + ", count,
+                    name ? std::string(name) : std::format("part {:#x}:{:#x}", core.implementer, core.part),
+                    core.maxKHz > 0 ? std::format(" at {:.2f} GHz", double(core.maxKHz) / 1e6) : std::string());
+            }
+            return std::format("{}, {} cores: {}", soc, cores.size(), layout);
 #else
             std::string info = ReadFile("/proc/cpuinfo", 4 << 20);
             std::string model;
@@ -484,6 +631,13 @@ namespace report
 #endif
             if (!env("NFSMW_LIFELINE_PID").empty())
                 parts.push_back("scripts/steamos/speedbreaker.sh");
+#ifdef __ANDROID__
+            // An Android app (not "desktop"), by its package, which tells the
+            // public beta from the test build: the process name Android gives
+            // the app.
+            std::string package = ReadFile("/proc/self/cmdline", 256).c_str();
+            parts.insert(parts.begin(), package.empty() ? std::string("Android app") : "Android app " + package);
+#endif
             std::string text;
             for (const std::string& p : parts)
                 text += (text.empty() ? "" : "; ") + p;

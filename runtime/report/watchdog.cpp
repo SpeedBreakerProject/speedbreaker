@@ -6,7 +6,8 @@
 //     world-entry hang of 2026-09-28: a malformed ring left it waiting for a
 //     value nothing would write), or
 //   - no new frame came for 20 s while the game read almost nothing from
-//     disk (a deadlock elsewhere: the CP idles, nothing is submitted).
+//     disk and compiled no pipelines (a deadlock elsewhere: the CP idles,
+//     nothing is submitted).
 // Loading screens and movies present frames all along (their gaps were
 // measured). Time with the window hidden or the game suspended (iOS:
 // the app isn't the active one) doesn't count, nor, for the no-frame check,
@@ -34,7 +35,11 @@
 
 #include <SDL3/SDL_events.h>
 #ifndef _WIN32
+#if defined(__ANDROID__)
+#include <report/backtrace_compat.h>
+#else
 #include <execinfo.h>
+#endif
 #endif
 #include <fstream>
 #ifdef _WIN32
@@ -312,19 +317,16 @@ namespace report
         // read nothing for 4.6 s before the report); the boot's load read
         // 35 MB in 2 s.
         constexpr uint64_t kLoadingBytes = 4ull << 20;
-        // Windows: a pipeline compile finished in the last 10 s counts as
-        // loading too. Intel's driver (UHD 620, 101.2135) takes 400-800 ms a
-        // pipeline, and the first race's ~120 held one frame for 19.5-21.6 s
-        // on a cold cache with nothing read meanwhile: a hang report for a
-        // game that was only compiling (the ThinkPad, 2026-10-06). A real
-        // deadlock stops the compiles too (they come from the command
-        // processor's draws), so it is reported 10 s after the last one at
-        // most. Elsewhere as before for now: compiles there take 20-80 ms.
-#ifdef _WIN32
-        constexpr bool kCompilesAreLoading = true;
-#else
-        constexpr bool kCompilesAreLoading = false;
-#endif
+        // A pipeline compile finished in the last 10 s counts as loading too:
+        // after a loading screen the command processor waits for each in full
+        // (gpu/pipeline_wait.h). Intel's driver (UHD 620, 101.2135) takes
+        // 400-800 ms a pipeline, and the first race's ~120 held one frame
+        // for 19.5-21.6 s on a cold cache with nothing read meanwhile: a hang
+        // report for a game that was only compiling (the ThinkPad,
+        // 2026-10-06). A real deadlock stops the compiles too (they come from
+        // the command processor's draws), so it is reported 10 s after the
+        // last one at most. On Windows only until v0.2.9; a Pixel 7 Pro's
+        // first race takes 5 s of them, a slower phone's may take 20.
 
         void WriteHangReport(const std::string& reason, double sinceFrame, double sinceRead, int episode)
         {
@@ -448,7 +450,7 @@ namespace report
                     recentBytes += b;
                 for (uint64_t n : pipelineWindow)
                     recentPipelines += n;
-                const bool compiling = kCompilesAreLoading && recentPipelines > 0;
+                const bool compiling = recentPipelines > 0;
 
                 const bool visible = video::WindowVisible();
                 // Suspended now, or at any time since the last tick however
@@ -464,12 +466,9 @@ namespace report
                     double gap = seconds(now - lastFrameAt);
                     if (episode)
                         fprintf(stderr, "[watchdog] frames again, %.1f s after the last one\n", seconds(now - lastFrameSeen));
-                    else if (gap >= 2.0 && !pausedInGap && kCompilesAreLoading)
+                    else if (gap >= 2.0 && !pausedInGap)
                         fprintf(stderr, "[watchdog] %.1f s without a new frame (%.1f MB read, %llu pipelines compiled meanwhile)\n",
                             gap, double(bytes - gapBytes) / (1 << 20), (unsigned long long)(pipelines - gapPipelines));
-                    else if (gap >= 2.0 && !pausedInGap)
-                        fprintf(stderr, "[watchdog] %.1f s without a new frame (%.1f MB read meanwhile)\n", gap,
-                            double(bytes - gapBytes) / (1 << 20));
                     episode = false;
                     pausedInGap = false;
                     lastFrames = frames;

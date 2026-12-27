@@ -20,6 +20,7 @@
 #include <vector>
 
 #ifdef _WIN32
+#include "game_shortcut.h"
 #include <platform/os.h>
 #else
 #include <unistd.h>
@@ -218,6 +219,12 @@ namespace install
             if (!RecordInstallPath(folder))
                 fprintf(stderr, "Couldn't record the install location; start the game with NFSMW_GAME_DIR=%s\n",
                     folder.string().c_str());
+#ifdef _WIN32
+            // A shortcut to SpeedBreaker.exe in a folder of the player's, as
+            // the installer screen makes (install/game_shortcut.h); its log
+            // line says where, or why not. Never fails the install.
+            MakeGameShortcut(folder);
+#endif
             return 0;
         }
 

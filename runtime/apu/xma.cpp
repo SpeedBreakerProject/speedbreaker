@@ -41,6 +41,7 @@
 #include <kernel/function.h>
 #include <kernel/vmem.h>
 #include <cpu/guest_thread.h>
+#include <condition_variable>
 
 extern "C"
 {
@@ -187,7 +188,7 @@ namespace
         data[pos >> 3] = uint8_t(v ? data[pos >> 3] | mask : data[pos >> 3] & ~mask);
     }
 
-    const AVCodec* s_codec = nullptr;
+    const AVCodec* s_codec = nullptr;  // set once, before the first decoder (FindCodec)
     AVPacket* s_packet = nullptr;
     AVFrame* s_frame = nullptr;
     const bool s_silent = [] { const char* v = std::getenv("NFSMW_XMA_SILENT"); return v && v[0] == '1'; }();
@@ -201,6 +202,7 @@ namespace
         // API calls in the window
         uint32_t creates = 0, releases = 0, inits = 0, enables = 0, disables = 0, inputValid = 0, outputValid = 0,
             blockWhileInUse = 0, seeks = 0, loopData = 0;
+        uint32_t opened = 0, openedLate = 0;  // decoders given to a context; those opened for it there and then
     };
     XmaStats s_stats;
     uint32_t s_contextArray = 0;  // guest address of the 320-context array
@@ -250,6 +252,137 @@ namespace
         ResetFrame(st);
     }
 
+    // The XMA decoder and what decoding uses, once (under s_mutex).
+    bool FindCodec()
+    {
+        if (s_packet)
+            return s_codec != nullptr;
+        // XMA1 (packet header: 4-bit sequence number) or XMA2 (6-bit
+        // frame count); the frame offset and skip fields are in the same
+        // place, and the synthetic packets below work for both. NFSMW
+        // (2005) uses XMA1; NFSMW_XMA=2 switches.
+        const char* v = std::getenv("NFSMW_XMA");
+        s_codec = avcodec_find_decoder(v && v[0] == '2' ? AV_CODEC_ID_XMA2 : AV_CODEC_ID_XMA1);
+        s_packet = av_packet_alloc();
+        s_frame = av_frame_alloc();
+        if (!s_codec)
+            fprintf(stderr, "[xma] FFmpeg has no XMA decoder\n");
+        return s_codec != nullptr;
+    }
+
+    // Opens a decoder for one XMA stream of `channels` (1 or 2) at `rate`.
+    // Any thread, once FindCodec has found the codec.
+    AVCodecContext* OpenDecoder(int rate, int channels)
+    {
+        AVCodecContext* decoder = avcodec_alloc_context3(s_codec);
+        decoder->sample_rate = rate;
+        av_channel_layout_default(&decoder->ch_layout, channels);
+        decoder->block_align = PACKET_SIZE;
+        // Output every decoded sample, as the hardware does.
+        decoder->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
+        if (s_codec->id == AV_CODEC_ID_XMA2)
+        {
+            // XMA2WAVEFORMATEX extension: NumStreams = 1, ChannelMask 0.
+            decoder->extradata = static_cast<uint8_t*>(av_mallocz(34 + AV_INPUT_BUFFER_PADDING_SIZE));
+            decoder->extradata_size = 34;
+            decoder->extradata[0] = 1;
+        }
+        else
+        {
+            // XMAWAVEFORMAT: 8-byte header (NumStreams at 4) + one 20-byte
+            // stream entry (Channels at 17).
+            decoder->extradata = static_cast<uint8_t*>(av_mallocz(28 + AV_INPUT_BUFFER_PADDING_SIZE));
+            decoder->extradata_size = 28;
+            decoder->extradata[4] = 1;
+            decoder->extradata[8 + 17] = uint8_t(channels);
+        }
+        if (avcodec_open2(decoder, s_codec, nullptr) < 0)
+        {
+            fprintf(stderr, "[xma] avcodec_open2 failed (%d Hz, %d ch)\n", rate, channels);
+            avcodec_free_context(&decoder);
+        }
+        return decoder;
+    }
+
+    // --- Decoders opened ahead ------------------------------------------------
+    //
+    // The game keeps about 260 voices, each with a context of its own, and a
+    // voice's first sound needs a decoder. Opening one is slow: FFmpeg builds
+    // its transform tables and clears 4 MB (5-11 ms on a Pixel 7 Pro, where a
+    // frame decodes in 0.1 ms). It was done as the sound started, on the
+    // game's mixer thread, which has 5.33 ms for a block: three to six sounds
+    // starting in one block held it for 28-68 ms, and the first minutes of
+    // racing crackled, until every voice had its decoder (Android; a scripted
+    // drag race: 50 silences of 5 ms). So a thread of its own keeps a few of
+    // each kind open, and a sound takes one of those. When none is ready it
+    // opens its own, as before. NFSMW_XMA_SPARES=0: always that.
+    struct Spares
+    {
+        std::vector<AVCodecContext*> ready;
+        bool failed = false;  // it doesn't open: don't try again
+    };
+    std::map<std::pair<int, int>, Spares> s_spares;  // by rate and channels (under s_mutex)
+    std::condition_variable s_sparesWake;
+    bool s_sparesOn = false;  // the thread runs (under s_mutex)
+
+    // How many to keep: up to 6 mono sounds at 48 kHz were seen starting in
+    // one block; of any other kind the game plays a handful in all.
+    size_t SparesWanted(const std::pair<int, int>& kind) { return kind == std::pair(48000, 1) ? 8 : 2; }
+
+    void SparesThread()
+    {
+        SetHostThreadName("nfsmw-xma-open");
+        std::unique_lock lock(s_mutex);
+        while (true)
+        {
+            const auto low = std::find_if(s_spares.begin(), s_spares.end(), [](const auto& s) {
+                return !s.second.failed && s.second.ready.size() < SparesWanted(s.first);
+            });
+            if (low == s_spares.end())
+            {
+                s_sparesWake.wait(lock);
+                continue;
+            }
+            const auto [rate, channels] = low->first;
+            lock.unlock();
+            AVCodecContext* decoder = OpenDecoder(rate, channels);
+            lock.lock();
+            if (decoder)
+                low->second.ready.push_back(decoder);
+            else
+                low->second.failed = true;
+        }
+    }
+
+    // As the game makes its first context (under s_mutex): the kinds it plays
+    // (48 kHz; other rates are added by their first sound).
+    void StartSpares()
+    {
+        const char* v = std::getenv("NFSMW_XMA_SPARES");
+        if ((v && v[0] == '0') || s_silent || !FindCodec())
+            return;
+        s_spares[{ 48000, 1 }];
+        s_spares[{ 48000, 2 }];
+        s_sparesOn = true;
+        std::thread(SparesThread).detach();
+    }
+
+    // One of those, or none (under s_mutex).
+    AVCodecContext* TakeSpare(int rate, int channels)
+    {
+        if (!s_sparesOn)
+            return nullptr;
+        std::vector<AVCodecContext*>& ready = s_spares[{ rate, channels }].ready;
+        AVCodecContext* decoder = nullptr;
+        if (!ready.empty())
+        {
+            decoder = ready.back();
+            ready.pop_back();
+        }
+        s_sparesWake.notify_one();
+        return decoder;
+    }
+
     // A decoder for one XMA stream of `channels` (1 or 2) at `rate`. A new
     // (or flushed) decoder drops its first frame: that frame comes out as silence.
     bool EnsureDecoder(HostState& st, int rate, int channels)
@@ -259,49 +392,14 @@ namespace
         if (st.decoder)
             avcodec_free_context(&st.decoder);
         st.decoderRate = st.decoderChannels = 0;
-        if (!s_codec)
-        {
-            // XMA1 (packet header: 4-bit sequence number) or XMA2 (6-bit
-            // frame count); the frame offset and skip fields are in the same
-            // place, and the synthetic packets below work for both. NFSMW
-            // (2005) uses XMA1; NFSMW_XMA=2 switches.
-            const char* v = std::getenv("NFSMW_XMA");
-            s_codec = avcodec_find_decoder(v && v[0] == '2' ? AV_CODEC_ID_XMA2 : AV_CODEC_ID_XMA1);
-            s_packet = av_packet_alloc();
-            s_frame = av_frame_alloc();
-            if (!s_codec)
-            {
-                fprintf(stderr, "[xma] FFmpeg has no XMA decoder\n");
-                return false;
-            }
-        }
-        st.decoder = avcodec_alloc_context3(s_codec);
-        st.decoder->sample_rate = rate;
-        av_channel_layout_default(&st.decoder->ch_layout, channels);
-        st.decoder->block_align = PACKET_SIZE;
-        // Output every decoded sample, as the hardware does.
-        st.decoder->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
-        if (s_codec->id == AV_CODEC_ID_XMA2)
-        {
-            // XMA2WAVEFORMATEX extension: NumStreams = 1, ChannelMask 0.
-            st.decoder->extradata = static_cast<uint8_t*>(av_mallocz(34 + AV_INPUT_BUFFER_PADDING_SIZE));
-            st.decoder->extradata_size = 34;
-            st.decoder->extradata[0] = 1;
-        }
-        else
-        {
-            // XMAWAVEFORMAT: 8-byte header (NumStreams at 4) + one 20-byte
-            // stream entry (Channels at 17).
-            st.decoder->extradata = static_cast<uint8_t*>(av_mallocz(28 + AV_INPUT_BUFFER_PADDING_SIZE));
-            st.decoder->extradata_size = 28;
-            st.decoder->extradata[4] = 1;
-            st.decoder->extradata[8 + 17] = uint8_t(channels);
-        }
-        if (avcodec_open2(st.decoder, s_codec, nullptr) < 0)
-        {
-            fprintf(stderr, "[xma] avcodec_open2 failed (%d Hz, %d ch)\n", rate, channels);
-            avcodec_free_context(&st.decoder);
+        if (!FindCodec())
             return false;
+        s_stats.opened++;
+        if (!(st.decoder = TakeSpare(rate, channels)))
+        {
+            s_stats.openedLate++;
+            if (!(st.decoder = OpenDecoder(rate, channels)))
+                return false;
         }
         st.decoderRate = rate;
         st.decoderChannels = channels;
@@ -759,12 +857,13 @@ namespace
         }
         fprintf(stderr, "[xma] stats: %llu frames (%llu silent, %llu skipped), %llu loops, %llu ring-full, %llu starved (%llu undone), %llu split-frame waits | "
             "contexts: %u allocated, %u with input, %u output valid, %u unread | calls: %u create %u release %u init %u enable %u disable "
-            "%u input-valid %u output-valid %u block %u seek %u loop\n",
+            "%u input-valid %u output-valid %u block %u seek %u loop | decoders: %u new, %u of them opened as the sound started\n",
             (unsigned long long)s_stats.frames, (unsigned long long)s_stats.silentFrames, (unsigned long long)s_stats.skipped,
             (unsigned long long)s_stats.loops, (unsigned long long)s_stats.ringFull, (unsigned long long)s_stats.starved,
             (unsigned long long)s_stats.unstarved, (unsigned long long)s_stats.stalls,
             allocated, withInput, outValid, outPending, s_stats.creates, s_stats.releases, s_stats.inits, s_stats.enables,
-            s_stats.disables, s_stats.inputValid, s_stats.outputValid, s_stats.blockWhileInUse, s_stats.seeks, s_stats.loopData);
+            s_stats.disables, s_stats.inputValid, s_stats.outputValid, s_stats.blockWhileInUse, s_stats.seeks, s_stats.loopData,
+            s_stats.opened, s_stats.openedLate);
         s_stats = {};
     }
 
@@ -838,6 +937,7 @@ uint32_t XMACreateContext(be<uint32_t>* contextOut)
             vmem::X_MEM_RESERVE | vmem::X_MEM_COMMIT, 0x04, true);
         if (s_contextArray == 0)
             return STATUS_NO_MEMORY;
+        StartSpares();
     }
     for (uint32_t i = 0; i < CONTEXT_COUNT; i++)
     {

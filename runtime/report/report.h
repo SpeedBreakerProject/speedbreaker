@@ -26,8 +26,8 @@
 //     logs/hang-<session>-<n>.txt once per episode: every runtime thread's
 //     stack, the command processor's last packets, the recent log.
 //   - Bug reports (bug_report.cpp): one .zip on the Desktop (else the user
-//     data folder; on iOS the Documents folder the Files app shows) with all
-//     of that, settings.toml and a screenshot. Home-folder paths in it read
+//     data folder; on iOS the Documents folder the Files app shows; on
+//     Android the shared Downloads folder) with all of that, settings.toml and a screenshot. Home-folder paths in it read
 //     "~" (Windows: the user's folder reads "%USERPROFILE%").
 #pragma once
 #include <atomic>
@@ -192,7 +192,8 @@ namespace report
     void SaveBugReport();
     BugReportState GetBugReportState();
     // "Saved to ~/Desktop/speedbreaker-bug-report-v0.1.0-....zip" (on iOS,
-    // "Saved to the Files app, SpeedBreaker folder: ..."), or why it failed.
+    // "Saved to the Files app, SpeedBreaker folder: ..."; on Android, "Saved
+    // to your Downloads folder: ..."), or why it failed.
     std::string BugReportMessage();
 
     // HOME (and its real path) as "~", for text that leaves the machine.

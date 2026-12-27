@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SpeedBreaker for Android. GPL-3.0-or-later.
+     Built without Gradle by scripts/android/build_apk.sh: aapt2 links this
+     manifest; SDL3's Java activity (from SDL's own source) plus
+     SpeedBreakerActivity are compiled with javac and d8. The script sets the
+     package (the release's io.github.speedbreakerproject.speedbreaker, or a
+     test build's local.speedbreaker.android.test), the label, the version,
+     and debuggable for a test build only (aapt2 link's debug mode). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.speedbreakerproject.speedbreaker"
+    android:installLocation="internalOnly">
+
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36" />
+
+    <!-- The renderer is Vulkan 1.2 (video/presenter.cpp). -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x402000" android:required="true" />
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <!-- Rumble on pads (SDL's haptics). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Android backs nothing up (allowBackup false): saves, settings and the
+         installed game (about 7 GB) live only in the app's own storage, so
+         uninstalling offers to keep them (hasFragileUserData, Android 10 and
+         later), for a reinstall of the same package and signing key. -->
+    <application android:label="SpeedBreaker"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@style/AppTheme"
+        android:allowBackup="false"
+        android:hasFragileUserData="true"
+        android:extractNativeLibs="false"
+        android:isGame="true"
+        android:appCategory="game"
+        android:largeHeap="true"
+        android:hardwareAccelerated="true"
+        android:enableOnBackInvokedCallback="false">
+        <activity android:name="local.speedbreaker.android.SpeedBreakerActivity"
+            android:label="SpeedBreaker"
+            android:alwaysRetainTaskState="true"
+            android:launchMode="singleInstance"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:preferMinimalPostProcessing="true"
+            android:resizeableActivity="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

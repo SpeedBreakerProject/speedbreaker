@@ -94,7 +94,7 @@ namespace
                 s_lastPruneMs = ms;
             }
             History& h = s_cars[info];
-            // SPIKE (v017-hfr-spike): the in-between picture (game/hfr.cpp) draws a blended pose at the frame's
+            // SPIKE (the 120 fps study): the in-between picture (game/hfr.cpp) draws a blended pose at the frame's
             // game time; only the real picture's pose goes into the history (the ring itself is put back).
             if (!hfr::InBetween())
                 h.Add(ms, now);

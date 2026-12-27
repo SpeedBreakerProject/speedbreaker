@@ -43,7 +43,9 @@ namespace ui
 
         // Line `i` of the note, wrapped where it may break (version::WrapNote:
         // a path, a number or a range and its unit, a word and its issue number
-        // or its short parenthesis stay together: version::KeepTogether).
+        // or its short parenthesis, a menu path ("Settings > Controls >
+        // Controller"), a name and its number ("Frame Rate 60") stay together:
+        // version::KeepTogether).
         void DrawLine(Note& note, size_t i)
         {
             const float width = ImGui::CalcWrapWidthForPos(ImGui::GetCursorScreenPos(), 0.0f);

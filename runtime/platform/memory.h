@@ -15,7 +15,7 @@ namespace platform
     // 0xA0000000) committed private memory, and the three physical windows
     // 0xA, 0xC and 0xE, each a full 512 MB view of one pagefile-backed
     // section, so they alias. A view must fill its placeholder exactly (the
-    // P0 probe: offset 0x1000 or a view 4 KB short both fail), so the 0xE
+    // Windows port's first probe: offset 0x1000 or a view 4 KB short both fail), so the 0xE
     // window is unshifted, as on Apple (Memory::eWindowShift 0). Page 0 is
     // left inaccessible (null guest pointers fault). About 3 GB of commit:
     // 2.5 GB private plus the 512 MB section. nullptr when it fails (logged).

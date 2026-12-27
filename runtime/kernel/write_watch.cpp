@@ -798,7 +798,7 @@ namespace writewatch
             {
                 static std::atomic<uint32_t> logged{ 0 };
 #ifdef _WIN32
-                struct { const char* dli_sname = nullptr; } dl;  // host names on Windows: DbgHelp (PLAN.md P3)
+                struct { const char* dli_sname = nullptr; } dl;  // no host name here on Windows (DbgHelp names them in crash reports)
 #else
                 Dl_info dl{};
                 dladdr(t_faultPc, &dl);

@@ -221,4 +221,50 @@ namespace video
         }
         return line;
     }
+
+    // Why the game can't start its graphics here, for a message to the
+    // player. Android only (main.cpp): an app has no terminal and its log is
+    // out of reach, so without one it would just close. (Windows' download
+    // has a box with words of its own; elsewhere the "[video]" lines say it.)
+    struct GpuProblem
+    {
+        std::string name;                // the GPU: "Mali-G720-Immortalis MC12" ("": none found, or not reached)
+        std::string driver;              // "Vulkan 1.3.278, driver ARM proprietary v1.r44p1" ("": not known)
+        std::vector<std::string> lacks;  // every device extension the game needs that this GPU's driver doesn't have
+        std::string failed;              // the step that failed, when it isn't that: "vkCreateDevice: -7"
+    };
+
+    struct GpuProblemText
+    {
+        std::string title;
+        std::string text;
+    };
+
+    // `app`: this version ("v0.2.9 (fae4bd1)"); `system`: "Android 15, <maker
+    // and model>". Both go into the details, so that a screenshot of the
+    // message is a whole report.
+    inline GpuProblemText DescribeGpuProblem(const GpuProblem& problem, const std::string& app, const std::string& system)
+    {
+        GpuProblemText out;
+        out.title = problem.lacks.empty() ? "SpeedBreaker couldn't start its graphics" : "This device's graphics can't run SpeedBreaker";
+        out.text = problem.lacks.empty()
+            ? "It needs a phone or tablet with Vulkan 1.2 or newer and a recent graphics driver. A system update may bring a newer "
+              "driver: check for one, then try again."
+            : "The game needs graphics features that this device's driver doesn't have. A system update may bring a newer driver: "
+              "check for one, then try again.";
+        out.text += "\n\nIf you report this, please add a screenshot of this message.\n\n";
+        std::string details = problem.name.empty() ? "no graphics device" : problem.name;
+        if (!problem.driver.empty())
+            details += ", " + problem.driver;
+        if (!problem.lacks.empty())
+        {
+            details += "; missing: ";
+            for (size_t i = 0; i < problem.lacks.size(); i++)
+                details += (i ? ", " : "") + problem.lacks[i];
+        }
+        else if (!problem.failed.empty())
+            details += "; " + problem.failed;
+        out.text += "Details: " + details + ". SpeedBreaker " + app + (system.empty() ? std::string() : ", " + system) + ".";
+        return out;
+    }
 }

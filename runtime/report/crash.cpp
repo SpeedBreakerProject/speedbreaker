@@ -43,7 +43,11 @@
 #ifndef _WIN32
 #include <cxxabi.h>
 #include <dlfcn.h>
+#if defined(__ANDROID__)
+#include <report/backtrace_compat.h>
+#else
 #include <execinfo.h>
+#endif
 #endif
 #include <fcntl.h>
 #include <fstream>

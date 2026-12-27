@@ -179,6 +179,10 @@ namespace settings
         // Game (the [game] table)
         GameLanguage,  // game/language.cpp: the game's language, game::language's ids (English = 0)
         BlackEdition,  // game/black_edition.h: the disc's Black Edition content (GitHub #100); at launch
+        // How much of the AI's catch-up the races keep (game/catch_up.h): 1 the
+        // game's own weights, 0.5 half of the help and the lift. Live: read
+        // where the weight is used.
+        CatchUp,
         Count
     };
     constexpr size_t kCount = size_t(Id::Count);
@@ -301,6 +305,11 @@ namespace settings
 
     // The option table, in Id order.
     std::span<const Option> Options();
+    // Every option, in the order the settings menu shows a page's rows: Id
+    // order, except that Internal Resolution heads the Graphics page (the
+    // setting players look for first there). The menu's order only: the
+    // file keeps Id order (Save), with the same keys.
+    std::span<const Id> MenuOrder();
     const Option& Info(Id id);
     const Option* Find(std::string_view table, std::string_view key);
     const char* CategoryName(Category category);
@@ -460,4 +469,10 @@ namespace settings
     // RecordRefreshNotice does; any thread.
     bool RumbleNoteShown();
     bool RecordRumbleNote();
+
+    // The hint for opening the settings (ui/menu_hint.h) was closed, or the
+    // settings were opened: [app] menu_hint in settings.toml. Record sets
+    // it, in memory and in the file, as RecordRefreshNotice does; any thread.
+    bool MenuHintRecorded();
+    bool RecordMenuHint();
 }

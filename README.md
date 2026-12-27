@@ -138,8 +138,8 @@ belongs to its owners.</sub>
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.8-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
-| **Android** | Coming soon | |
+| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.9-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. Other phones haven't been tested yet: [reports welcome](#reporting-a-bug). |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
 [latest release page][releases]. To check a download, put its `.sha256` file next to it and run
@@ -177,6 +177,9 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 - **iPhone and iPad:** iOS or iPadOS 17 or later, on an A15-class chip or newer (iPhone 13 and
   later, M-series iPads), and a controller or keyboard. Devices with less memory than the tested
   ones are untested.
+- **Android (beta):** Android 10 or later on a 64-bit (arm64) phone or tablet with Vulkan 1.2
+  graphics, and a controller: the game itself doesn't use touch. Tested only on a Pixel 7 Pro
+  (12 GB of memory, Android 17); phones with less memory are untested.
 
 ## Quick start
 
@@ -185,7 +188,7 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
    the extracted disc files. No title update is needed. SpeedBreaker doesn't provide game files
    or disc images, or link to them.
 2. **Get SpeedBreaker.** [Download it](#download) for Steam Deck, Steam Machine and Steam Frame
-   (SteamOS), Linux, Mac or Windows (beta). On iPhone and iPad you sideload the experimental IPA or build it
+   (SteamOS), Linux, Mac, Windows (beta) or Android (beta). On iPhone and iPad you sideload the experimental IPA or build it
    yourself. Then follow the
    [setup for your platform](#setup-by-platform).
 3. **Start it and install.** On first run, SpeedBreaker looks for your disc image, checks that
@@ -196,13 +199,14 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 4. **Race.** Your saves and settings are kept apart from the game, so they stay when you
    [update SpeedBreaker](#how-to-update) or reinstall the game. The settings open with **F1**, **Back + Start** on a
-   controller, or a **three-finger tap** on iPhone and iPad.
+   controller, or a **three-finger tap** on iPhone, iPad and Android.
 
 ### How to update
 
 - **Mac:** drag the new SpeedBreaker into Applications, choose **Replace**, then allow it once more with **Open Anyway** (see [Mac setup](#mac)).
 - **Steam Deck, Steam Machine, Steam Frame and Linux:** unpack the new download over the old folder (`~/Games/SpeedBreaker`); your Steam shortcut keeps working.
 - **Windows (beta):** extract the new zip into a new folder, run it from there, then delete the old folder.
+- **Android (beta):** install the new APK over the old one. The Android beta doesn't check for updates itself.
 - **Everywhere:** your saves, settings and the installed game are kept, and no disc image is needed. SpeedBreaker says when there's a new release as it starts (Settings > Advanced > **Check for Updates at Startup**; **Check for Updates** asks by hand), and so does GitHub's **Watch > Custom > Releases**.
 
 ## Setup by platform
@@ -326,7 +330,7 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
 Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
-Download `SpeedBreaker-0.2.8-windows-x64-beta.zip` from the [Releases page][all-releases],
+Download `SpeedBreaker-0.2.9-windows-x64-beta.zip` from the [Releases page][all-releases],
 right-click it, choose **Extract All**, and double-click
 `SpeedBreaker.exe` in the extracted folder (not inside the zip). SpeedBreaker isn't signed, so
 Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
@@ -400,6 +404,40 @@ Once SpeedBreaker is on your device:
 a Backbone). SpeedBreaker runs in landscape, full screen. If you switch away, the game freezes,
 and it resumes exactly where it stopped. If 60 fps isn't steady on your iPhone, set Display >
 Frame Rate to 30 fps or Auto.
+
+### Android (beta)
+
+The Android version is a **beta**: it has been tested on one phone, a Pixel 7 Pro (Android 17).
+It aims for 60 fps. A phone that can't keep up runs it at a lower frame rate, at the game's normal
+speed: on the Pixel 7 Pro, about 45 fps at first and about 30 once the phone is hot. Newer phones are
+expected to get closer to 60, but none has been tested yet, nor any phone with Snapdragon (Adreno),
+Exynos (Xclipse) or Tensor G5 (PowerVR) graphics. Please [report](#reporting-a-bug) how it runs, with
+"Android beta" and your phone's model in the issue's title.
+
+1. **Install the app.** On your phone, download [`SpeedBreaker-android-arm64.apk`][dl-android] and
+   open it. The first time, Android asks you to allow installs from your browser or Files app.
+   Some phones ask for more steps to install apps from outside an app store.
+2. **Install the game.** Put your disc image (the USA or the European (PAL) Spanish disc) on the
+   phone, in Downloads for example, or on an SD card or USB drive. Open SpeedBreaker, choose
+   **Browse for image...** and pick it in Android's file picker. The game goes into the app's own
+   storage (about 7.2 GB); afterwards you can delete the disc image. An image on a cloud drive may
+   have to be copied onto the phone first.
+3. **Connect a controller.** The game itself doesn't use touch. Pair a Bluetooth controller, such
+   as an Xbox or PlayStation one, or use a USB-C controller such as a Backbone. So far, a
+   Backbone Pro is the one tested.
+
+**Settings:** tap with **three fingers**, or press Back + Start on the controller. SpeedBreaker
+runs in landscape, full screen. If 60 fps isn't steady on your phone, set Display > Frame Rate to
+30 fps or Auto. **Updates:** install the new APK over the old one; your saves, settings and the
+installed game are kept. The Android beta doesn't check for updates itself: GitHub's **Watch >
+Custom > Releases** tells you when there's a new release. **Uninstalling deletes the installed
+game and your saves**, unless you keep the app's data when Android asks, and Android doesn't back
+them up.
+
+**Switches:** an Android app has no command line, so SpeedBreaker reads `KEY=VALUE` lines from
+`env.txt` in `Android/data/io.github.speedbreakerproject.speedbreaker/files/` as it starts: the
+switches the other versions take as environment variables. Use only the ones an issue asks you
+for, and delete the file to go back to normal.
 
 ## Controls
 
@@ -500,16 +538,17 @@ then Yes, puts it back.
 
 | Option | Choices | Default |
 |---|---|---|
+| Internal Resolution | Auto / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone and iPad, and on Windows and Linux with an Intel integrated GPU, Auto always picks 1x. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
 | Anti-Aliasing | On / Off | On |
 | Upscaling | Bicubic / Bilinear / FSR 1 | Bicubic. FSR 1 (AMD FidelityFX Super Resolution 1) keeps curves, wires and diagonals smooth when the picture is enlarged a lot, such as 1x on a 1440p or 4K screen; it is used only when the picture is enlarged, costs a little more GPU time, and makes foliage look slightly painted. Not on iPhone and iPad. |
 | Sharpening | 0.00 to 1.00 | 0.30 (0 turns it off). With FSR 1, the share of its sharpening pass's full strength. |
 | Anisotropic Filtering | Auto / Off / 2x / 4x / 8x / 16x / Original | Auto: 16x on dedicated graphics cards and M-series iPads, and on a Mac at 1x Internal Resolution; 4x elsewhere. Original uses each texture's own setting, as on the 360. |
 | Mipmaps | On / Off | On, so distant textures don't shimmer |
-| Internal Resolution | Auto / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone and iPad, and on Windows and Linux with an Intel integrated GPU, Auto always picks 1x. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
 | Shadow Resolution | Auto / 1x / 1.5x / 2x | Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x; always 1x on Steam Deck and Steam Frame. Auto shows the shadow map size it picked, for example "Auto (3200x3200)", or "Auto (3600x1600)" on a Mac. 1x (1600x1600) is the Xbox 360's map size, now spread over the whole picture so shadows reach its sides (a little softer than on the 360). 1.5x and 2x draw the sun's shadow map larger for sharper shadow edges, at more GPU time and memory. A 1x saved by an earlier version becomes Auto once, after the update. |
 | Shadow Edges | Auto / Smooth / Classic | Auto: Smooth everywhere except the Steam Deck. Smooth softens the stair steps along the edges of car, building and pole shadows; Classic keeps the edges as the Xbox 360 drew them. On the Steam Deck, Auto is Classic because the busiest city scenes would otherwise drop an occasional frame; you can still choose Smooth there. The change takes effect at once, without a restart. |
 | Sharper UI | On / Off | On. Above 1x Internal Resolution, the menus' and the HUD's text, icons and panels are enlarged with a sharper filter instead of a blur, so they look crisper on 1440p and 4K screens. Where the finished picture is then enlarged to the screen by an uneven factor (for example 1440p to 4K), the UI's pixels also take FSR 1's edge-aware upscale and skip the anti-aliasing pass. The art, layout and colors are the game's own; at 1x on a 16:9 screen it changes nothing. |
 | Movie Upscaling | Original / Sharper | Sharper: the game's 720p movies (the intro and the cutscenes) are enlarged with a sharper, edge-aware filter: FSR 1's upscale where the movie reaches the screen at 1x, the same filter as Sharper UI above 1x, and a Lanczos filter on iPhone and iPad at 1x. Original keeps the movies as before. |
+| Motion Blur | Original / Off | Original. Off removes the game's blur at speed and while boosting; nothing else changes. |
 
 **Game:** Language (English): French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish or
 Finnish switch the menus and the race text (European languages show km/h) the next time the game
@@ -519,7 +558,9 @@ The line under the row says what your installed files give the language you choo
 iPhone and iPad. Black Edition (Off; on iPhone and iPad too) turns on the Black Edition content the
 original disc already holds, with no mod: ten more bonus cars, a circuit, two sprints and the Black
 Edition Challenge. It takes effect the next time the game starts. A save made with it on still
-loads with it off; that content is hidden again.
+loads with it off; that content is hidden again. **Catch Up** (100%): how much the AI catches up.
+100% is the game's own; 50% weakens it. It changes at once. `catch_up` in `settings.toml`'s
+`[game]` table; `NFSMW_CATCHUP` sets it for one run.
 
 **Audio:** Master Volume (100%), Mute (Off), Mute in Background (Off), which silences the
 game while its window isn't in front, and 7.1 Speakers (Off). The game's sound is 5.1, so on a
@@ -728,8 +769,9 @@ SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
 1. Open the settings, go to **Advanced**, and choose **Save Bug Report**.
 2. A notice says where the zip file went: your **Desktop** (on SteamOS, pick it up in Desktop
    Mode, or in the Desktop app on a Steam Frame), the **SpeedBreaker** folder in the Files app on
-   iPhone and iPad, or the data folder above when there is no Desktop. Its name says which
-   version you were running, for example `speedbreaker-bug-report-v0.2.8-<date>_<time>.zip`.
+   iPhone and iPad, your **Downloads** folder on Android (Files app > Downloads), or the data folder
+   above when there is no Desktop. Its name says which version you were running, for example
+   `speedbreaker-bug-report-v0.2.9-<date>_<time>.zip`.
 3. Open an [issue][issues], attach the zip, and say what you were doing, what you expected, what
    happened, and roughly how long into the session it happened.
 
@@ -754,11 +796,13 @@ pull requests are handled.
   Deck, where busy scenes can't keep up and it would ghost.
 - **Steering wheels are experimental:** the steering feel is still being tuned; see
   [Settings](#settings).
+- **Android (beta):** tested on one phone, a Pixel 7 Pro; other graphics chips may show problems
+  we haven't seen. A save can't be brought in on Android: its save folder is inside the app.
 
 ## What's next
 
 - **Windows:** in [beta](#windows-beta) now; a full release once it has run on more PCs.
-- **Android:** coming soon.
+- **Android:** in [beta](#android-beta) now.
 
 **One more thing… SpeedBreaker: Carbon, coming soon.** It's planned, not available yet.
 
@@ -889,6 +933,15 @@ shasum -a 256 game/files-pal-de/default.xex
 # must print 23ece29d18724ea28971d52f936964d127148bd2359ff24795da7442b9069bf4
 tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-de/nfsmw.toml tools/XenonRecomp/XenonUtils/ppc_context.h
 python3 scripts/region_ppc.py ppc-pal-de pal_de
+
+# Optional, for the UK (PAL, English) disc too, the same way (ppc-pal-uk/; without it the build
+# refuses that disc). docs/REGION_PAL_UK.md says how its tables were made and what was tested.
+mkdir -p game/files-pal-uk ppc-pal-uk
+tools/extract-xiso/build/extract-xiso -d game/files-pal-uk -x /path/to/your-uk-backup.iso
+shasum -a 256 game/files-pal-uk/default.xex
+# must print e2ea2ff11bf84cb30430d824d7bfe699a3acf3e7400d21b9a7c938e3d7a10474
+tools/XenonRecomp/build/XenonRecomp/XenonRecomp config/pal-uk/nfsmw.toml tools/XenonRecomp/XenonUtils/ppc_context.h
+python3 scripts/region_ppc.py ppc-pal-uk pal_uk
 ```
 
 #### 3. Build
@@ -1011,7 +1064,7 @@ Runtime Library Exception); the Steam Frame download uses the system's. Full lic
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [LICENSES/](LICENSES/), and every download
 carries them too: in `licenses/` in the SteamOS downloads, in
 `SpeedBreaker.app/Contents/Resources/licenses` in the Mac app, with each bundled library's own
-license, and in `SpeedBreaker.app/licenses` in the iPhone and iPad IPA. The source code of the LGPL and GPL parts in the downloads (FFmpeg, libmspack, and the
+license, and in `SpeedBreaker.app/licenses` in the iPhone and iPad IPA, and in `assets/licenses/` in the Android APK. The source code of the LGPL and GPL parts in the downloads (FFmpeg, libmspack, and the
 x86-64 download's glibc and GCC runtime) is published next to the downloads of each release, as
 `SpeedBreaker-<version>-third-party-source.tar.xz`.
 
@@ -1052,4 +1105,5 @@ Public License.
 [dl-steamos-x86_64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-x86_64.tar.xz
 [dl-steamos-arm64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-arm64.tar.xz
 [dl-macos]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-macos.dmg
+[dl-android]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-android-arm64.apk
 [issues]: https://github.com/SpeedBreakerProject/speedbreaker/issues

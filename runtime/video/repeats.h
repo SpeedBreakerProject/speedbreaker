@@ -15,7 +15,7 @@
 //   240 Hz    4 (16.7), 3 or 5 with jitter   the 5s (20.8 ms)
 //   G-SYNC    ~16.7 ms, as delivered         frames half a refresh late (3.5 ms at 144)
 //
-// The Windows port's work notes (144HZ-NOTE.md) have the model behind it.
+// The model behind it: the runtime's own RefreshFit and VblankLock in the display model of tests/vblank_lock_sim.cpp.
 // Header only: tests/repeats_test.cpp checks it.
 #pragma once
 #include <cmath>

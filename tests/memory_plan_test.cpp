@@ -242,6 +242,11 @@ static void Intel()
 {
     printf("Intel:\n");
     CHECK(ImportRefusal(6) != nullptr, "ANV (VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) imports");
+#ifdef __ANDROID__
+    CHECK(ImportRefusal(9) != nullptr, "Mali (VK_DRIVER_ID_ARM_PROPRIETARY) imports on Android");
+#else
+    CHECK(ImportRefusal(9) == nullptr, "Mali (VK_DRIVER_ID_ARM_PROPRIETARY) refused outside Android");
+#endif
     for (uint32_t driver : { 0u, 1u, 3u, 4u, 5u, 13u, 14u })  // unknown, AMD Windows, RADV, NVIDIA, Intel Windows, llvmpipe, MoltenVK
         CHECK(ImportRefusal(driver) == nullptr, "driver %u refused", driver);
     Memory m = AnvArrowLake();
@@ -263,7 +268,7 @@ static void Intel()
 // Windows: the tester kits' machines. Intel's Windows driver (5) is not
 // ANV (6): it imports, as the ThinkPad does. NVIDIA's (4) without resizable
 // BAR: import first, then the copy in system memory (memory_plan.h,
-// "Windows"); kit 1 put the copy in the 256 MB window and quit.
+// "Windows"); the first Windows test build put the copy in the 256 MB window and quit.
 static void Windows()
 {
     printf("Windows:\n");

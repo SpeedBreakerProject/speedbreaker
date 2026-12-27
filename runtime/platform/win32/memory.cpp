@@ -4,7 +4,7 @@
 // kernelbase.dll by GetProcAddress, not onecore.lib: no umbrella import
 // library mixed with kernel32.lib, and older Windows fails here with a
 // message instead of refusing to start. Everything here was tried on the
-// target laptop first (laptop.md, P0 probe item b).
+// target laptop first (the port's first probe).
 #include <platform/memory.h>
 #include <platform/os.h>
 

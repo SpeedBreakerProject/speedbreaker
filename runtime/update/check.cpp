@@ -1490,6 +1490,8 @@ namespace update
         d.platform = Platform::MacOS;
 #elif defined(_WIN32)
         d.platform = Platform::Windows;
+#elif defined(__ANDROID__)  // (before __linux__, which Android defines too)
+        d.platform = Platform::Android;
 #elif defined(__linux__)
         d.platform = Platform::Linux;
 #endif
@@ -1528,10 +1530,16 @@ namespace update
             if (!windowsBeta)
                 return { std::format("{}-{}-ios.ipa", prefix, version) };
             break;
+        case Platform::Android:  // no check there yet (CheckOffered)
         case Platform::Other:
             break;
         }
         return {};
+    }
+
+    bool CheckOffered(const Device& device)
+    {
+        return device.platform != Platform::Android;
     }
 
     std::string UpdateListName(const Device& device)

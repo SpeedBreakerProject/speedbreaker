@@ -14,6 +14,10 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
+#ifdef __ANDROID__
+#include <linux/memfd.h>
+#include <sys/syscall.h>
+#endif
 
 bool Memory::MapPhysicalMirrors()
 {
@@ -32,6 +36,16 @@ bool Memory::MapPhysicalMirrors()
         return false;
     }
     bool ok = true;
+#elif defined(__ANDROID__)
+    // Bionic has no shm_open (no /dev/shm): an anonymous memfd (Linux 3.17;
+    // libc's memfd_create wrapper is API 30, the syscall works from API 29).
+    int fd = int(syscall(__NR_memfd_create, "speedbreaker-physical", MFD_CLOEXEC));
+    if (fd < 0)
+    {
+        failedError = errno;
+        perror("[memory] memfd_create");
+        return false;
+    }
 #else
     char name[64];
     snprintf(name, sizeof(name), "/speedbreaker-%d", int(getpid()));
@@ -43,6 +57,8 @@ bool Memory::MapPhysicalMirrors()
         return false;
     }
     shm_unlink(name);  // the mappings keep it alive
+#endif
+#ifndef __APPLE__
     bool ok = ftruncate(fd, PHYSICAL_SIZE) == 0;
     if (!ok)
         failedError = errno;

@@ -3,11 +3,11 @@
 // The efficiency changes of item #71 (iPhone heat and power): ways of waiting
 // that cost less CPU and fewer wake-ups for the same frames, each with a
 // switch so it can be measured against the old way and turned off:
-//   - kCpSpin: on iOS, and on Linux (not Android), the command processor
+//   - kCpSpin: on iOS, Linux and Android, the command processor
 //     polls for new work with yields for 0.5 ms, not 2 ms, after its last
 //     work and at the start of a WAIT_REG_MEM before it backs off to 100 us
-//     sleeps (macOS has had 0.5 ms since v0.2.2; on Android and Windows
-//     nothing changes). NFSMW_CP_IDLE_SPIN_US still sets it outright on any
+//     sleeps (macOS has had 0.5 ms since v0.2.2; on Windows nothing
+//     changes). NFSMW_CP_IDLE_SPIN_US still sets it outright on any
 //     platform.
 //   - kGpuWait: D3D's GPU busy-waits (sub_825A5B20's hook) past their 20 us
 //     of spin wait for the command processor's next step (a write made
@@ -59,8 +59,8 @@
 // (macOS and iOS); cpspin and lateguard on a Steam Deck, where gpuwait and
 // sleep0 cost frames (#71); cpspin, sleep0 and lateguard
 // on the Steam Machine, where gpuwait cost frames and saved no CPU
-// (#71); elsewhere (the Steam Frame, other Linux, Android,
-// Windows) each waits as before unless named.
+// (#71); Android by its own row (cpu/efficiency_android.h); elsewhere
+// (the Steam Frame, other Linux, Windows) each waits as before unless named.
 // NFSMW_EFFICIENCY=0 turns them all off (each waits the old way: the "base"
 // of the measurements); NFSMW_EFFICIENCY=<names> turns on only those
 // ("cpspin,gpuwait,sleep0,lateguard,cpsync,d3dsync,regmemsync,yieldsync",

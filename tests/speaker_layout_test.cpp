@@ -3,7 +3,9 @@
 // speaker_layout_test: Settings > Audio > 7.1 Speakers (apu/speaker_layout.h,
 // GitHub issue #91), what the game's 5.1 frame is written as for SDL.
 //   1. The layout: 7.1 only with the setting on and an 8-channel device;
-//      5.1 for stereo, 5.1, 6.1, no device, and whenever the setting is off.
+//      stereo (mixed down here, apu/stereo_downmix.h) for a 1- or 2-channel
+//      device, on or off; 5.1 for 5.1, 6.1, no device, and an 8-channel
+//      device with the setting off.
 //   2. Off (Game51), the frame is bit for bit what audio.cpp's loop wrote
 //      up to v0.2.4 (a copy of it here), for every kind of float: noise,
 //      NaN, infinities, denormals, -0.
@@ -13,6 +15,9 @@
 //      both pairs and kSurroundShare of the input.
 //   4. The trim keeps the surrounds' total power: 2 x share^2 = 1 (-3 dB).
 //   5. Silence stays silence, and the frame sizes are 6 and 8 channels.
+//   6. Stereo starts from the same 5.1 frame: InterleaveFrame writes it bit
+//      for bit as the old loop did (and Game51 does), nothing past 6
+//      channels; the stream takes 2.
 // Build by hand: c++ -std=c++20 -O2 -I runtime tests/speaker_layout_test.cpp -o /tmp/speaker_layout_test
 #include <apu/speaker_layout.h>
 
@@ -111,15 +116,23 @@ namespace
         using apu::SpeakerLayout;
         for (int channels : { -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16 })
         {
-            Check(apu::SpeakerLayoutFor(false, channels) == SpeakerLayout::Game51,
-                "off: 5.1 for a " + std::to_string(channels) + "-channel device");
-            Check(apu::SpeakerLayoutFor(true, channels) == (channels == 8 ? SpeakerLayout::Wide71 : SpeakerLayout::Game51),
-                "on: 7.1 only for an 8-channel device (" + std::to_string(channels) + ")");
+            const bool stereo = channels == 1 || channels == 2;
+            const SpeakerLayout other = stereo ? SpeakerLayout::Stereo : SpeakerLayout::Game51;
+            Check(apu::SpeakerLayoutFor(false, channels) == other,
+                std::string("off: ") + (stereo ? "stereo" : "5.1") + " for a " + std::to_string(channels) + "-channel device");
+            Check(apu::SpeakerLayoutFor(true, channels) == (channels == 8 ? SpeakerLayout::Wide71 : other),
+                "on: 7.1 only for an 8-channel device, stereo for 1 or 2 (" + std::to_string(channels) + ")");
         }
-        Check(apu::ChannelsOf(SpeakerLayout::Game51) == 6 && apu::ChannelsOf(SpeakerLayout::Wide71) == 8, "6 and 8 channels");
+        Check(apu::ChannelsOf(SpeakerLayout::Game51) == 6 && apu::ChannelsOf(SpeakerLayout::Wide71) == 8 &&
+                  apu::ChannelsOf(SpeakerLayout::Stereo) == 2, "6, 8 and 2 channels");
         Check(apu::kGameChannels == 6 && apu::kMaxChannels == 8, "the game's 6, at most 8");
         Check(std::string(apu::SpeakerLayoutName(SpeakerLayout::Game51)) == "5.1" &&
-                  std::string(apu::SpeakerLayoutName(SpeakerLayout::Wide71)) == "7.1", "the names the log uses");
+                  std::string(apu::SpeakerLayoutName(SpeakerLayout::Wide71)) == "7.1" &&
+                  std::string(apu::SpeakerLayoutName(SpeakerLayout::Stereo)) == "stereo", "the names the log uses");
+        Check(apu::InterleavedLayout(SpeakerLayout::Game51) == SpeakerLayout::Game51 &&
+                  apu::InterleavedLayout(SpeakerLayout::Wide71) == SpeakerLayout::Wide71 &&
+                  apu::InterleavedLayout(SpeakerLayout::Stereo) == SpeakerLayout::Game51,
+            "the frame written: stereo starts from the 5.1, the others as they are");
     }
 
     void OffIsAsBefore()
@@ -195,6 +208,26 @@ namespace
         Check(db > -3.02 && db < -3.00, "the trim is -3 dB per pair (" + std::to_string(db) + ")");
     }
 
+    void StereoStartsFrom51()
+    {
+        for (uint32_t seed = 1; seed <= 200; seed++)
+        {
+            const std::vector<uint32_t> in = Frame(Patterns(seed));
+            std::vector<float> before(kSamples * 6), game51(kSamples * 6),
+                now(kSamples * apu::kMaxChannels, FromBits(0xDEADBEEFu));
+            OldLoop(in.data(), before.data());
+            apu::InterleaveFrame(in.data(), kSamples, apu::SpeakerLayout::Game51, game51.data());
+            apu::InterleaveFrame(in.data(), kSamples, apu::SpeakerLayout::Stereo, now.data());
+            Check(std::memcmp(before.data(), now.data(), before.size() * sizeof(float)) == 0 &&
+                    std::memcmp(game51.data(), now.data(), game51.size() * sizeof(float)) == 0,
+                "stereo: the 5.1 frame bit for bit the old loop's and Game51's (seed " + std::to_string(seed) + ")");
+            bool untouched = true;
+            for (size_t k = before.size(); k < now.size(); k++)
+                untouched = untouched && Bits(now[k]) == 0xDEADBEEFu;
+            Check(untouched, "stereo: nothing written past 6 channels (seed " + std::to_string(seed) + ")");
+        }
+    }
+
     void Silence()
     {
         std::vector<uint32_t> in(kSamples * 6, 0);
@@ -214,6 +247,7 @@ int main()
     OnPlacesEachChannel();
     Trim();
     Silence();
+    StereoStartsFrom51();
     if (s_failed)
     {
         fprintf(stderr, "speaker_layout_test: %d check(s) failed\n", s_failed);

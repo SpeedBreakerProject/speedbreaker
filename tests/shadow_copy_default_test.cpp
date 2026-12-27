@@ -1,8 +1,9 @@
 // Tests for gpu::ShadowCopyOn (runtime/gpu/shadow_copy_default.h): NFSMW_SHADOW_COPY's value, on by default only with the
 // Intel integrated-GPU profile, the variable winning; then, given renderer.cpp and presenter.cpp, that the game uses the
-// rule only there: Windows' PassDefaultsForDevice (which returns first unless the device took the profile) turns it on, the
-// Windows declaration starts it off, every other platform keeps v0.2.7's declaration, and presenter.cpp gives the profile
-// to an integrated GPU of vendor 0x8086 on Windows only.
+// rule only there: PassDefaultsForDevice on Windows and desktop Linux (which returns first unless the device took the
+// profile) turns it on, the declaration there starts it off, every other platform (macOS, iOS, Android) keeps v0.2.7's
+// declaration, and presenter.cpp gives the profile to an integrated GPU of vendor 0x8086 on Windows (IntegratedGpuDefaults)
+// and on desktop Linux (video::IntelIntegratedDefaults, GitHub #121; tests/intel_defaults_test.cpp checks that rule).
 // From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/shadow_copy_default_test.cpp -o build/shadow_copy_default_test
 //   build/shadow_copy_default_test runtime/gpu/renderer.cpp runtime/video/presenter.cpp
@@ -76,27 +77,29 @@ static void TestRenderer(const char* path)
     const std::string windowsDecl = "\nbools_shadowCopy=gpu::ShadowCopyOn(std::getenv(\"NFSMW_SHADOW_COPY\"),false);\n";
     const std::string otherDecl = "\nconstbools_shadowCopy=[]{constchar*v=std::getenv(\"NFSMW_SHADOW_COPY\");returnv&&v[0]=='1';}();\n";
     const std::string turnOn = "\ns_shadowCopy=gpu::ShadowCopyOn(std::getenv(\"NFSMW_SHADOW_COPY\"),true);\n";
-    // The declaration: #ifdef _WIN32, the rule with no profile yet; #else, v0.2.7's line unchanged; #endif.
-    size_t win = code.find("#ifdef_WIN32" + windowsDecl);
-    CHECK(win != std::string::npos, "the Windows declaration (off until PassDefaultsForDevice) under #ifdef _WIN32");
-    CHECK(code.find("#ifdef_WIN32" + windowsDecl + "#else" + otherDecl + "#endif\n") != std::string::npos,
+    // The declaration: on Windows and desktop Linux, the rule with no profile yet; #else, v0.2.7's line unchanged; #endif.
+    const std::string gate = "#ifdefined(_WIN32)||(defined(__linux__)&&!defined(__ANDROID__))";
+    size_t win = code.find(gate + windowsDecl);
+    CHECK(win != std::string::npos, "the Windows and desktop Linux declaration (off until PassDefaultsForDevice) under their #if");
+    CHECK(code.find(gate + windowsDecl + "#else" + otherDecl + "#endif\n") != std::string::npos,
         "every other platform keeps the old declaration in the #else branch");
     CHECK(Count(code, "\ns_shadowCopy=") == 1, "s_shadowCopy is assigned once after its declaration (in PassDefaultsForDevice): %zu",
         Count(code, "\ns_shadowCopy="));
-    // PassDefaultsForDevice: under #ifdef _WIN32, returns first unless the device took the profile, turns the copy on.
+    // PassDefaultsForDevice: on Windows and desktop Linux, returns first unless the device took the profile, turns the copy on.
     size_t fn = code.find("\nvoidPassDefaultsForDevice()\n{\n");
     CHECK(fn != std::string::npos, "PassDefaultsForDevice found");
     if (fn == std::string::npos)
         return;
     size_t ifdef = code.rfind("\n#", fn);
-    CHECK(ifdef != std::string::npos && code.compare(ifdef, 14, "\n#ifdef_WIN32\n") == 0, "PassDefaultsForDevice is Windows only");
+    CHECK(ifdef != std::string::npos && code.compare(ifdef, gate.size() + 2, "\n" + gate + "\n") == 0,
+        "PassDefaultsForDevice is Windows and desktop Linux only");
     size_t end = code.find("\n#endif\n", fn);
     const std::string body = code.substr(fn, end == std::string::npos ? std::string::npos : end - fn);
     CHECK(body.find("{\nif(!s_vk->integratedGpuDefaults)\nreturn;\n") != std::string::npos,
         "PassDefaultsForDevice returns first unless the device took the Intel profile");
     CHECK(body.find(turnOn) != std::string::npos, "PassDefaultsForDevice turns the copy on through the rule (the variable wins)");
-    CHECK(code.find("#ifdef_WIN32\n#include\"shadow_copy_default.h\"\n#endif\n") != std::string::npos,
-        "the rule's header is included on Windows only");
+    CHECK(code.find(gate + "\n#include\"shadow_copy_default.h\"\n#endif\n") != std::string::npos,
+        "the rule's header is included on Windows and desktop Linux only");
     CHECK(Count(code, "PassDefaultsForDevice();") == 1, "PassDefaultsForDevice is called once (Initialize)");
 }
 
@@ -119,8 +122,16 @@ static void TestPresenter(const char* path)
     const size_t next = windows == std::string::npos ? std::string::npos : windows + windowsLine.size();
     CHECK(next != std::string::npos && (code.compare(next, 7, "#endif\n") == 0 || code.compare(next, 5, "#elif") == 0),
         "the profile is chosen on Windows only");
-    CHECK(code.find("#ifdef_WIN32\ns_context.integratedGpuDefaults=integratedGpuDefaults;\n#endif\n") != std::string::npos,
-        "the renderer is told on Windows only (elsewhere integratedGpuDefaults stays false)");
+    // Desktop Linux's own choice of the profile: that #elif, its first line of code (after its comment, left empty here).
+    const std::string elif = "#elifdefined(__linux__)&&!defined(__ANDROID__)\n";
+    const std::string linuxDecl =
+        "\nconstboolintegratedGpuDefaults=video::IntelIntegratedDefaults(props.deviceType,props.vendorID,video::System::Linux);\n";
+    const size_t decl = next == std::string::npos ? std::string::npos : code.find(linuxDecl, next);
+    CHECK(next != std::string::npos && code.compare(next, elif.size(), elif) == 0 && decl != std::string::npos &&
+              code.substr(next + elif.size(), decl + 1 - next - elif.size()).find_first_not_of('\n') == std::string::npos,
+        "desktop Linux chooses it by video::IntelIntegratedDefaults, in the #elif right after Windows'");
+    CHECK(code.find("#ifdefined(_WIN32)||(defined(__linux__)&&!defined(__ANDROID__))\ns_context.integratedGpuDefaults=integratedGpuDefaults;\n#endif\n") !=
+        std::string::npos, "the renderer is told on Windows and desktop Linux only (elsewhere it has no such flag)");
 }
 
 int main(int argc, char** argv)

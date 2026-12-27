@@ -18,6 +18,9 @@
 // 7. Against an independent ranking over 20,000 random lists, and the rule
 //    before v0.1.2 (the loader's first that can present) wherever exactly one
 //    device can present.
+// 8. DescribeGpuProblem, word for word: the message on a phone that can't
+//    start the graphics (one extension missing, several, a step that failed,
+//    no device at all).
 #include <video/gpu_choice.h>
 
 #include <cstdio>
@@ -291,6 +294,43 @@ int main()
                 break;
         }
         printf("   %d lists, %d with one presenting device (all the same as before), %d chose another than before\n", checked, single, changed);
+    }
+
+    printf("8. why the graphics can't start, for the player\n");
+    {
+        using video::DescribeGpuProblem;
+        using video::GpuProblem;
+        auto check = [](const char* what, const GpuProblem& problem, const std::string& system, const std::string& title, const std::string& text) {
+            const video::GpuProblemText got = DescribeGpuProblem(problem, "v0.2.9 (fae4bd1)", system);
+            CHECK(got.title == title, "%s: \"%s\"", what, got.title.c_str());
+            CHECK(got.text == text, "%s: \"%s\"", what, got.text.c_str());
+            printf("   %s:\n   | %s\n", what, got.title.c_str());
+            for (size_t at = 0; at < got.text.size();)
+            {
+                const size_t end = std::min(got.text.find('\n', at), got.text.size());
+                printf("   | %s\n", got.text.substr(at, end - at).c_str());
+                at = end + 1;
+            }
+        };
+        const std::string missing = "The game needs graphics features that this device's driver doesn't have. A system update may bring "
+            "a newer driver: check for one, then try again.\n\nIf you report this, please add a screenshot of this message.\n\n";
+        const std::string failed = "It needs a phone or tablet with Vulkan 1.2 or newer and a recent graphics driver. A system update "
+            "may bring a newer driver: check for one, then try again.\n\nIf you report this, please add a screenshot of this message.\n\n";
+        check("one extension", { "Mali-G720-Immortalis MC12", "Vulkan 1.3.278, driver v1.r44p1-01eac0", { "VK_KHR_push_descriptor" }, "" },
+            "Android 15, samsung SM-X920", "This device's graphics can't run SpeedBreaker", missing +
+            "Details: Mali-G720-Immortalis MC12, Vulkan 1.3.278, driver v1.r44p1-01eac0; missing: VK_KHR_push_descriptor. "
+            "SpeedBreaker v0.2.9 (fae4bd1), Android 15, samsung SM-X920.");
+        check("two extensions", { "Adreno (TM) 610", "Vulkan 1.1.128, driver 512.502.0",
+                { "VK_KHR_dynamic_rendering", "VK_KHR_depth_stencil_resolve" }, "" },
+            "", "This device's graphics can't run SpeedBreaker", missing +
+            "Details: Adreno (TM) 610, Vulkan 1.1.128, driver 512.502.0; missing: VK_KHR_dynamic_rendering, VK_KHR_depth_stencil_resolve. "
+            "SpeedBreaker v0.2.9 (fae4bd1).");
+        check("a step that failed", { "Mali-G710", "Vulkan 1.4.343, driver v1.r54p3-00eac0", {}, "vkCreateDevice: -3" },
+            "Android 17, Google Pixel 7 Pro", "SpeedBreaker couldn't start its graphics", failed +
+            "Details: Mali-G710, Vulkan 1.4.343, driver v1.r54p3-00eac0; vkCreateDevice: -3. "
+            "SpeedBreaker v0.2.9 (fae4bd1), Android 17, Google Pixel 7 Pro.");
+        check("no device", { "", "", {}, "vkCreateInstance: -9" }, "Android 10, ? ?", "SpeedBreaker couldn't start its graphics", failed +
+            "Details: no graphics device; vkCreateInstance: -9. SpeedBreaker v0.2.9 (fae4bd1), Android 10, ? ?.");
     }
 
     printf(g_failures ? "%d failure(s)\n" : "all passed\n", g_failures);

@@ -23,6 +23,7 @@
 #include <thread>
 #include <utility>
 #ifdef _WIN32
+#include <install/game_shortcut.h>
 #include <platform/folders.h>
 #endif
 
@@ -30,6 +31,9 @@
 #include <platform/ios_files.h>
 #elif defined(__APPLE__)
 #include <platform/file_dialog.h>
+#endif
+#ifdef __ANDROID__
+#include <platform/android.h>
 #endif
 
 namespace ui
@@ -299,6 +303,12 @@ namespace ui
         const char* kWhereToPut = "Put your .iso file in your user folder, Downloads, Desktop, Documents, a Games folder in "
                                   "your user folder or the top folder of another drive and choose Rescan, or browse for it.";
         const char* kScanning = "Looking for disc images in your user folder, Downloads, Desktop, Documents and other drives...";
+#elif defined(__ANDROID__)
+        // The app reads only its own folders by path: anything else comes
+        // through Android's file picker (Browse for image...).
+        const char* kWhereToPut = "Put your disc image (.iso) on this device, in Downloads for example, or on an SD card or USB "
+                                  "drive. Then choose Browse for image... and pick it in Android's file picker.";
+        const char* kScanning = "Looking for disc images in SpeedBreaker's storage...";
 #else
         const char* kWhereToPut = "Put your .iso file in your home folder, Downloads, a Games folder, or on an SD card or USB "
                                   "drive and choose Rescan, or browse for it.";
@@ -310,10 +320,48 @@ namespace ui
 #elif defined(_WIN32)
         const char* kNoDialog = "The file browser couldn't be opened. Put the .iso in Downloads, Desktop or Documents and "
                                 "choose Rescan, or type its path below.";
+#elif defined(__ANDROID__)
+        const char* kNoDialog = "Android's file picker couldn't be opened. Choose Browse for image... again, or restart "
+                                "SpeedBreaker and try once more.";
 #else
         const char* kNoDialog = "The file browser isn't available here (in Game Mode, for example). Put the .iso in Downloads, "
                                 "a Games folder or on an SD card and choose Rescan, or type its path below (Steam + X shows "
                                 "the keyboard).";
+#endif
+#ifdef __ANDROID__
+        // Android: only a disc image (the picker opens files, not folders),
+        // and the game goes into the app's own storage, nowhere else.
+        const char* kIntro = "The game is installed from your own copy: an Xbox 360 disc image (.iso). No game data comes "
+                             "with this port.";
+        const char* kCheckingPicked = "Checking the disc image...";  // its name isn't known until it is open
+        const char* kAppStorage = "In SpeedBreaker's own storage on this device. Uninstalling SpeedBreaker deletes it.";
+        const char* kKeepOpen = "Keep SpeedBreaker open until it's done: Android may pause or close apps in the background.";
+        const char* kInstalled = "Every file matched the known-good disc. The game is in SpeedBreaker's own storage on this device.";
+        const char* kSettingsHint = "In game, tap the screen with three fingers, or press Back + Start together on a controller, "
+                                    "to open the settings.";
+
+        // A file Android's picker handed over (a content:// URI, not a
+        // path): opened through Android, then read as a disc image from that
+        // descriptor (install::OpenDiscImage). Anything else as everywhere.
+        install::Result OpenPicked(const std::filesystem::path& path, std::unique_ptr<install::DiscSource>& source)
+        {
+            const std::string uri = path.string();
+            if (!platform::android::IsDocumentUri(uri))
+                return install::OpenDiscSource(path, source);
+            platform::android::Document doc = platform::android::OpenDocument(uri);
+            if (doc.fd < 0)
+            {
+                fprintf(stderr, "[installer] %s (%s) couldn't be opened: %s\n", uri.c_str(), doc.name.c_str(), doc.error.c_str());
+                install::Result r;
+                r.error = install::Error::ReadError;
+                r.message = std::format("Android couldn't open {} ({}). Choose Back, then Browse for image... and pick it again.",
+                    doc.name, doc.error);
+                r.file = doc.name;
+                return r;
+            }
+            fprintf(stderr, "[installer] %s is \"%s\": descriptor %d, %s\n", uri.c_str(), doc.name.c_str(), doc.fd, doc.where.c_str());
+            return install::OpenDiscImage(doc.fd, doc.name, source);
+        }
 #endif
 
 #if !(defined(__APPLE__) && TARGET_OS_IOS)
@@ -429,7 +477,11 @@ namespace ui
                 std::thread([job, path] {
                     std::unique_ptr<install::DiscSource> opened;
                     const install::Manifest* manifest = &install::GameManifest();
+#ifdef __ANDROID__
+                    install::Result r = OpenPicked(path, opened);
+#else
                     install::Result r = install::OpenDiscSource(path, opened);
+#endif
                     if (r.Ok())
                     {
                         manifest = &install::SourceManifest(*opened);
@@ -578,7 +630,7 @@ namespace ui
                 destinations.push_back(std::move(d));
             }
             std::optional<std::filesystem::path> recorded = install::RecordedInstallPath();
-#if !(defined(__APPLE__) && TARGET_OS_IOS)
+#if !(defined(__APPLE__) && TARGET_OS_IOS) && !defined(__ANDROID__)
             // A folder chosen last time (not internal storage or a drive's
             // own folder) comes back as the chosen folder, as it is. The same
             // folder however it was spelled (`--dest dir/`, or through a link).
@@ -729,6 +781,16 @@ namespace ui
         bool focusPage = true;  // put the controller's cursor on the new page's main button
         std::string notice;     // one line under the title of the Choose page
 
+#ifdef _WIN32
+        // The Done page (install/game_shortcut.h, #141): where SpeedBreaker.exe
+        // is, whether the game folder got a shortcut to it, and the desktop
+        // shortcut's button (made only when pressed).
+        std::filesystem::path programFolder;
+        bool gameShortcut = false;
+        enum class DesktopShortcut { NotAsked, Made, Failed };
+        DesktopShortcut desktopShortcut = DesktopShortcut::NotAsked;
+#endif
+
         void StartScan()
         {
             if (scan.valid())
@@ -865,22 +927,40 @@ namespace ui
         }
     };
 
-    InstallerScreen::InstallerScreen() : state(std::make_unique<State>())
+    InstallerScreen::InstallerScreen(std::string notice) : state(std::make_unique<State>())
     {
         state->StartScan();
         // Installed in a folder FindGameInstall passed over: a drive that
         // isn't connected, a folder macOS won't let the game read, or an
         // install that is incomplete or older. Said at the top of the page,
         // not left for the player to guess from the installer appearing.
+        // After the caller's notice (a game copy set up by hand that isn't
+        // whole), if there is one.
         install::RecordedInstall recorded = install::CheckRecordedInstall();
 #if defined(__APPLE__) && !TARGET_OS_IOS
         constexpr bool macOS = true;
 #else
         constexpr bool macOS = false;
 #endif
-        state->notice = install::DescribeRecordedInstall(recorded, HomeRelative(recorded.path), macOS);
-        if (!state->notice.empty())
-            fprintf(stderr, "[installer] %s\n", state->notice.c_str());
+        std::string recordedNotice = install::DescribeRecordedInstall(recorded, HomeRelative(recorded.path), macOS);
+        if (!notice.empty())
+            fprintf(stderr, "[installer] %s\n", notice.c_str());
+        if (!recordedNotice.empty())
+            fprintf(stderr, "[installer] %s\n", recordedNotice.c_str());
+        state->notice = notice.empty() ? std::move(recordedNotice)
+            : recordedNotice.empty()   ? std::move(notice)
+                                       : notice + "\n" + recordedNotice;
+#ifdef _WIN32
+        // NFSMW_TEST_PICK_IMAGE=<image or folder> (automated runs in Windows'
+        // session 0, where no file dialog can be answered and SDL drops typed
+        // text): the installer starts as if that had been picked with Browse.
+        // NFSMW_TEST_PICK_FOLDER then answers "Choose a folder...".
+        if (const char* test = std::getenv("NFSMW_TEST_PICK_IMAGE"); test && *test)
+        {
+            fprintf(stderr, "[installer] NFSMW_TEST_PICK_IMAGE stands in for Browse: %s\n", test);
+            state->StartCheck(test);
+        }
+#endif
     }
 
     InstallerScreen::~InstallerScreen()
@@ -909,6 +989,12 @@ namespace ui
         }
         if (st.page == Page::Checking && st.CollectCheck())
         {
+#ifdef __ANDROID__
+            // A picked file is its name from here on (the Confirm page's
+            // From), not its content:// URI.
+            if (st.source)
+                st.sourcePath = st.source->Path();
+#endif
             if (st.result.Ok())
                 st.LoadDestinations();
             st.Go(st.result.Ok() ? Page::Confirm : Page::Failed);
@@ -922,6 +1008,15 @@ namespace ui
                 // So the next launch finds it (internal storage clears the record).
                 if (!install::RecordInstallPath(st.destination))
                     fprintf(stderr, "[installer] couldn't record the install location %s\n", st.destination.string().c_str());
+#ifdef _WIN32
+                // A shortcut to SpeedBreaker.exe in a folder of the player's
+                // (not the default one, not in portable mode); one that can't
+                // be made is logged and left out of the Done page.
+                std::filesystem::path program = install::ProgramFile();
+                st.programFolder = program.empty() ? program : program.parent_path();
+                st.gameShortcut = install::MakeGameShortcut(st.destination).made;
+                st.desktopShortcut = State::DesktopShortcut::NotAsked;
+#endif
                 st.Go(Page::Done);
             }
             else if (st.result.error == install::Error::Cancelled)
@@ -1044,8 +1139,12 @@ namespace ui
         case Page::Choose:
         {
             const bool inert = PickerShown();  // nothing acts while a Files picker is up
+#ifdef __ANDROID__
+            ImGui::TextWrapped("%s", kIntro);
+#else
             ImGui::TextWrapped("The game is installed from your own copy: an Xbox 360 disc image (.iso) or the files "
                                "extracted from one. No game data comes with this port.");
+#endif
             if (!st.notice.empty())
             {
                 PushAccentText();
@@ -1068,6 +1167,8 @@ namespace ui
             const float detailHeight = line * float(detailLines) + kSpaceS * s;
 #if defined(__APPLE__) && TARGET_OS_IOS
             const float pathRow = 0;  // no path to type on iOS (no keyboard, nor paths to know)
+#elif defined(__ANDROID__)
+            const float pathRow = 0;  // nor on Android (paths outside the app can't be read)
 #else
             const float pathRow = line + ImGui::GetFrameHeightWithSpacing();
 #endif
@@ -1079,7 +1180,9 @@ namespace ui
                     ImGui::TextDisabled("%s", kScanning);
                 else if (st.images.empty())
                 {
+#ifndef __ANDROID__
                     ImGui::TextDisabled("No disc images found.");
+#endif
                     ImGui::TextWrapped("%s", kWhereToPut);
                 }
                 bool focused = false;
@@ -1138,7 +1241,7 @@ namespace ui
                 ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(), top + detailHeight));
             }
 
-#if !(defined(__APPLE__) && TARGET_OS_IOS)
+#if !(defined(__APPLE__) && TARGET_OS_IOS) && !defined(__ANDROID__)
             ImGui::TextDisabled("Or type the path of an image or folder:");
             ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Use").x - ImGui::GetStyle().FramePadding.x * 2 - ImGui::GetStyle().ItemSpacing.x);
             bool enter = ImGui::InputText("##path", st.typedPath, sizeof(st.typedPath), ImGuiInputTextFlags_EnterReturnsTrue);
@@ -1161,6 +1264,7 @@ namespace ui
             // otherwise lock them for good. A new Browse replaces it.)
             if (mainButton("Browse for image...") && !inert)
                 Browse(false);
+#ifndef __ANDROID__
             ImGui::SameLine();
             if (ImGui::Button("Browse for folder...") && !inert)
                 Browse(true);
@@ -1173,6 +1277,7 @@ namespace ui
                 st.StartScan();
             }
             ImGui::EndDisabled();
+#endif
             // No Quit on iOS: apps there don't quit themselves (the player
             // leaves with the home gesture).
 #if !(defined(__APPLE__) && TARGET_OS_IOS)
@@ -1185,6 +1290,11 @@ namespace ui
         }
 
         case Page::Checking:
+#ifdef __ANDROID__
+            if (platform::android::IsDocumentUri(st.sourcePath.string()))
+                ImGui::TextUnformatted(kCheckingPicked);
+            else
+#endif
             ImGui::Text("Checking %s...", FileName(st.sourcePath).c_str());
             ImGui::TextDisabled("Reading the game's version and file list.");
             ImGui::ProgressBar(-float(ImGui::GetTime()), ImVec2(-1, 0), "");
@@ -1285,7 +1395,11 @@ namespace ui
             if (unpicked)
                 ImGui::TextWrapped("Any folder: the game goes in it, or in a new folder inside it if it holds other files.");
             else
+#ifdef __ANDROID__
+                ImGui::TextWrapped("%s", kAppStorage);  // (a path in the app's private storage would mean nothing)
+#else
                 ImGui::TextWrapped("%s", HomeRelative(d.where.path).c_str());
+#endif
             ImGui::PopStyleColor();
             ImGui::Spacing();
             if (d.custom && st.pick == State::Pick::Waiting)
@@ -1384,6 +1498,9 @@ namespace ui
 #if defined(__APPLE__) && TARGET_OS_IOS
             ImGui::Spacing();
             ImGui::TextDisabled("Keep SpeedBreaker open until it's done: iOS pauses apps in the background.");
+#elif defined(__ANDROID__)
+            ImGui::Spacing();
+            ImGui::TextDisabled("%s", kKeepOpen);
 #endif
             ButtonRowAtBottom();
             // Not focused by default: a stray A press mustn't throw away minutes of copying.
@@ -1416,19 +1533,47 @@ namespace ui
             ImGui::TextUnformatted("Installed");
             PopAccentText();
             ImGui::Spacing();
+#ifdef __ANDROID__
+            ImGui::TextWrapped("%s", kInstalled);
+#else
             ImGui::TextWrapped("Every file matched the known-good disc. The game is in %s.", HomeRelative(st.destination).c_str());
+#endif
             ImGui::TextWrapped("You can delete the disc image now if you like; the game doesn't need it any more.");
+#ifdef _WIN32
+            // How to start it again: the zip's folder may be anywhere (#141).
+            if (!st.programFolder.empty())
+                ImGui::TextWrapped("%s", install::ProgramLine(HomeRelative(st.programFolder), st.gameShortcut).c_str());
+            if (st.desktopShortcut == State::DesktopShortcut::Made)
+                ImGui::TextWrapped("%s", install::kDesktopShortcutMade);
+            else if (st.desktopShortcut == State::DesktopShortcut::Failed)
+            {
+                PushAccentText();
+                ImGui::TextWrapped("%s", install::kDesktopShortcutFailed);
+                PopAccentText();
+            }
+#endif
             ImGui::Spacing();
 #if defined(__APPLE__) && TARGET_OS_IOS
             ImGui::TextDisabled("In game, press View + Menu on a controller, or tap with three fingers, to open the settings.");
 #elif defined(__APPLE__)
             ImGui::TextDisabled("In game, F1 or Cmd+, (or Back + Start on a controller) opens the settings.");
+#elif defined(__ANDROID__)
+            ImGui::TextDisabled("%s", kSettingsHint);
 #else
             ImGui::TextDisabled("In game, F1 (or Back + Start on a controller) opens the settings.");
 #endif
             ButtonRowAtBottom();
             if (mainButton("Start the game"))
                 finished = true;
+#ifdef _WIN32
+            // Only when pressed; once made, not again.
+            ImGui::SameLine();
+            ImGui::BeginDisabled(st.programFolder.empty() || st.desktopShortcut == State::DesktopShortcut::Made);
+            if (ImGui::Button(install::kDesktopShortcutButton))
+                st.desktopShortcut = install::MakeDesktopShortcut().made ? State::DesktopShortcut::Made
+                                                                         : State::DesktopShortcut::Failed;
+            ImGui::EndDisabled();
+#endif
             break;
 
         case Page::Failed:
@@ -1459,9 +1604,9 @@ namespace ui
         ImGui::End();
     }
 
-    std::optional<std::filesystem::path> RunInstaller(const std::function<bool()>& runFrame)
+    std::optional<std::filesystem::path> RunInstaller(const std::function<bool()>& runFrame, std::string notice)
     {
-        InstallerScreen screen;
+        InstallerScreen screen(std::move(notice));
         SetModal([&screen] { screen.Draw(); });
         bool open = true;
         while (!screen.finished && !screen.quit)

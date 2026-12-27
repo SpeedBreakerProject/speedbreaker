@@ -1,6 +1,6 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// HFR (v018-hfr, path A of the 120 fps study): pictures between the world's
+// HFR (path A of the 120 fps study): pictures between the world's
 // 1/60 s steps. Off unless NFSMW_HFR=1 (see game/hfr.cpp).
 #pragma once
 #include <cstdint>

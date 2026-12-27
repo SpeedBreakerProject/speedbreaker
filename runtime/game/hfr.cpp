@@ -1,7 +1,7 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// HFR (v018-hfr; path A of the 120 fps study: v015/hfr-scoping, v017/hfr-spike
-// and v018/hfr in the work notes). NFSMW_HFR=1: the world keeps its 60 steps
+// HFR (path A of the 120 fps study, built after its scoping and its spike,
+// game/hfr_blend.h). NFSMW_HFR=1: the world keeps its 60 steps
 // a second and its 60 Hz guest vblank, and each step is drawn as many times as
 // the display shows pictures between two guest vblanks
 // (video::HfrPicturesPerStep: 2 at 120 Hz), first at fractions of the way

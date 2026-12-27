@@ -72,7 +72,7 @@ long sysconf(int name);
 
 // nanosleep: Sleep() for whole milliseconds; shorter waits spin with yields
 // (Sleep(0)), since even after timeBeginPeriod(1) a 100 us sleep takes
-// about 2 ms here (laptop.md, item d). Never interrupted: 0.
+// about 2 ms here (the port's first probe). Never interrupted: 0.
 int nanosleep(const struct timespec* request, struct timespec* remaining);
 
 // clock_gettime: CLOCK_MONOTONIC (QueryPerformanceCounter), CLOCK_REALTIME

@@ -514,9 +514,9 @@ namespace
 // frame for each map (sub_8239DD68), then acts on what changed. With no
 // layout of ours ever in effect this run, the original, after one load.
 // PAL (Spanish): sub_8239DAE0 (survey/region_map.py, reloc-equal). PAL
-// (German): the same address, INFERRED, not mapped: there is no German disc
-// here to run the tool on, and all 152 rows the two PAL tables shared before
-// this one are equal (runtime/region/pal_de_addresses.inc says so too).
+// (German): the same address, which survey/region_map.py gives on the German
+// disc too (checked by a German disc's owner, issue #133, with
+// region_addresses_check passing at all 162 addresses).
 SB_HOOK(sub_8239DB08)
 {
     if (!s_everActive.load(std::memory_order_relaxed))

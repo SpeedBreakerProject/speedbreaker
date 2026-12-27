@@ -1,6 +1,6 @@
 // SpeedBreaker. GPL-3.0-or-later (see COPYING).
 //
-// SPIKE (v017-hfr-spike): game/hfr_blend.h, the in-between picture's pose
+// SPIKE (the 120 fps study): game/hfr_blend.h, the in-between picture's pose
 // blending: world matrices (the cars' +816), view matrices (the cameras'),
 // and what counts as a cut. Build by hand:
 //   c++ -std=c++20 -O2 -I runtime tests/hfr_blend_test.cpp -o /tmp/hfr_blend_test && /tmp/hfr_blend_test

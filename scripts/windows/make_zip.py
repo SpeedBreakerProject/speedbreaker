@@ -317,7 +317,7 @@ def licenses(deps):
 
 def licenses_readme(build_line, readme, source_zip, public=None):
     # The source goes next to the build (GPL-3.0 section 6), as <zip name>-
-    # source.zip: kit 1 was repacked by hand to say so; this says it itself.
+    # source.zip: the first Windows test zip was repacked by hand to say so; this says it itself.
     # public: (commit, version) for the release download, whose source is the
     # public repository at that commit plus the release's third-party source
     # archives (as NOTICE says for every download).

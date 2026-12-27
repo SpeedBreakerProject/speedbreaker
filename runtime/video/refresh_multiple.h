@@ -87,7 +87,7 @@ namespace video
         // of (video::HfrPicturesPerStep: 2 pictures a step), and 90 Hz (the
         // Steam Deck OLED's), whose fixed refresh grid the pictures are drawn
         // for (video::HfrGrid, game/hfr_grid.h: 1 or 2 a step). Measured on
-        // the Steam Machine in nested gamescope (v020/smooth-steamos,
+        // the Steam Machine in nested gamescope (for v0.2.0,
         // 2026-10-24): 120 and 90 Hz showed a picture every refresh in a race;
         // 144, 165, 180 and 240 Hz drew one for every refresh, but 12-47% of
         // them reached the screen 2-4 refreshes apart (128, 120, 148 and 127

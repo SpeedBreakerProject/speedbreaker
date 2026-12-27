@@ -48,8 +48,10 @@ keeps working, and your saves, settings and the installed game are kept
 (they're elsewhere, below, or in this folder's `data/` in portable mode,
 which an update leaves alone), so no disc image is needed. Over v0.1.0, which
 kept the program at the top of this folder, the first start removes that old
-copy. Settings menu > Advanced > **Check for Updates** says whether a newer
-one is out. Nothing is checked online unless you press Check for Updates.
+copy. It also deletes the libraries in `lib/` that the newer release doesn't
+have (`SHA256SUMS` lists what it has), and nothing else. Settings menu >
+Advanced > **Check for Updates** says whether a newer one is out. Nothing is
+checked online unless you press Check for Updates.
 
 ## 2. Add it to Steam
 

@@ -3,10 +3,10 @@
 // Timing the operating system decides. Windows schedules sleeps on a timer
 // that ticks every 15.6 ms unless a process asks for more: there Sleep(1),
 // a 100 us sleep_for and a 5.33 ms sleep_until all took about 16 ms (the
-// P0 probe, laptop.md item d), and after timeBeginPeriod(1) about 2 ms.
+// Windows port's first probe, on its test laptop), and after timeBeginPeriod(1) about 2 ms.
 // macOS and Linux sleep to the microsecond as it is: nothing to do there.
-// (Sub-millisecond waits on Windows, a high-resolution waitable timer plus a
-// short spin for the vblank, audio and tick cadences, come in PLAN.md P4.)
+// (Sub-millisecond waits on Windows, a high-resolution waitable timer with
+// the last stretch yielded: SleepUntil below.)
 #pragma once
 #include <chrono>
 #include <cstdint>

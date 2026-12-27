@@ -5,7 +5,7 @@
 // become the host's, with the host jmp_buf inside the guest's (XenonRecomp:
 // setjmp(*reinterpret_cast<jmp_buf*>(base + r3))). The CRT's _setjmp on x64
 // stores XMM6-15 with aligned moves, so a buffer that is only 8-byte aligned
-// crashes in _setjmp itself (the P0 probe, laptop.md item f). Four of the
+// crashes in _setjmp itself (the port's first probe, on its test laptop). Four of the
 // game's seven setjmp sites take buffers of unknown alignment
 // (ppc_recomp.184.cpp, ppc_recomp.186.cpp), so both calls use the guest
 // buffer's first 16-byte boundary instead: setjmp and longjmp get the same

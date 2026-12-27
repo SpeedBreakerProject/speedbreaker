@@ -2,6 +2,9 @@
 #include "efficiency.h"
 #include "backoff.h"
 #include "efficiency_choice.h"
+#if defined(__ANDROID__)
+#include "efficiency_android.h"
+#endif
 
 #include <video/steam_device.h>
 
@@ -26,8 +29,8 @@ namespace efficiency
         // Steam Deck by its DMI names (video/steam_device.h: read from
         // /sys/class/dmi/id once, at the first call; nothing else has to run
         // first), the Steam Machine by its own (Valve "Fremont", read here,
-        // once: Init calls this once); the Steam Frame and other Linux are
-        // Other.
+        // once: Init calls this once); the Steam Frame, other Linux and
+        // Android are Other (Android's own row is added in Init).
         Machine ThisMachine()
         {
 #if defined(__APPLE__)
@@ -55,6 +58,9 @@ namespace efficiency
             static const bool once = [] {
                 bool on[kChanges];
                 Choose(std::getenv("NFSMW_EFFICIENCY"), ThisMachine(), on);
+#if defined(__ANDROID__)
+                AddAndroidDefaults(std::getenv("NFSMW_EFFICIENCY"), on);  // efficiency_android.h
+#endif
                 if (const char* v = std::getenv("NFSMW_EFFICIENCY_AB"))
                 {
                     Parse(v, s_ab);

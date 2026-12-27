@@ -21,6 +21,12 @@ namespace video
     // Main thread only (macOS requires windows there). Returns false if no
     // window could be created; the game then runs headless.
     bool Initialize();
+#ifdef __ANDROID__
+    // After Initialize returned false: why, for the message main shows
+    // (video/gpu_choice.h, DescribeGpuProblem).
+    struct GpuProblem;
+    const GpuProblem& StartupProblem();
+#endif
 
     // Any thread (the command processor): the front buffer to show next.
     // `fetch` is its texture fetch constant (6 dwords, host order).
@@ -164,10 +170,14 @@ namespace video
         PFN_vkCmdSetCheckpointNV cmdSetCheckpoint = nullptr;
         PFN_vkGetQueueCheckpointDataNV getQueueCheckpointData = nullptr;
         PFN_vkGetDeviceFaultInfoEXT getDeviceFaultInfo = nullptr;
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         // Windows on an Intel integrated GPU: the defaults measured on one
         // (presenter.cpp, IntegratedGpuDefaults). The renderer's part:
         // fewer and lighter passes, and Auto internal resolution at 1x.
+        // Desktop Linux on one (video::IntelIntegratedDefaults; GitHub #121):
+        // the passes and the shadow map's copy (renderer.cpp
+        // PassDefaultsForDevice) and deferred shadow resolves
+        // (ShadowDeferForDevice); Auto's 1x comes from DeviceScaleBudget there.
         bool integratedGpuDefaults = false;
 #endif
     };
