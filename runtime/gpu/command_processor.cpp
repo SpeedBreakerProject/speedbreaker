@@ -763,6 +763,13 @@ namespace gpu
                 // A smackable draw's ownership metadata (game/hfr.cpp, motion_vectors.h): a NOP whose first
                 // payload word is 'SBMV'. Anything else is an ordinary NOP. A malformed payload clears
                 // ownership rather than leaving the previous smackable's scope open.
+                // The metadata is only emitted while motion-vector capture is on or while a scope is
+                // still open (its closing packet): skip every other NOP's payload without reading it.
+                if (!motionvectors::g_captureRequired.load(std::memory_order_acquire) && !motionvectors::g_smackableScope.generation)
+                {
+                    r.Skip(count);
+                    return true;
+                }
                 const uint32_t magic = r.Read();
                 if (magic != motionvectors::kSmackablePacketMagic)
                 {

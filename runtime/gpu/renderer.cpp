@@ -13704,10 +13704,230 @@ void main()
         FullBarrier();
     }
 
+        // The velocity target attach and a draw's vehicle/skeletal classification: the cold block of
+        // Draw when motion vectors are generated (per-object blur). Out of line (noinline) so the
+        // common non-velocity Draw path stays small in the instruction cache.
+        struct VelocityDrawResult
+        {
+            bool sceneSurfaces;
+            int vehicleIndex;
+            bool velocityMarker;
+            bool skeletalDraw;
+            bool haveVehicleReprojection;
+            motionvectors::Matrix vehicleReprojection;        // valid only when haveVehicleReprojection
+            skeletal_vectors::Constants skeletalPrevious;     // valid only when skeletalDraw
+        };
+        __attribute__((noinline)) void AttachSceneVelocity(VelocityDrawResult& out, RenderTarget* color[4], RenderTarget* depth,
+            const reg::RB_DEPTHCONTROL& depthControl, const reg::VGT_DRAW_INITIATOR& initiator, uint32_t dmaBase, uint32_t count,
+            uint32_t adoptedColor, uint32_t& writeMask, bool motionBlurPerObject)
+        {
+            int vehicleIndex = -1;
+            bool velocityMarker = false;  // a draw that is not a vehicle's covers its pixels with "not written"
+            bool skeletalDraw = false;
+            bool haveVehicleReprojection = false;
+            motionvectors::Matrix vehicleReprojection;
+            skeletal_vectors::Constants skeletalPrevious;
+            // The scene's depth surface is at EDRAM tile 1024 in most pictures; at 30 fps the game also draws it at 1312 and 1328
+            // (the same 1280-wide colour surface at tile 0), and, with 2x multisampling (low speeds at 30 fps), in two 640-wide tiles
+            // from tile 1312, which the renderer draws side by side.
+            const bool sceneSurface = depth &&
+                (((depth->base == 1024 || depth->base == 1312 || depth->base == 1328) && depth->pitch == 1280) ||
+                    (depth->base == 1312 && depth->pitch == 640 && Reg<reg::RB_SURFACE_INFO>().msaa_samples != xenos::MsaaSamples::k1X)) &&
+                (!color[0] || (!color[0]->depth && color[0]->base == 0 && color[0]->pitch == depth->pitch));
+            const bool sceneSurfaces = VelocityWanted() && sceneSurface;
+            const bool velocityFrozen = motionBlurPerObject && sceneSurfaces && HoldSceneVelocity();
+            if (VelocityWanted() && sceneSurfaces && (writeMask >> 12) == 0 &&
+                (!color[3] || color[3] == s_velocityTarget.get() || color[3] == s_heldVelocityTarget.get()))
+            {
+                // A held (paused) picture's writes go to another image so the held one stays as the blur reads it,
+                // while the draws keep the velocity variant and pipelines of the running game.
+                color[3] = velocityFrozen ? HeldSceneVelocityTarget(depth->wide) : SceneVelocityTarget(depth->wide);
+                const bool opaqueDraw = depthControl.z_write_enable && (s_regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) == 0x00010001;
+                // A smackable draw (a barrel, fence section, lightpost) is the one inside the ownership
+                // scope game/hfr.cpp's sorted-playback hook brackets around its draw packets.
+                const bool smackable = initiator.source_select == xenos::SourceSelect::kDMA &&
+                    initiator.index_size == xenos::IndexFormat::kInt16 &&
+                    motionvectors::SmackableScopeMatches(gpu::FrameCount(), dmaBase & 0x1FFFFFFF, count);
+                if ((writeMask & 0xF) && color[0] && !(adoptedColor & 1) && (s_vs->info.constUsed[0] & 0xF) == 0xF)
+                {
+                    motionvectors::g_drawBufferCount = 0;
+                    motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = uint32_t(dmaBase & 0x1FFFFFFC);
+                    for (uint32_t word = 0; word < 3; word++)
+                        for (uint32_t bits = s_vs->info.vertexFetchConstants[word]; bits; bits &= bits - 1)
+                        {
+                            const uint32_t* vf = &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + (word * 32 + uint32_t(__builtin_ctz(bits))) * 2];
+                            if (motionvectors::g_drawBufferCount < 10)
+                                motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = vf[0] & 0x1FFFFFFC;
+                        }
+                    motionvectors::Matrix reprojection;
+                    const uint64_t frame = gpu::FrameCount();
+                    // The vertex shaders of a car's parts (the first 8 digits of their hash), and of what is drawn with
+                    // them: the wheel shaders (580d1cb7, 4ad5b44a, abfb2daf) also draw smackables, trees and props, so
+                    // their draws are a car's only when the car's part-table buffers own them (g_strictOwnership: no
+                    // box or origin fallback), and a smackable's own scope is matched before the vehicle test anyway.
+                    // A draw whose buffers are in a listed car's part models is a car's whatever its shader; any other
+                    // draw of another shader is not followed.
+                    constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d,
+                        // The police helicopter's own parts (HeliRenderConn, drawn from per-picture vertex data so
+                        // no car's model block holds them): seen only at its origin, which the ownership accepts.
+                        0x42832b91, 0xb32bfe28 };
+                    const uint32_t vertexShaderId = uint32_t(s_vs->hash >> 32);
+                    const bool listedShader = std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
+                    const size_t viewIndex = SplitFrame() && RegF(XE_GPU_REG_PA_CL_VPORT_YOFFSET) > 360.0f ? 1 : 0;
+                    const auto& pictures = motionvectors::LookupPictures(frame, viewIndex);
+                    if (skeletal_motion::Enabled() && !SplitFrame() && opaqueDraw &&
+                        (initiator.prim_type == xenos::PrimitiveType::kTriangleList ||
+                            initiator.prim_type == xenos::PrimitiveType::kTriangleStrip) &&
+                        s_vs->hash == skeletal_shader::kCharacterShader)
+                    {
+                        const uint32_t* fetch = &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 95 * 2];
+                        motionvectors::BlurMotion camera;
+                        const bool cut = !motionvectors::LookupBlurMotion(frame, camera) || camera.cut;
+                        const skeletal_vectors::ViewState view{
+                            s_regs[XE_GPU_REG_PA_CL_VTE_CNTL], s_regs[XE_GPU_REG_PA_CL_VPORT_XSCALE],
+                            s_regs[XE_GPU_REG_PA_CL_VPORT_XOFFSET], s_regs[XE_GPU_REG_PA_CL_VPORT_YSCALE],
+                            s_regs[XE_GPU_REG_PA_CL_VPORT_YOFFSET], s_regs[XE_GPU_REG_PA_SC_WINDOW_OFFSET],
+                            s_regs[XE_GPU_REG_PA_SU_SC_MODE_CNTL], s_regs[XE_GPU_REG_PA_SU_VTX_CNTL],
+                            s_regs[XE_GPU_REG_RB_SURFACE_INFO] };
+                        const auto result = skeletal_vectors::g_history.DrawPrevious(gpu::FrameCount(),
+                            fetch[0] & 0x1ffffffcu, ((fetch[1] >> 2) & 0xffffffu) * 4,
+                            &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X], view, cut, skeletalPrevious);
+                        skeletalDraw = result == skeletal_vectors::MatchResult::Matched;
+                    }
+                    const bool strictShader = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
+                    // A draw of a listed vertex shader is a vehicle part whatever its buffers; only a draw of
+                    // another shader is asked of the cars' part tables.
+                    const bool ownsCar = !listedShader && motionvectors::AnyCarOwnsDraw(frame, pictures);
+                    // A strict (wheel/prop) shader draw is a car's part only through a car's part-table buffers: the
+                    // origin and wheel-hub fallbacks are off for these (g_strictOwnership), so when no car
+                    // of the picture or its neighbours owns one of the draw's buffers NoteDraw can only decline
+                    // it. Skip that call.
+                    const bool vehiclePart = listedShader
+                        ? (!strictShader || motionvectors::AnyCarOwnsDrawNear(frame, pictures))
+                        : ownsCar;
+                    motionvectors::g_strictOwnership = strictShader;
+                    const uint64_t meshKey = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32);
+                    motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
+                    // The draw's clip matrix (its constants c0-c3), gathered only when a test below needs it:
+                    // most draws are neither the arrow, nor a smackable, nor a vehicle part.
+                    motionvectors::Matrix drawClip;
+                    bool haveClip = false;
+                    auto clip = [&]() -> const motionvectors::Matrix& {
+                        if (!haveClip)
+                        {
+                            for (uint32_t r = 0; r < 4; r++)
+                                for (uint32_t k = 0; k < 4; k++)
+                                    memcpy(&drawClip[k * 4 + r], &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + r * 4 + k], 4);
+                            haveClip = true;
+                        }
+                        return drawClip;
+                    };
+                    // The GPS direction arrow (Gps::Render's own model, hooked in game/hfr.cpp) is drawn with one
+                    // of the car wheel/prop shaders (580d1cb7), so it is recognised by its clip matrix (the arrow
+                    // matrix the hooks recorded for this picture times the view-projection) before the vehicle
+                    // test: its own turn and pulse, not the camera's. Its record exists only for pictures the
+                    // game drew it in: only then is the clip matrix gathered for the test.
+                    const motionvectors::ArrowPictureInfo* arrow = motionvectors::ArrowRecord(frame, pictures);
+                    if (arrow && motionvectors::ArrowMotion(*arrow, clip(), reprojection))
+                        motion = motionvectors::DrawMotion::Moving;
+                    else if (smackable)
+                        motion = motionvectors::NoteSmackableDraw(frame, s_vs->hash, dmaBase & 0x1FFFFFFF, count, clip(), reprojection, pictures);
+                    else if (vehiclePart && !skeletalDraw)
+                        motion = motionvectors::NoteDraw(frame, meshKey, clip(), reprojection, pictures);
+                    if (skeletalDraw)
+                    {
+                        vehicleIndex = 0;
+                        writeMask |= 0xFu << 12;
+                    }
+                    // Glass still blends its colour, but must keep the opaque surface's velocity behind it.
+                    else if (opaqueDraw && motion == motionvectors::DrawMotion::Moving)
+                    {
+                        vehicleReprojection = reprojection;
+                        haveVehicleReprojection = true;
+                        vehicleIndex = 0;
+                        writeMask |= 0xFu << 12;
+                    }
+                    else if (opaqueDraw)
+                    {
+                        // A static draw (or one with no earlier draw) in front of a vehicle's pixels: it writes the
+                        // "not written" value, as the target is cleared to, instead of leaving the vehicle's vector
+                        // showing through it. (A blended draw, including a car's decals or glass, writes nothing.)
+                        vehicleIndex = 0;
+                        velocityMarker = true;
+                        writeMask |= 0xFu << 12;
+                    }
+                }
+            }
+            out.sceneSurfaces = sceneSurfaces;
+            out.vehicleIndex = vehicleIndex;
+            out.velocityMarker = velocityMarker;
+            out.skeletalDraw = skeletalDraw;
+            out.haveVehicleReprojection = haveVehicleReprojection;
+            if (haveVehicleReprojection)
+                out.vehicleReprojection = vehicleReprojection;
+            if (skeletalDraw)
+                out.skeletalPrevious = skeletalPrevious;
+        }
+
+        // Per-draw velocity data appended to the uploaded constants: the blur constants, the
+        // vehicle's info block and skeletalPrevious's constants. Out of line (noinline) as the
+        // cold part of the constant upload (only velocity/vehicle/character draws).
+        __attribute__((noinline)) void WriteVelocityDrawData(uint8_t* c, bool velocityDraw, bool constLayoutPs, bool vehicleInfo,
+            bool velocityMarker, bool skeletalDraw, bool haveVehicleReprojection, const motionvectors::Matrix& vehicleReprojection,
+            const skeletal_vectors::Constants& skeletalPrevious)
+        {
+            if (velocityDraw && constLayoutPs)
+            {
+                // The per-object blur's constants: slots the shader's packed constants leave free.
+                float velocity[motionvectors::kSlots * 4 * motionvectors::kViewCount]{};
+                const bool split = SplitFrame();
+                for (size_t i = 0; i < (split ? 2u : 1u); ++i)
+                {
+                    motionvectors::BlurMotion motion;
+                    if (s_blurPause[i].Holding())
+                        motion = s_blurPause[i].Snapshot();
+                    else
+                    {
+                        motionvectors::LookupBlurMotion(gpu::FrameCount(), motion, i);
+                        if (!s_motionVectorsRequired)
+                            s_blurPause[i].Capture(motion, s_velocityClearedPicture);
+                    }
+                    motionvectors::VelocityConstants(motion, velocity + i * motionvectors::kSlots * 4);
+                }
+                velocity[17] = split ? 1.0f : 0.0f;
+                memcpy(c + (256 + kVelocityConstants) * 16, velocity, sizeof(velocity));
+            }
+            if (vehicleInfo)
+            {
+                // The velocity variant's block (see kVehicleInfoOffset): the reprojection matrix,
+                // the clip position map (written below, when the viewport is known), the marker
+                // and the y scale. The matrix is only set for a moving vehicle draw; the marker
+                // draw exits on the marker bit and the skeletal shader never reads it.
+                uint8_t* info = c + kVehicleInfoOffset;
+                memset(info, 0, kVehicleInfoBytes);
+                if (haveVehicleReprojection)
+                    memcpy(info, vehicleReprojection.data(), sizeof(motionvectors::Matrix));
+                if (velocityMarker)
+                {
+                    const uint32_t one = 1;
+                    memcpy(info + 5 * 16, &one, sizeof(one));
+                }
+                const float yScale = SplitFrame() ? -0.25f : -0.5f;
+                memcpy(info + 5 * 16 + sizeof(uint32_t), &yScale, sizeof(yScale));
+            }
+            if (skeletalDraw)
+                memcpy(c + kSkeletalOffset, skeletalPrevious.data(), sizeof(skeletalPrevious));
+        }
+
     void Draw(uint32_t initiatorValue, uint32_t dmaBase, uint32_t dmaSizeValue)
     {
         if (!s_vk)
             return;
+        // One read of the Motion Blur setting for all per-draw blur flags and variant bits below.
+        const int32_t motionBlurSetting = s_motionBlurSetting;
+        const bool motionBlurOff = motionBlurSetting == settings::kMotionBlurOff;
+        const bool motionBlurPerObject = motionBlurSetting == settings::kMotionBlurPerObject;
+        const bool motionBlurOriginal = motionBlurSetting == settings::kMotionBlurOriginal;
         reg::VGT_DRAW_INITIATOR initiator;
         initiator.value = initiatorValue;
         auto edramMode = Reg<reg::RB_MODECONTROL>().edram_mode;
@@ -13918,145 +14138,17 @@ void main()
         }
         // The vehicles' velocity: every draw into the scene's targets also attaches the velocity target as
         // colour 3 (a pass restarts when its attachments change), writing it only for a car's or a prop's own
-        // draws, and "not written" for any other opaque draw, which covers the vectors behind it. A car's draw is
-        // one whose vertex buffers are among a listed car's part models (motion_vectors.h); the draw's clip
-        // matrix (its vertex shader's c0-c3: world * view-projection, as columns) gives its motion.
-        int vehicleIndex = -1;
-        bool velocityMarker = false;  // a draw that is not a vehicle's covers its pixels with "not written"
-        bool skeletalDraw = false;
-        skeletal_vectors::Constants skeletalPrevious{};
-        motionvectors::Matrix vehicleReprojection = motionvectors::Identity();
-        // The scene's depth surface is at EDRAM tile 1024 in most pictures; at 30 fps the game also draws it at 1312 and 1328
-        // (the same 1280-wide colour surface at tile 0), and, with 2x multisampling (low speeds at 30 fps), in two 640-wide tiles
-        // from tile 1312, which the renderer draws side by side.
-        const bool sceneSurface = depth &&
-            (((depth->base == 1024 || depth->base == 1312 || depth->base == 1328) && depth->pitch == 1280) ||
-                (depth->base == 1312 && depth->pitch == 640 && surface.msaa_samples != xenos::MsaaSamples::k1X)) &&
-            (!color[0] || (!color[0]->depth && color[0]->base == 0 && color[0]->pitch == depth->pitch));
-        const bool sceneSurfaces = VelocityWanted() && sceneSurface;
-        const bool velocityFrozen = s_motionBlurSetting == settings::kMotionBlurPerObject &&
-            sceneSurfaces && HoldSceneVelocity();
-        if (VelocityWanted() && sceneSurfaces && (writeMask >> 12) == 0 &&
-            (!color[3] || color[3] == s_velocityTarget.get() || color[3] == s_heldVelocityTarget.get()))
-        {
-            // A held (paused) picture's writes go to another image so the held one stays as the blur reads it,
-            // while the draws keep the velocity variant and pipelines of the running game.
-            color[3] = velocityFrozen ? HeldSceneVelocityTarget(depth->wide) : SceneVelocityTarget(depth->wide);
-            const bool opaqueDraw = depthControl.z_write_enable && (s_regs[XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) == 0x00010001;
-            // A smackable draw (a barrel, fence section, lightpost) is the one inside the ownership
-            // scope game/hfr.cpp's sorted-playback hook brackets around its draw packets.
-            const bool smackable = initiator.source_select == xenos::SourceSelect::kDMA &&
-                initiator.index_size == xenos::IndexFormat::kInt16 &&
-                motionvectors::SmackableScopeMatches(gpu::FrameCount(), dmaBase & 0x1FFFFFFF, count);
-            if ((writeMask & 0xF) && color[0] && !(adoptedColor & 1) && (s_vs->info.constUsed[0] & 0xF) == 0xF)
-            {
-                motionvectors::g_drawBufferCount = 0;
-                motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = uint32_t(dmaBase & 0x1FFFFFFC);
-                for (uint32_t word = 0; word < 3; word++)
-                    for (uint32_t bits = s_vs->info.vertexFetchConstants[word]; bits; bits &= bits - 1)
-                    {
-                        const uint32_t* vf = &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + (word * 32 + uint32_t(__builtin_ctz(bits))) * 2];
-                        if (motionvectors::g_drawBufferCount < 10)
-                            motionvectors::g_drawBuffers[motionvectors::g_drawBufferCount++] = vf[0] & 0x1FFFFFFC;
-                    }
-                motionvectors::Matrix reprojection;
-                const uint64_t frame = gpu::FrameCount();
-                // The vertex shaders of a car's parts (the first 8 digits of their hash), and of what is drawn with
-                // them: the wheel shaders (580d1cb7, 4ad5b44a, abfb2daf) also draw smackables, trees and props, so
-                // their draws are a car's only when the car's part-table buffers own them (g_strictOwnership: no
-                // box or origin fallback), and a smackable's own scope is matched before the vehicle test anyway.
-                // A draw whose buffers are in a listed car's part models is a car's whatever its shader; any other
-                // draw of another shader is not followed.
-                constexpr uint32_t kVehicleShaders[] = { 0xf3cb08fa, 0x31a7fc62, 0x50eb5376, 0x580d1cb7, 0x4ad5b44a, 0xabfb2daf, 0x9fd9f10d,
-                    // The police helicopter's own parts (HeliRenderConn, drawn from per-picture vertex data so
-                    // no car's model block holds them): seen only at its origin, which the ownership accepts.
-                    0x42832b91, 0xb32bfe28 };
-                const uint32_t vertexShaderId = uint32_t(s_vs->hash >> 32);
-                const bool listedShader = std::find(std::begin(kVehicleShaders), std::end(kVehicleShaders), vertexShaderId) != std::end(kVehicleShaders);
-                const size_t viewIndex = SplitFrame() && RegF(XE_GPU_REG_PA_CL_VPORT_YOFFSET) > 360.0f ? 1 : 0;
-                const auto& pictures = motionvectors::LookupPictures(frame, viewIndex);
-                if (skeletal_motion::Enabled() && !SplitFrame() && opaqueDraw &&
-                    (initiator.prim_type == xenos::PrimitiveType::kTriangleList ||
-                        initiator.prim_type == xenos::PrimitiveType::kTriangleStrip) &&
-                    s_vs->hash == skeletal_shader::kCharacterShader)
-                {
-                    const uint32_t* fetch = &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 95 * 2];
-                    motionvectors::BlurMotion camera;
-                    const bool cut = !motionvectors::LookupBlurMotion(frame, camera) || camera.cut;
-                    const skeletal_vectors::ViewState view{
-                        s_regs[XE_GPU_REG_PA_CL_VTE_CNTL], s_regs[XE_GPU_REG_PA_CL_VPORT_XSCALE],
-                        s_regs[XE_GPU_REG_PA_CL_VPORT_XOFFSET], s_regs[XE_GPU_REG_PA_CL_VPORT_YSCALE],
-                        s_regs[XE_GPU_REG_PA_CL_VPORT_YOFFSET], s_regs[XE_GPU_REG_PA_SC_WINDOW_OFFSET],
-                        s_regs[XE_GPU_REG_PA_SU_SC_MODE_CNTL], s_regs[XE_GPU_REG_PA_SU_VTX_CNTL],
-                        s_regs[XE_GPU_REG_RB_SURFACE_INFO] };
-                    const auto result = skeletal_vectors::g_history.DrawPrevious(gpu::FrameCount(),
-                        fetch[0] & 0x1ffffffcu, ((fetch[1] >> 2) & 0xffffffu) * 4,
-                        &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X], view, cut, skeletalPrevious);
-                    skeletalDraw = result == skeletal_vectors::MatchResult::Matched;
-                }
-                const bool strictShader = vertexShaderId == 0x580d1cb7 || vertexShaderId == 0x4ad5b44a || vertexShaderId == 0xabfb2daf;
-                // A draw of a listed vertex shader is a vehicle part whatever its buffers; only a draw of
-                // another shader is asked of the cars' part tables.
-                const bool ownsCar = !listedShader && motionvectors::AnyCarOwnsDraw(frame, pictures);
-                // A strict (wheel/prop) shader draw is a car's part only through a car's part-table buffers:
-                // the origin and wheel-hub fallbacks are off for these (g_strictOwnership), so when no car
-                // of the picture or its neighbours owns one of the draw's buffers NoteDraw can only decline
-                // it. Skip that call.
-                const bool vehiclePart = listedShader
-                    ? (!strictShader || motionvectors::AnyCarOwnsDrawNear(frame, pictures))
-                    : ownsCar;
-                motionvectors::g_strictOwnership = strictShader;
-                const uint64_t meshKey = (s_vs->hash * 0x9E3779B97F4A7C15ull) ^ (s_ps->hash << 1) ^ (uint64_t(count) << 32);
-                motionvectors::DrawMotion motion = motionvectors::DrawMotion::Static;
-                // The draw's clip matrix (its constants c0-c3), gathered only when a test below needs it:
-                // most draws are neither the arrow, nor a smackable, nor a vehicle part.
-                motionvectors::Matrix drawClip;
-                bool haveClip = false;
-                auto clip = [&]() -> const motionvectors::Matrix& {
-                    if (!haveClip)
-                    {
-                        for (uint32_t r = 0; r < 4; r++)
-                            for (uint32_t k = 0; k < 4; k++)
-                                memcpy(&drawClip[k * 4 + r], &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + r * 4 + k], 4);
-                        haveClip = true;
-                    }
-                    return drawClip;
-                };
-                // The GPS direction arrow (Gps::Render's own model, hooked in game/hfr.cpp) is drawn with one
-                // of the car wheel/prop shaders (580d1cb7), so it is recognised by its clip matrix (the arrow
-                // matrix the hooks recorded for this picture times the view-projection) before the vehicle
-                // test: its own turn and pulse, not the camera's. Its record exists only for pictures the
-                // game drew it in: only then is the clip matrix gathered for the test.
-                const motionvectors::ArrowPictureInfo* arrow = motionvectors::ArrowRecord(frame, pictures);
-                if (arrow && motionvectors::ArrowMotion(*arrow, clip(), reprojection))
-                    motion = motionvectors::DrawMotion::Moving;
-                else if (smackable)
-                    motion = motionvectors::NoteSmackableDraw(frame, s_vs->hash, dmaBase & 0x1FFFFFFF, count, clip(), reprojection, pictures);
-                else if (vehiclePart && !skeletalDraw)
-                    motion = motionvectors::NoteDraw(frame, meshKey, clip(), reprojection, pictures);
-                if (skeletalDraw)
-                {
-                    vehicleIndex = 0;
-                    writeMask |= 0xFu << 12;
-                }
-                // Glass still blends its colour, but must keep the opaque surface's velocity behind it.
-                else if (opaqueDraw && motion == motionvectors::DrawMotion::Moving)
-                {
-                    vehicleReprojection = reprojection;
-                    vehicleIndex = 0;
-                    writeMask |= 0xFu << 12;
-                }
-                else if (opaqueDraw)
-                {
-                    // A static draw (or one with no earlier draw) in front of a vehicle's pixels: it writes the
-                    // "not written" value, as the target is cleared to, instead of leaving the vehicle's vector
-                    // showing through it. (A blended draw, including a car's decals or glass, writes nothing.)
-                    vehicleIndex = 0;
-                    velocityMarker = true;
-                    writeMask |= 0xFu << 12;
-                }
-            }
-        }
+        // draws, and "not written" for any other opaque draw, which covers the vectors behind it. The attach
+        // and the draw's motion classification are out of line (AttachSceneVelocity) so the common Draw path
+        // stays small.
+        VelocityDrawResult velocityDrawResult;
+        AttachSceneVelocity(velocityDrawResult, color, depth, depthControl, initiator, dmaBase, count, adoptedColor, writeMask,
+            motionBlurPerObject);
+        const bool sceneSurfaces = velocityDrawResult.sceneSurfaces;
+        int vehicleIndex = velocityDrawResult.vehicleIndex;
+        bool velocityMarker = velocityDrawResult.velocityMarker;
+        bool skeletalDraw = velocityDrawResult.skeletalDraw;
+        const bool haveVehicleReprojection = velocityDrawResult.haveVehicleReprojection;
         // Before the textures are looked up: a draw into scaled targets
         // samples scaled textures (every attachment shares the pitch, so the scale).
         // (Not the cube's own factor, NFSMW_CUBE_AA=ss: its draws take the
@@ -14254,13 +14346,13 @@ void main()
 
         // Pipeline state.
         // (The per-object blur pass also samples the vehicles' velocity: binding 31.)
-        const bool shotBlurDraw = s_motionBlurSetting == settings::kMotionBlurPerObject &&
+        const bool combinePs = s_ps->hash == gpu::bloom::kCombinePs;
+        const bool shotBlurDraw = motionBlurPerObject &&
             s_ps->hash == gpu::bloom::kShotCombinePs && s_ps->info.constPacked;
-        if (s_motionBlurSetting == settings::kMotionBlurPerObject &&
+        if (motionBlurPerObject &&
             s_ps->hash == gpu::bloom::kShotCombinePs && !s_ps->info.constPacked)
             LogOnce(0x74c891970bd63fcaull, "cutscene blur requires packed shader constants");
-        const bool velocityViewDraw = s_motionBlurSetting == settings::kMotionBlurPerObject &&
-            (FindShaderOverride(s_ps->hash) || shotBlurDraw);
+        const bool velocityViewDraw = motionBlurPerObject && (combinePs || shotBlurDraw);
         // NFSMW_MV_JFA: the per-object blur's combine (not the cutscene shot's) also reads the
         // JFA-dilated object velocities (binding 30). With the JFA blur off nothing changes here:
         // the same extra binding (31 only), shader variant and pipeline as before the JFA work.
@@ -14441,11 +14533,14 @@ void main()
         if ((key.pad >> 2) & 3)
             layoutChoice = &GetUiMaskTextureLayout(*s_vs, *s_ps, extraPs2D);
 
-        uint32_t motionVariant = s_motionBlurSetting != settings::kMotionBlurOriginal && FindShaderOverride(s_ps->hash)
-            ? (s_motionBlurSetting == settings::kMotionBlurOff ? kPipelineVariantMotionBlurOff : 0u) |
-                (s_motionBlurSetting == settings::kMotionBlurPerObject ?
-                    kPipelineVariantPerObjectBlur | (s_longMotionBlurShutter ? kPipelineVariantLongShutter : 0u) : 0u)
-            : 0u;
+        uint32_t motionVariant = 0;
+        if (combinePs && !motionBlurOriginal)
+        {
+            if (motionBlurOff)
+                motionVariant = kPipelineVariantMotionBlurOff;
+            else if (motionBlurPerObject)
+                motionVariant = kPipelineVariantPerObjectBlur | (s_longMotionBlurShutter ? kPipelineVariantLongShutter : 0u);
+        }
         if (shotBlurDraw)
             motionVariant |= kPipelineVariantPerObjectBlur | (s_longMotionBlurShutter ? kPipelineVariantLongShutter : 0u);
         if (jfaBlurDraw)
@@ -14456,7 +14551,7 @@ void main()
             motionVariant |= kPipelineVariantVehicleVelocity;
         key.pad |= motionVariant << kPipelineMotionShift;
         const bool velocityDraw = (motionVariant & kPipelineVariantPerObjectBlur) != 0;
-        if (velocityDraw && s_motionBlurSetting == settings::kMotionBlurPerObject)
+        if (velocityDraw && motionBlurPerObject)
             HoldSceneVelocity();
         bool pipelinePending;
         // Draws that make up the picture wait for their pipeline rather than being skipped while it
@@ -14467,7 +14562,7 @@ void main()
         // bloom chain among them: a skipped pass left the frame black). The game's own object draws
         // keep the asynchronous budget: an object may wait a frame or two for its shader. Right after
         // the Motion Blur setting changes, GetPipeline waits in full for everything (see ApplyLiveSettings).
-        const bool picturePass = FindShaderOverride(s_ps->hash) || s_ps->hash == gpu::bloom::kShotCombinePs || !depth ||
+        const bool picturePass = combinePs || s_ps->hash == gpu::bloom::kShotCombinePs || !depth ||
             !depthControl.z_enable;
         const bool waitPipeline = (key.pad & kPipelineMotionMask) != 0 || picturePass;
         VkPipeline pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
@@ -14851,7 +14946,7 @@ void main()
         const Shader* constLayoutVs = s_vs->info.constPacked ? s_vs : nullptr;
         const Shader* constLayoutPs = s_ps->info.constPacked ? s_ps : nullptr;
         const VkDeviceSize constantBytes = kConstantsSize + (vehicleIndex >= 0 ? kVehicleInfoBytes : 0) +
-            (skeletalDraw ? sizeof(skeletalPrevious) : 0);
+            (skeletalDraw ? sizeof(velocityDrawResult.skeletalPrevious) : 0);
 #ifdef __ANDROID__
         // NFSMW_CP_CONST_REUSE: constants written again with the values the
         // last upload holds (this submission, the same layouts) aren't dirty.
@@ -14982,50 +15077,14 @@ void main()
                 };
                 copyStage(constLayoutVs, 0);    // pc.vsConstBase
                 copyStage(constLayoutPs, 256);  // pc.psConstBase
-                if (velocityDraw && constLayoutPs)
-                {
-                    // The per-object blur's constants: slots the shader's packed constants leave free.
-                    float velocity[motionvectors::kSlots * 4 * motionvectors::kViewCount]{};
-                    const bool split = SplitFrame();
-                    for (size_t i = 0; i < (split ? 2u : 1u); ++i)
-                    {
-                        motionvectors::BlurMotion motion;
-                        if (s_blurPause[i].Holding())
-                            motion = s_blurPause[i].Snapshot();
-                        else
-                        {
-                            motionvectors::LookupBlurMotion(gpu::FrameCount(), motion, i);
-                            if (!s_motionVectorsRequired)
-                                s_blurPause[i].Capture(motion, s_velocityClearedPicture);
-                        }
-                        motionvectors::VelocityConstants(motion, velocity + i * motionvectors::kSlots * 4);
-                    }
-                    velocity[17] = split ? 1.0f : 0.0f;
-                    memcpy(c + (256 + kVelocityConstants) * 16, velocity, sizeof(velocity));
-                }
+                if (velocityDraw || vehicleIndex >= 0 || skeletalDraw)
+                    WriteVelocityDrawData(c, velocityDraw, constLayoutPs != nullptr, vehicleIndex >= 0, velocityMarker, skeletalDraw,
+                        haveVehicleReprojection, velocityDrawResult.vehicleReprojection, velocityDrawResult.skeletalPrevious);
                 s_lastConstLayoutVs = constLayoutVs;
                 s_lastConstLayoutPs = constLayoutPs;
                 memcpy(c + 512 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], 48 * 16);
                 memcpy(c + 560 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], 2 * 16);
                 memcpy(c + 562 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 8 * 16);
-                if (vehicleIndex >= 0)
-                {
-                    // The velocity variant's block (see kVehicleInfoOffset): the reprojection matrix,
-                    // the clip position map (written below, when the viewport is known), the marker
-                    // and the y scale.
-                    uint8_t* info = c + kVehicleInfoOffset;
-                    memset(info, 0, kVehicleInfoBytes);
-                    memcpy(info, vehicleReprojection.data(), sizeof(motionvectors::Matrix));
-                    if (velocityMarker)
-                    {
-                        const uint32_t one = 1;
-                        memcpy(info + 5 * 16, &one, sizeof(one));
-                    }
-                    const float yScale = SplitFrame() ? -0.25f : -0.5f;
-                    memcpy(info + 5 * 16 + sizeof(uint32_t), &yScale, sizeof(yScale));
-                }
-                if (skeletalDraw)
-                    memcpy(c + kSkeletalOffset, skeletalPrevious.data(), sizeof(skeletalPrevious));
                 s_lastConstantsOffset = at;
                 s_lastConstantsSubmission = s_submissionCounter;
                 s_stats.constantUploads++;

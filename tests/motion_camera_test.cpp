@@ -981,18 +981,21 @@ static void CheckRendererPausedVelocity(const char* path)
             code += (c == std::string::npos ? line : line.substr(0, c)) + "\n";
         }
     }
-    assert(draw.find("color[3]=velocityFrozen?HeldSceneVelocityTarget(depth->wide):SceneVelocityTarget(depth->wide);") !=
+    const std::string all = SquashCode(code);
+    // The velocity attach/motion classification and its per-draw velocity data moved out of Draw into
+    // AttachSceneVelocity / WriteVelocityDrawData (noinline helpers); the checks below read the file.
+    assert(all.find("color[3]=velocityFrozen?HeldSceneVelocityTarget(depth->wide):SceneVelocityTarget(depth->wide);") !=
         std::string::npos);
-    assert(draw.find("color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()") != std::string::npos);
+    assert(all.find("color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()") != std::string::npos);
     assert(draw.find("if(color[3]&&(color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()))key.blend[3]=~0u;") !=
         std::string::npos);
     // The combine (plain in Original too) and the full-screen passes wait for their pipeline instead
     // of being skipped: a skipped combine or bloom pass blacked the frame. A Motion Blur mode change
     // waits in full for a moment, since the other mode's scene pipelines are all new.
-    assert(draw.find("constboolpicturePass=FindShaderOverride(s_ps->hash)||s_ps->hash==gpu::bloom::kShotCombinePs||!depth||!depthControl.z_enable;") !=
+    assert(all.find("constboolcombinePs=s_ps->hash==gpu::bloom::kCombinePs;") != std::string::npos);
+    assert(draw.find("constboolpicturePass=combinePs||s_ps->hash==gpu::bloom::kShotCombinePs||!depth||!depthControl.z_enable;") !=
         std::string::npos);
     assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0||picturePass;") != std::string::npos);
-    const std::string all = SquashCode(code);
     assert(all.find("if(blurSetting!=s_motionBlurSetting){s_motionBlurSetting=blurSetting;s_waitPipelinesUntil=s_frame+120;}") !=
         std::string::npos);
     const size_t held = all.find("RenderTarget*HeldSceneVelocityTarget(boolwide)");
@@ -1091,22 +1094,22 @@ static void CheckRendererPausedVelocity(const char* path)
     // The GPS direction arrow is drawn with a car wheel/prop shader (580d1cb7): its clip-matrix test
     // must come before the vehicle test, or the arrow is taken for a car part (NoteDraw) and falls
     // back to the camera's motion.
-    const size_t arrowTest = draw.find("if(arrow&&motionvectors::ArrowMotion(*arrow,clip(),reprojection))");
-    const size_t vehicleTest = draw.find("if(vehiclePart&&!skeletalDraw)");
+    const size_t arrowTest = all.find("if(arrow&&motionvectors::ArrowMotion(*arrow,clip(),reprojection))");
+    const size_t vehicleTest = all.find("if(vehiclePart&&!skeletalDraw)");
     assert(arrowTest != std::string::npos && vehicleTest != std::string::npos && arrowTest < vehicleTest);
     // Strict (wheel/prop) shader draws only pass NoteDraw when a car of the picture or its neighbours
     // owns one of the draw's buffers; non-strict listed shaders keep the unconditional vehicle path.
-    assert(draw.find("constboolstrictShader=vertexShaderId==0x580d1cb7||vertexShaderId==0x4ad5b44a||vertexShaderId==0xabfb2daf;") !=
+    assert(all.find("constboolstrictShader=vertexShaderId==0x580d1cb7||vertexShaderId==0x4ad5b44a||vertexShaderId==0xabfb2daf;") !=
         std::string::npos);
-    assert(draw.find("constboolvehiclePart=listedShader?(!strictShader||motionvectors::AnyCarOwnsDrawNear(frame,pictures)):ownsCar;") !=
+    assert(all.find("constboolvehiclePart=listedShader?(!strictShader||motionvectors::AnyCarOwnsDrawNear(frame,pictures)):ownsCar;") !=
         std::string::npos);
     // Smackable props (barrels, fences, lightposts): a draw inside the ownership scope game/hfr.cpp's
     // sorted-playback hook brackets it with gets its own motion from NoteSmackableDraw, before the
     // vehicle path (the wheel shaders draw props and cars alike; the arrow test still comes first).
-    const size_t smackableTest = draw.find("constboolsmackable=initiator.source_select==xenos::SourceSelect::kDMA&&"
+    const size_t smackableTest = all.find("constboolsmackable=initiator.source_select==xenos::SourceSelect::kDMA&&"
         "initiator.index_size==xenos::IndexFormat::kInt16&&"
         "motionvectors::SmackableScopeMatches(gpu::FrameCount(),dmaBase&0x1FFFFFFF,count);");
-    const size_t smackableMotion = draw.find("elseif(smackable)motion=motionvectors::NoteSmackableDraw(frame,"
+    const size_t smackableMotion = all.find("elseif(smackable)motion=motionvectors::NoteSmackableDraw(frame,"
         "s_vs->hash,dmaBase&0x1FFFFFFF,count,clip(),reprojection,pictures);");
     assert(smackableTest != std::string::npos && smackableMotion != std::string::npos);
     assert(arrowTest < smackableMotion && smackableMotion < vehicleTest);
