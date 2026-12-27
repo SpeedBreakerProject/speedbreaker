@@ -960,6 +960,19 @@ static std::string SquashCode(const std::string& s)
     return r;
 }
 
+// The camera's motion vectors must see the current world step even when Smooth Motion is off
+// (s_step is only updated with s_render2); a stale step halves the cut limit.
+static void CheckHfrCameraStep(const char* path)
+{
+    std::ifstream f(path);
+    assert(f.good());
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const std::string all = SquashCode(ss.str());
+    assert(all.find("motionvectors::Publish(v,vp,std::move(vehicles),nitrous,game::g_pauseMenuSignal.Snapshot(),viewId-1,double(Step(base)),carSpeed);") !=
+        std::string::npos);
+}
+
 // A paused picture holds the velocity image the blur reads (BlurPause): its scene draws still attach
 // a velocity target, of the same format, and keep the velocity shader variant, so they use the
 // pipelines the running game already compiled instead of new plain ones skipped while they compile.
@@ -2005,4 +2018,6 @@ int main(int argc, char** argv)
     CheckSmackableHistory();
     if (argc > 1)
         CheckRendererPausedVelocity(argv[1]);
+    if (argc > 2)
+        CheckHfrCameraStep(argv[2]);
 }

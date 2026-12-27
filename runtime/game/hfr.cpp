@@ -1779,7 +1779,7 @@ SB_HOOK(sub_8243EAC0)
                     }
             const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
                 anchorId, anchorWorld, double(s_step)) : -1.0f;
-            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(s_step), carSpeed);
+            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(Step(base)), carSpeed);
         }
         catch (const std::exception& e)
         {
