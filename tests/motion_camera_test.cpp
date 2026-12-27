@@ -1007,7 +1007,8 @@ static void CheckRendererPausedVelocity(const char* path)
     // rely on v0.2.9's pipeline wait rule (boot/loading frames wait in full).
     assert(all.find("constboolcombinePs=s_ps->hash==gpu::bloom::kCombinePs;") != std::string::npos);
     assert(draw.find("constboolcombineMotion=(combinePs||shotBlurDraw)&&(key.pad&kPipelineMotionMask)!=0;") != std::string::npos);
-    assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0&&!combineMotion;") != std::string::npos);
+    assert(draw.find("constboolwaitPipeline=((key.pad&kPipelineMotionMask)!=0&&!combineMotion)||(sceneSurfaces&&motionBlurPerObject);") !=
+        std::string::npos);
     assert(draw.find("if(combineMotion&&(pipelinePending||pipeline==VK_NULL_HANDLE))") != std::string::npos);
     assert(draw.find("key.pad&=~kPipelineMotionMask;") != std::string::npos);
     // Opaque marker-only draws share the cached constants upload: their per-draw vehicle block is
