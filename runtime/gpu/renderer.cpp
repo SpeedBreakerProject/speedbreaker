@@ -2470,10 +2470,11 @@ vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShu
                     vec2 sbOffset = vec2(cos(sbAngle), sin(sbAngle)) * sbReach;
                     vec2 sbUvN = sbClampView(sbUv + sbOffset / sbPictureSize, sbUv.y);
                     vec2 sbObjectN = sbObjectAt(sbUvN);
+                    if (!(sbObjectN.x < 100.0)) continue;
                     // The depth copy has one level: LOD 0 needs no derivative of its own, so this
                     // stays exact even here, in the loop.
                     float sbDepthN = textureLod(t2d_4, sbUvN, 0.0).x;
-                    if (sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                    if ((1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
                     {
                         vec2 sbVn = sbObjectVelocity(sbObjectN);
                         vec2 sbA = sbVn * sbPictureSize, sbB = sbSpread * sbPictureSize;
@@ -2562,10 +2563,11 @@ vec3 sbTrailColor(sampler2D sbTex, vec2 sbUv, uint sbSlot, vec2 sbV, float sbShu
                     vec2 sbOffset = vec2(cos(sbAngle), sin(sbAngle)) * sbReach;
                     vec2 sbUvN = sbClampView(sbUv + sbOffset / sbPictureSize, sbUv.y);
                     vec2 sbObjectN = sbObjectAt(sbUvN);
+                    if (!(sbObjectN.x < 100.0)) continue;
                     // The depth copy has one level: LOD 0 needs no derivative of its own, so this
                     // stays exact even here, in the loop.
                     float sbDepthN = textureLod(t2d_4, sbUvN, 0.0).x;
-                    if (sbObjectN.x < 100.0 && (1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
+                    if ((1.0 - sbDepthN) > (1.0 - sbDepth0) * 1.08)
                     {
                         vec2 sbVn = sbObjectVelocity(sbObjectN);
                         vec2 sbA = sbVn * sbPictureSize, sbB = sbSpread * sbPictureSize;

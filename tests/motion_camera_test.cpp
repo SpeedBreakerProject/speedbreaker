@@ -995,6 +995,11 @@ static void CheckRendererPausedVelocity(const char* path)
         }
     }
     const std::string all = SquashCode(code);
+    // The blur spread loop tests the neighbour's object velocity before fetching its depth: most
+    // probes are scenery, so the depth fetch is skipped there (both the pre-JFA and JFA loops).
+    const std::string spreadDepth = "if(!(sbObjectN.x<100.0))continue;floatsbDepthN=textureLod(t2d_4,sbUvN,0.0).x;";
+    const size_t firstSpread = all.find(spreadDepth);
+    assert(firstSpread != std::string::npos && all.find(spreadDepth, firstSpread + 1) != std::string::npos);
     // The velocity attach/motion classification and its per-draw velocity data moved out of Draw into
     // AttachSceneVelocity / WriteVelocityDrawData (noinline helpers); the checks below read the file.
     assert(all.find("color[3]=velocityFrozen?HeldSceneVelocityTarget(depth->wide):SceneVelocityTarget(depth->wide);") !=
