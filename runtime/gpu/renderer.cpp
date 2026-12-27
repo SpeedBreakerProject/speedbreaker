@@ -14566,18 +14566,24 @@ void main()
         if (velocityDraw && motionBlurPerObject)
             HoldSceneVelocity();
         bool pipelinePending;
-        // Draws that make up the picture wait for their pipeline rather than being skipped while it
-        // compiles: the motion-vector variants (a vehicle or character must not vanish while its new
-        // variant is built; the combine with Motion Blur Off or Per-object draws every frame); the
-        // combine that composes the picture in every mode (plain in Original, where skipping it left
-        // the frame black); and the full-screen passes around it (no depth target or depth test, the
-        // bloom chain among them: a skipped pass left the frame black). The game's own object draws
-        // keep the asynchronous budget: an object may wait a frame or two for its shader. Right after
-        // the Motion Blur setting changes, GetPipeline waits in full for everything (see ApplyLiveSettings).
-        const bool picturePass = combinePs || s_ps->hash == gpu::bloom::kShotCombinePs || !depth ||
-            !depthControl.z_enable;
-        const bool waitPipeline = (key.pad & kPipelineMotionMask) != 0 || picturePass;
+        // Motion-vector draws wait for their pipeline rather than being skipped while it compiles
+        // (a vehicle or character must not vanish while its new variant is built). The combine and
+        // the cutscene-shot composite instead draw their original pipeline while the blur variant
+        // compiles, and fall back to it if the variant fails: the frame is never skipped or black,
+        // and a failed variant leaves the original blur/composite up. Plain passes rely on
+        // v0.2.9's pipeline wait rule (boot/loading frames wait in full). Right after the Motion
+        // Blur setting changes, GetPipeline waits in full for everything (see ApplyLiveSettings).
+        const bool combineMotion = (combinePs || shotBlurDraw) && (key.pad & kPipelineMotionMask) != 0;
+        const bool waitPipeline = (key.pad & kPipelineMotionMask) != 0 && !combineMotion;
         VkPipeline pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
+        if (combineMotion && (pipelinePending || pipeline == VK_NULL_HANDLE))
+        {
+            if (!pipelinePending)
+                LogOnce(s_ps->hash ^ 0x53484f54, shotBlurDraw ? "cutscene blur pipeline failed; using the original composite"
+                                                                : "motion blur combine pipeline failed; using the original composite");
+            key.pad &= ~kPipelineMotionMask;
+            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
+        }
         const uint32_t fallbackVariants = samplesBit | (key.pad & kPipelineMotionMask);
         if (pipelinePending && (key.pad & ~fallbackVariants))
         {
@@ -14595,12 +14601,6 @@ void main()
             velocityMarker = true;
             key.pad &= ~(kPipelineVariantSkeletalVelocity << kPipelineMotionShift);
             key.pad |= kPipelineVariantVehicleVelocity << kPipelineMotionShift;
-            pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
-        }
-        if (shotBlurDraw && !pipelinePending && pipeline == VK_NULL_HANDLE)
-        {
-            LogOnce(s_ps->hash ^ 0x53484f54, "cutscene blur pipeline failed; using the original composite");
-            key.pad &= ~((kPipelineVariantPerObjectBlur | kPipelineVariantLongShutter) << kPipelineMotionShift);
             pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
         }
         if (pipelinePending)

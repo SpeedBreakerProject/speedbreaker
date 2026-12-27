@@ -1002,13 +1002,14 @@ static void CheckRendererPausedVelocity(const char* path)
     assert(all.find("color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()") != std::string::npos);
     assert(draw.find("if(color[3]&&(color[3]==s_velocityTarget.get()||color[3]==s_heldVelocityTarget.get()))key.blend[3]=~0u;") !=
         std::string::npos);
-    // The combine (plain in Original too) and the full-screen passes wait for their pipeline instead
-    // of being skipped: a skipped combine or bloom pass blacked the frame. A Motion Blur mode change
-    // waits in full for a moment, since the other mode's scene pipelines are all new.
+    // The combine and cutscene composite fall back to their original pipeline while a blur
+    // variant compiles or if it fails; motion-vector draws wait instead of skipping. Plain passes
+    // rely on v0.2.9's pipeline wait rule (boot/loading frames wait in full).
     assert(all.find("constboolcombinePs=s_ps->hash==gpu::bloom::kCombinePs;") != std::string::npos);
-    assert(draw.find("constboolpicturePass=combinePs||s_ps->hash==gpu::bloom::kShotCombinePs||!depth||!depthControl.z_enable;") !=
-        std::string::npos);
-    assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0||picturePass;") != std::string::npos);
+    assert(draw.find("constboolcombineMotion=(combinePs||shotBlurDraw)&&(key.pad&kPipelineMotionMask)!=0;") != std::string::npos);
+    assert(draw.find("constboolwaitPipeline=(key.pad&kPipelineMotionMask)!=0&&!combineMotion;") != std::string::npos);
+    assert(draw.find("if(combineMotion&&(pipelinePending||pipeline==VK_NULL_HANDLE))") != std::string::npos);
+    assert(draw.find("key.pad&=~kPipelineMotionMask;") != std::string::npos);
     // Opaque marker-only draws share the cached constants upload: their per-draw vehicle block is
     // fixed (zero matrix, marker, y scale by SplitFrame) and their shader never reads the clip map.
     assert(all.find("constboolmarkerOnly=vehicleIndex>=0&&!haveVehicleReprojection&&!skeletalDraw&&velocityMarker&&!velocityDraw;") !=
