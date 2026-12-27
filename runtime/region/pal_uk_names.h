@@ -6,6 +6,7 @@
 // missing here is a build error: rerun survey/region_map.py table --region pal-uk.
 #pragma once
 
+#define SB_PAL_UK_sub_8211D510 sub_8211D510
 #define SB_PAL_UK_sub_82134608 sub_82134608
 #define SB_PAL_UK_sub_82148818 sub_82148818
 #define SB_PAL_UK_sub_8214B758 sub_8214B758
@@ -28,10 +29,18 @@
 #define SB_PAL_UK_sub_8227FF60 sub_8227FF88
 #define SB_PAL_UK_sub_82282A58 sub_82282A80
 #define SB_PAL_UK_sub_82282F18 sub_82282F40
+#define SB_PAL_UK_sub_82284040 sub_82284068
+#define SB_PAL_UK_sub_822840D0 sub_822840F8
+#define SB_PAL_UK_sub_82284698 sub_822846C0
+#define SB_PAL_UK_sub_82284800 sub_82284828
+#define SB_PAL_UK_sub_82284910 sub_82284938
+#define SB_PAL_UK_sub_82285B90 sub_82285BB8
+#define SB_PAL_UK_sub_82285D50 sub_82285D78
 #define SB_PAL_UK_sub_822A6BF0 sub_822A6C18
 #define SB_PAL_UK_sub_822A9798 sub_822A97C0
 #define SB_PAL_UK_sub_822AA780 sub_822AA7A8
 #define SB_PAL_UK_sub_822AA818 sub_822AA840
+#define SB_PAL_UK_sub_822B1B58 sub_822B1B80
 #define SB_PAL_UK_sub_822B8458 sub_822B8490
 #define SB_PAL_UK_sub_822B8988 sub_822B89A0
 #define SB_PAL_UK_sub_822B9980 sub_822B9998
@@ -42,8 +51,10 @@
 #define SB_PAL_UK_sub_8239D8F0 sub_8239D8D8
 #define SB_PAL_UK_sub_8239DB08 sub_8239DAF0
 #define SB_PAL_UK_sub_823AFC68 sub_823AFDF0
+#define SB_PAL_UK_sub_823B5300 sub_823B5488
 #define SB_PAL_UK_sub_823BCA60 sub_823BCBF0
 #define SB_PAL_UK_sub_8243B0B0 sub_8243B240
+#define SB_PAL_UK_sub_8243E1F0 sub_8243E380
 #define SB_PAL_UK_sub_8243EAC0 sub_8243EC50
 #define SB_PAL_UK_sub_8243F1D8 sub_8243F368
 #define SB_PAL_UK_sub_82441050 sub_824411E0
@@ -54,10 +65,21 @@
 #define SB_PAL_UK_sub_82444520 sub_824446B0
 #define SB_PAL_UK_sub_824454F8 sub_82445688
 #define SB_PAL_UK_sub_824457B0 sub_82445940
+#define SB_PAL_UK_sub_824525C8 sub_82452758
+#define SB_PAL_UK_sub_82452700 sub_82452890
 #define SB_PAL_UK_sub_82454DC8 sub_82454F58
 #define SB_PAL_UK_sub_82456030 sub_824561C0
+#define SB_PAL_UK_sub_824D9680 sub_824D9810
+#define SB_PAL_UK_sub_824D9860 sub_824D99F0
+#define SB_PAL_UK_sub_824D9908 sub_824D9A98
 #define SB_PAL_UK_sub_824E6220 sub_824E6400
 #define SB_PAL_UK_sub_824E9C38 sub_824E9E18
+#define SB_PAL_UK_sub_824F91F0 sub_824F93D0
+#define SB_PAL_UK_sub_824F92C8 sub_824F94A8
+#define SB_PAL_UK_sub_824F9438 sub_824F9618
+#define SB_PAL_UK_sub_824F9540 sub_824F9720
+#define SB_PAL_UK_sub_824F9888 sub_824F9A68
+#define SB_PAL_UK_sub_824F9970 sub_824F9B50
 #define SB_PAL_UK_sub_825616E8 sub_82561928
 #define SB_PAL_UK_sub_825617E8 sub_82561A28
 #define SB_PAL_UK_sub_82561F00 sub_82562140

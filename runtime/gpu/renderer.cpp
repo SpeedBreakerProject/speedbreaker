@@ -5382,9 +5382,9 @@ vec4 sbVehicleInfo(uint i)
                 // Waits share one budget a frame (cache hits make it); once it
                 // is spent, draws just check. A per-draw wait made a pipeline
                 // used by 13 draws cost 47 ms a frame while it compiled.
+                const int64_t budget = settings::GetBool(settings::Id::AsyncShaders) ? s_pipelineWait.BudgetUs(s_frame, job->outlasted) : -1;
                 const bool forceFullWait = !settings::GetBool(settings::Id::AsyncShaders) || s_frame < s_waitPipelinesUntil || waitInFull;
-                const int64_t budget = forceFullWait ? -1 : s_pipelineWait.BudgetUs(s_frame, job->outlasted);
-                if (budget < 0)
+                if (budget < 0 || forceFullWait)
                 {
                     const int64_t from = SteadyNs() / 1000 - s_fullWaitUs;
                     while (!job->cv.wait_for(lock, std::chrono::milliseconds(250), [&] { return job->done; }))
