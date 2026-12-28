@@ -165,6 +165,8 @@ namespace
     constexpr uint32_t kFramePlaying = 0x82A2CF40;       // 1: the render thread is playing a frame
     constexpr uint32_t kRenderSkip = 0x82A2CC08;         // > 0: the render entry skips (and counts down)
     constexpr uint32_t kCarMatrix = 816;                 // vehicle render object: the body's matrix as drawn
+    constexpr uint32_t kHeliMatrix = 368;                // HeliRenderConn: geometry matrix copied from the body (+52)
+    constexpr uint32_t kHeliVtable = 0x8209E218;         // HeliRenderConn's vtable
     constexpr uint32_t kCarInfo = 68;                    // -> its CarRenderInfo
     // CarRenderConn::mMaxWheelRenderDeltaAngle: the game's own anti-strobe roll cap of the car's
     // wheels, a float in radians per picture. OnLoaded (sub_824EA540, vtable slot 0x14) writes it as
@@ -174,8 +176,8 @@ namespace
     constexpr uint32_t kWheelRenderDeltaAngle = 0x3C8;
     // VehicleRenderConn::mWorldRef (+48) is a WorldConn::Reference: world id, then the body's matrix at +52
     // (the game's own GetBodyMatrix(), a WorldConn::Server::Body's first member). +816 above is a subclass's
-    // cache of it: CarRenderConn's render update (sub_824E9C38) fills that, but HeliRenderConn keeps its own
-    // mGeomMatrix instead, so a helicopter's +816 stays zero while +52 is valid.
+    // cache of it: CarRenderConn's render update (sub_824E9C38) fills that, but HeliRenderConn copies it to
+    // its drawn geometry matrix at +368 (sub_824EB188), so a helicopter's +816 stays zero while +52 is valid.
     constexpr uint32_t kBodyMatrixPtr = 52;              // -> the body's matrix (bMatrix4)
     constexpr uint32_t kTrailRing = 4512, kTrailRingBytes = 248;  // RenderFlares' 3 matrices, 3 positions, index
     constexpr uint32_t kCameraFov = 196;                 // camera object: FOV (u16)
@@ -1728,21 +1730,24 @@ SB_HOOK(sub_8243EAC0)
                     {
                         motionvectors::Vehicle car;
                         car.id = object;
-                        // The body's matrix, from the connector's own reference (GetBodyMatrix()), which every
-                        // VehicleRenderConn fills: +816 is only a car's cached copy of it and is zero for the
-                        // helicopter, which kept it out of the list entirely (2026-12-09, helicopter captures).
-                        // Smooth Motion draws an in-between picture (and a step's own picture drawn between)
-                        // from the blended matrix at +816 while the body keeps the step's: the list reads +816
-                        // then too, or the parts are measured against another pose than the one drawn.
+                        // The matrix every car is drawn with (HFR blends it for in-between pictures). The
+                        // body's matrix through +52 is the fallback for a connector with no render copy yet
+                        // or the helicopter (its +816 stays zero or an invalid/near-origin matrix). The
+                        // render update derives +816 from +52 (sub_824E9C38); they are not identical, and
+                        // mixing them across Smooth Motion pictures made the parts miss their pose in the
+                        // picture before (F9 car-coloured, vertical blur).
                         const uint32_t bodyMatrixRaw = PPC_LOAD_U32(object + kBodyMatrixPtr);
                         const uint32_t bodyMatrix = GuestRange(bodyMatrixRaw, 64) ? bodyMatrixRaw : 0;
-                        const bool between = s_enabled && (s_inBetween.load(std::memory_order_acquire) || s_ownFraction.load(std::memory_order_acquire) > 0.0f);
-                        Load(base, between ? object + kCarMatrix : bodyMatrix ? bodyMatrix : object + kCarMatrix, car.world.data());
-                        // A car HFR did not blend (the helicopter has no +816 at all) keeps its body's matrix.
-                        if (between && bodyMatrix && car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
+                        if (PPC_LOAD_U32(object) == kHeliVtable)
+                            Load(base, object + kHeliMatrix, car.world.data());
+                        else
+                            Load(base, object + kCarMatrix, car.world.data());
+                        if (bodyMatrix && !motionvectors::VehicleWorldPlaced(car.world))
                             Load(base, bodyMatrix, car.world.data());
-                        // An object not yet placed has no position: nothing to draw.
-                        if (car.world[12] == 0.0f && car.world[13] == 0.0f && car.world[14] == 0.0f)
+                        // An object not yet placed (or a non-car entry read with the car layout) has no
+                        // usable placement: publishing it at the origin let the at-origin ownership rule
+                        // claim static scenery draws whose local matrix sits at the origin (road chunks).
+                        if (!motionvectors::VehicleWorldPlaced(car.world))
                             continue;
                         float wheels[4][3], radius = 0.0f;
                         for (int w = 0; w < 4; w++)

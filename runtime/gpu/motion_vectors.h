@@ -174,6 +174,37 @@ namespace motionvectors
         uint32_t tailLimit = 0;
     };
 
+    // A render list entry is a vehicle placement only when its matrix is finite, has a rigid
+    // (unit-ish, orthogonal) basis and is away from the origin. An object not yet placed, or a
+    // non-car render list entry read with the car layout, can carry a zero/near-zero, tiny-scale
+    // or wildly scaled basis at the origin; publishing it let the at-origin ownership rule claim
+    // static scenery draws whose local matrix sits at the origin (road chunks) as its parts,
+    // giving them vehicle vectors.
+    inline bool VehicleWorldPlaced(const Matrix& world)
+    {
+        for (float v : world)
+            if (!std::isfinite(v))
+                return false;
+        float rows[3][3], lengths[3];
+        for (int a = 0; a < 3; a++)
+        {
+            rows[a][0] = world[a * 4];
+            rows[a][1] = world[a * 4 + 1];
+            rows[a][2] = world[a * 4 + 2];
+            lengths[a] = std::hypot(rows[a][0], rows[a][1], rows[a][2]);
+            if (!(lengths[a] > 0.25f && lengths[a] < 4.0f))
+                return false;
+        }
+        for (int a = 0; a < 3; a++)
+            for (int b = a + 1; b < 3; b++)
+            {
+                const float dot = rows[a][0] * rows[b][0] + rows[a][1] * rows[b][1] + rows[a][2] * rows[b][2];
+                if (std::fabs(dot) > 0.25f * lengths[a] * lengths[b])
+                    return false;
+            }
+        return std::hypot(world[12], world[13], world[14]) > 1.0f;
+    }
+
     // A vehicle's box from its wheels (four positions, x along the vehicle,
     // y across, z about the hub's height, and the wheel radius): its length
     // is the wheels' span plus an overhang each end (a trailer's, whose

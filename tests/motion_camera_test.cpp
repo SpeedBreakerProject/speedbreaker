@@ -808,6 +808,28 @@ static void CheckVehiclePartOwnership()
         assert(VehicleLocalMotion(100, 0x5000, at(0.4f, 0.0f, 0.0f), reprojection, cache));
         assert(still(reprojection));
     }
+    // A render-list entry not placed (zero/near-zero matrix at the origin) is not a vehicle: its
+    // at-origin ownership must not claim static scenery at the origin.
+    {
+        Matrix origin = Identity();
+        assert(!VehicleWorldPlaced(origin));
+        Matrix tiny = Identity();
+        tiny[0] = tiny[5] = tiny[10] = 0.01f;
+        assert(!VehicleWorldPlaced(tiny));
+        Matrix bogusScale = Identity();
+        bogusScale[0] = 7.87f;
+        bogusScale[5] = 6.86f;
+        bogusScale[10] = 31.03f;
+        bogusScale[12] = 0.2f;
+        bogusScale[13] = 0.1f;
+        assert(!VehicleWorldPlaced(bogusScale));
+        Matrix placed = at(1000.0f, -500.0f, 100.0f);
+        assert(VehicleWorldPlaced(placed));
+        Matrix nearOrigin = placed;
+        nearOrigin[12] = 0.5f;
+        nearOrigin[13] = nearOrigin[14] = 0.0f;
+        assert(!VehicleWorldPlaced(nearOrigin));
+    }
     g_drawBufferCount = 0;
 }
 
@@ -970,6 +992,18 @@ static void CheckHfrCameraStep(const char* path)
     ss << f.rdbuf();
     const std::string all = SquashCode(ss.str());
     assert(all.find("motionvectors::Publish(v,vp,std::move(vehicles),nitrous,game::g_pauseMenuSignal.Snapshot(),viewId-1,double(Step(base)),carSpeed);") !=
+        std::string::npos);
+    // The vehicle list publishes the drawn render matrix (+816) for every picture, not +52 on
+    // real pictures: HFR blends +816 and the render update derives it from +52, so mixing the two
+    // across Smooth Motion pictures made parts miss their pose.
+    assert(all.find("Load(base,object+kCarMatrix,car.world.data());") != std::string::npos);
+    assert(all.find("if(bodyMatrix&&!motionvectors::VehicleWorldPlaced(car.world))Load(base,bodyMatrix,car.world.data());") !=
+        std::string::npos);
+    assert(all.find("if(!motionvectors::VehicleWorldPlaced(car.world))continue;") != std::string::npos);
+    assert(all.find("between?object+kCarMatrix") == std::string::npos);
+    // The helicopter's drawn matrix (+368) is copied from +52 by its render update (sub_824EB188).
+    assert(all.find("kHeliVtable=0x8209E218") != std::string::npos);
+    assert(all.find("if(PPC_LOAD_U32(object)==kHeliVtable)Load(base,object+kHeliMatrix,car.world.data());elseLoad(base,object+kCarMatrix,car.world.data());") !=
         std::string::npos);
 }
 
