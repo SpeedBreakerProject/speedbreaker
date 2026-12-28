@@ -261,8 +261,10 @@ namespace
     {
         float before[16], after[16];
         uint32_t step = 0;
+        bool updated = false;
     };
     std::unordered_map<uint32_t, Car> s_cars;  // vehicle render object -> its poses
+    std::unordered_map<uint32_t, Car> s_helis;  // HeliRenderConn object -> its geometry matrix (+368) poses
     // A camera's view matrix and FOV as the last real picture used them.
     struct Camera
     {
@@ -480,7 +482,9 @@ namespace
         {
             for (auto& [object, car] : s_cars)
             {
-                if (!s_blendCars || car.step != s_step)
+                if (!s_blendCars)
+                    continue;
+                if (!car.updated)
                     continue;  // not updated this frame (gone, or no world step)
                 float now[16], blended[16];
                 Load(base, object + kCarMatrix, now);
@@ -493,6 +497,22 @@ namespace
                 Store(base, object + kCarMatrix, blended);
                 s_stats.cars++;
             }
+            if (s_blendCars)
+                for (auto& [object, heli] : s_helis)
+                {
+                    if (!heli.updated)
+                        continue;
+                    float now[16], blended[16];
+                    Load(base, object + kHeliMatrix, now);
+                    if (hfr::blend::WorldCut(heli.before, now, kCarMaxMove, kCarMaxTurn) || !hfr::blend::World(heli.before, now, t, blended))
+                    {
+                        s_stats.carCuts++;
+                        continue;
+                    }
+                    Save(base, object + kHeliMatrix, 64);
+                    Store(base, object + kHeliMatrix, blended);
+                    s_stats.cars++;
+                }
             for (auto& [camera, last] : s_cameras)
             {
                 if (!s_blendCameras || last.step >= s_step || s_step - last.step > 2)
@@ -557,7 +577,7 @@ namespace
         if (s_blendCars)
             for (auto& [object, car] : s_cars)
             {
-                if (car.step != s_step)
+                if (!car.updated)
                     continue;
                 float now[16], blended[16];
                 Load(base, object + kCarMatrix, now);
@@ -565,6 +585,18 @@ namespace
                     continue;
                 save(object + kCarMatrix, 64);
                 Store(base, object + kCarMatrix, blended);
+            }
+        if (s_blendCars)
+            for (auto& [object, heli] : s_helis)
+            {
+                if (!heli.updated)
+                    continue;
+                float now[16], blended[16];
+                Load(base, object + kHeliMatrix, now);
+                if (hfr::blend::WorldCut(heli.before, now, kCarMaxMove, kCarMaxTurn) || !hfr::blend::World(heli.before, now, t, blended))
+                    continue;
+                save(object + kHeliMatrix, 64);
+                Store(base, object + kHeliMatrix, blended);
             }
         if (s_blendCameras)
             for (auto& [camera, last] : s_cameras)
@@ -1506,9 +1538,14 @@ SB_HOOK(sub_823AFC68)
         // Forget what wasn't seen for a few seconds (render objects are freed and reused).
         const uint32_t now = s_step;
         std::erase_if(s_cars, [&](const auto& kv) { return now - kv.second.step > 300; });
+        std::erase_if(s_helis, [&](const auto& kv) { return now - kv.second.step > 300; });
         std::erase_if(s_cameras, [&](const auto& kv) { return now - kv.second.step > 300; });
         std::erase_if(s_particles, [&](const auto& kv) { return now - kv.second.step > 2; });
     }
+    for (auto& [object, car] : s_cars)
+        car.updated = false;
+    for (auto& [object, heli] : s_helis)
+        heli.updated = false;
 }
 
 // A car's render update: copies the body's matrix (its pointer at +52) to
@@ -1524,6 +1561,28 @@ SB_HOOK(sub_824E9C38)
     SB_ORIGINAL(sub_824E9C38)(ctx, base);
     Load(base, object + kCarMatrix, car.after);
     car.step = Step(base);
+    car.updated = true;
+}
+
+// HeliRenderConn's geometry update: copies the body's matrix (its pointer at +52) to the
+// matrix it draws with (+368). Record before/after so Smooth Motion blends the drawn pose
+// like a car's +816 (the render list's +52 body matrix is not blended).
+extern "C" PPC_FUNC(__imp__sub_824EB188);
+SB_HOOK(sub_824EB188)
+{
+    if (!s_enabled)
+    {
+        SB_ORIGINAL(sub_824EB188)(ctx, base);
+        return;
+    }
+    const uint32_t object = ctx.r3.u32;
+    Car& heli = s_helis[object];
+    if (!heli.updated)
+        Load(base, object + kHeliMatrix, heli.before);
+    SB_ORIGINAL(sub_824EB188)(ctx, base);
+    Load(base, object + kHeliMatrix, heli.after);
+    heli.step = Step(base);
+    heli.updated = true;
 }
 
 static bool GuestRange(uint32_t address, uint32_t bytes)
@@ -1742,7 +1801,8 @@ SB_HOOK(sub_8243EAC0)
                             Load(base, object + kHeliMatrix, car.world.data());
                         else
                             Load(base, object + kCarMatrix, car.world.data());
-                        if (bodyMatrix && !motionvectors::VehicleWorldPlaced(car.world))
+                        car.unblended = !motionvectors::VehicleWorldPlaced(car.world);
+                        if (bodyMatrix && car.unblended)
                             Load(base, bodyMatrix, car.world.data());
                         // An object not yet placed (or a non-car entry read with the car layout) has no
                         // usable placement: publishing it at the origin let the at-origin ownership rule
@@ -1784,7 +1844,26 @@ SB_HOOK(sub_8243EAC0)
                     }
             const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
                 anchorId, anchorWorld, double(s_step)) : -1.0f;
-            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(Step(base)), carSpeed);
+            float pictureStep = 0.0f;
+            if (s_enabled)
+            {
+                static std::array<float, 2> lastBetween{ 0.0f, 0.0f };
+                const size_t vi = viewId - 1;
+                if (s_inBetween.load(std::memory_order_acquire))
+                {
+                    pictureStep = s_fraction.load(std::memory_order_relaxed);
+                    lastBetween[vi] = pictureStep;
+                }
+                else if (s_ownFraction.load(std::memory_order_acquire) > 0.0f)
+                    lastBetween[vi] = 0.0f;
+                else if (lastBetween[vi] > 0.0f)
+                {
+                    pictureStep = 1.0f - lastBetween[vi];
+                    lastBetween[vi] = 0.0f;
+                }
+            }
+            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(Step(base)), carSpeed,
+                pictureStep);
         }
         catch (const std::exception& e)
         {

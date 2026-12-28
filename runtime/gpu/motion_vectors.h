@@ -172,6 +172,11 @@ namespace motionvectors
         static constexpr uint32_t kTailSpan = 0x4000;
         uint32_t tailLow = 0;
         uint32_t tailLimit = 0;
+        // True when the world came from the body's +52 matrix instead of the render cache (+816)
+        // HFR blends: the in-between picture reuses the current step's pose (the helicopter), so
+        // its split pictures share the step's motion by pictureStep instead of showing a full step
+        // then a repeat.
+        bool unblended = false;
     };
 
     // A render list entry is a vehicle placement only when its matrix is finite, has a rigid
@@ -291,6 +296,7 @@ namespace motionvectors
         double worldStep = -1.0;  // the game's simulation step counter at this picture (-1: unknown)
         double publishTime = 0.0;  // steady_clock seconds when published (fallback for frozen cutscene steps)
         float carSpeed = -1.0f;  // the followed car's speed in m/s (-1: not known, no speed gate)
+        float pictureStep = 0.0f;  // steps since the picture before when Smooth Motion splits a step (0: one picture a step)
     };
 
     inline std::mutex g_mutex;
@@ -355,7 +361,7 @@ namespace motionvectors
     // picture was set up for (game/hfr.cpp's stepper count; -1: unknown), which
     // tells how many simulation steps it covers (StepCount).
     inline void Publish(const Matrix& view, const Matrix& viewProjection, std::vector<Vehicle> vehicles, bool nitrous,
-        game::PauseMenuState pauseMenu, size_t viewIndex = 0, double worldStep = -1.0, float carSpeed = -1.0f)
+        game::PauseMenuState pauseMenu, size_t viewIndex = 0, double worldStep = -1.0, float carSpeed = -1.0f, float pictureStep = 0.0f)
     {
         if (viewIndex >= kViewCount)
             return;
@@ -511,7 +517,7 @@ namespace motionvectors
             pauseMenu = entry.pauseMenu;
         const double publishTime = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         entry = { picture, reprojection, viewProjection, cut, std::move(vehicles), ++s_serial,
-            smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view, worldStep, publishTime, carSpeed };
+            smoothedReprojection, smoothedPrevious, nitrous, pauseMenu, view, worldStep, publishTime, carSpeed, pictureStep };
         g_publishCount.fetch_add(1, std::memory_order_release);
     }
 
@@ -902,6 +908,14 @@ namespace motionvectors
         uint64_t picture = ~0ull;
         Matrix clip{}, inverseClip{}, world{}, previousClip{}, previousWorld{};
         bool valid = false, previousValid = false;
+        // Smooth Motion draws a step's in-between picture and its real picture from the same object
+        // world matrix (smackables are not blended): the step is measured on the in-between picture
+        // and repeated on the real one. Keep the measured full-step motion so both pictures get
+        // their share (pictureStep) instead of alternating a full vector and the camera fallback.
+        Matrix hfrStep = Identity();
+        uint64_t hfrStepPicture = ~0ull;
+        uint8_t hfrRepeated = 0;
+        bool hfrStepValid = false;
     };
     inline std::map<std::array<uint64_t, 7>, SmackableHistory> g_smackableHistory;
     inline uint64_t g_smackableHistoryPicture = ~0ull;
@@ -952,6 +966,12 @@ namespace motionvectors
             history.picture = picture;
             history.valid = std::all_of(clip.begin(), clip.end(), [](float v) { return std::isfinite(v); }) &&
                 Inverse(clip, history.inverseClip);
+            if (!history.previousValid)
+            {
+                history.hfrStepValid = false;
+                history.hfrRepeated = 0;
+                history.hfrStepPicture = ~0ull;
+            }
         }
         else if (history.clip != clip || history.world != scope.world)
             history.valid = false;  // ambiguous repeated instance: never guess which transform belongs here
@@ -960,9 +980,49 @@ namespace motionvectors
         const PictureSnapshot* camera = pictures.Find(picture);
         if (!history.previousValid || !camera || camera->entry.cut)
             return DrawMotion::NoPrevious;
-        if (history.world == history.previousWorld)
-            return DrawMotion::Static;
-        reprojection = Multiply(history.inverseClip, history.previousClip);
+        const bool worldChanged = history.world != history.previousWorld;
+        const float pictureStep = camera->entry.pictureStep;
+        if (pictureStep > 0.0f)
+        {
+            if (history.hfrStepPicture != picture)
+            {
+                history.hfrStepPicture = picture;
+                if (worldChanged)
+                {
+                    Matrix inverseWorld;
+                    if (!Inverse(history.world, inverseWorld))
+                        return DrawMotion::NoPrevious;
+                    history.hfrStep = Multiply(inverseWorld, history.previousWorld);
+                    if (!std::all_of(history.hfrStep.begin(), history.hfrStep.end(), [](float v) { return std::isfinite(v); }))
+                        return DrawMotion::NoPrevious;
+                    history.hfrStepValid = true;
+                    history.hfrRepeated = 0;
+                }
+                else if (history.hfrStepValid && history.hfrRepeated == 0)
+                    history.hfrRepeated = 1;  // the real picture repeating the in-between picture's pose
+                else
+                {
+                    history.hfrStepValid = false;
+                    history.hfrRepeated = 2;
+                }
+            }
+            if (!history.hfrStepValid)
+                return DrawMotion::Static;
+            Matrix inversePreviousWorld;
+            if (!Inverse(history.previousWorld, inversePreviousWorld))
+                return DrawMotion::NoPrevious;
+            const Matrix viewProjectionBefore = Multiply(inversePreviousWorld, history.previousClip);
+            const Matrix partialWorld = Multiply(history.world, ScaleRigid(history.hfrStep, pictureStep));
+            reprojection = Multiply(history.inverseClip, Multiply(partialWorld, viewProjectionBefore));
+        }
+        else
+        {
+            history.hfrStepValid = false;
+            history.hfrRepeated = 0;
+            if (!worldChanged)
+                return DrawMotion::Static;
+            reprojection = Multiply(history.inverseClip, history.previousClip);
+        }
         if (!std::all_of(reprojection.begin(), reprojection.end(), [](float v) { return std::isfinite(v); }))
             return DrawMotion::NoPrevious;
         return DrawMotion::Moving;
@@ -983,6 +1043,7 @@ namespace motionvectors
         // measured step it came from, and whether the state is real (a matched previous wheel).
         float wheelSpin = 0.0f;
         float wheelRawSpin = 0.0f;
+        float wheelRate = 0.0f;  // filtered wheel rotation per simulation step (Smooth Motion splits it)
         uint64_t wheelSpinFrame = ~0ull;
         bool wheelSpinValid = false;
         // Consecutive pictures whose measured step was ~0 while the car stood still (a burnout's
@@ -998,6 +1059,13 @@ namespace motionvectors
         std::vector<LocalPart> now, before;
         // Last pose of parts that were drawn in the picture before `before` but not in `before` (up to 64).
         std::vector<LocalPart> earlier;
+        // Smooth Motion split for an unblended vehicle (Vehicle::unblended): the in-between picture
+        // measures the full step, the real picture repeats the pose. Keep the full-step car motion
+        // so both get their pictureStep share instead of alternating full and zero motion.
+        Matrix hfrStep = Identity();
+        uint64_t hfrStepPicture = ~0ull;
+        uint8_t hfrRepeated = 0;
+        bool hfrStepValid = false;
     };
     inline std::array<std::unordered_map<uint32_t, LocalCar>, kViewCount> g_localCars;
     // Moves a car's local draws to the next picture: `before` becomes the picture just drawn (`now`), parts
@@ -1051,6 +1119,9 @@ namespace motionvectors
         {
             car.before.clear();
             car.earlier.clear();
+            car.hfrStepValid = false;
+            car.hfrRepeated = 0;
+            car.hfrStepPicture = ~0ull;
         }
         car.now.clear();
         if (car.now.capacity() < 64)
@@ -1608,7 +1679,7 @@ namespace motionvectors
         // (kWheelSpinAlpha) does not flip the wheel's vector; only the rotation is replaced, the
         // previous hub place (hop, compression) stays. Several draws of the same wheel in one picture
         // share the state of the first.
-        float wheelSpin = 0.0f, wheelRawSpin = 0.0f;
+        float wheelSpin = 0.0f, wheelRawSpin = 0.0f, wheelRate = 0.0f;
         bool wheelSpinValid = false;
         uint8_t wheelZeroSteps = 0;
         if (wheel && (matched != nullptr || carried != nullptr))
@@ -1625,6 +1696,7 @@ namespace motionvectors
             {
                 wheelSpin = same->wheelSpin;
                 wheelRawSpin = same->wheelRawSpin;
+                wheelRate = same->wheelRate;
                 wheelSpinValid = same->wheelSpinValid;
                 wheelZeroSteps = same->wheelZeroSteps;
             }
@@ -1633,31 +1705,85 @@ namespace motionvectors
                 wheelRawSpin = RotationYRadiansBetween(local, source->l);
                 const float alpha = kWheelSpinAlpha;
                 const bool consecutive = source->wheelSpinValid && source->wheelSpinFrame + 1 == frame;
-                const bool usable = consecutive && std::fabs(wheelRawSpin) < kMaxWheelSpinRadians &&
-                    std::fabs(wheelRawSpin) > kMinWheelSpinRadians && wheelRawSpin * source->wheelSpin > 0.0f;
-                const bool zeroStep = std::fabs(wheelRawSpin) <= kMinWheelSpinRadians && std::fabs(source->wheelSpin) > kMinWheelSpinRadians;
-                bool stall = false;
-                if (!usable && consecutive && zeroStep)
+                const float pictureStep = best.picture->entry.pictureStep;
+                if (pictureStep > 0.0f)
                 {
-                    // A ~0 step while the car stands still: a stall of the game's rendered roll between
-                    // wheelspin bursts (see kWheelStallHoldPictures), hold the step, then let it decay.
-                    const Matrix& carNow = best.picture->entry.vehicles[best.vehicle].world;
-                    const float carStep = std::hypot(carNow[12] - carBefore[12], carNow[13] - carBefore[13], carNow[14] - carBefore[14]);
-                    stall = haveBefore && carStep < kWheelRestStepMetres;
-                }
-                if (usable)
-                {
-                    wheelSpin = source->wheelSpin + alpha * (wheelRawSpin - source->wheelSpin);
-                }
-                else if (stall)
-                {
-                    const uint8_t zeroSteps = uint8_t(std::min<int>(int(source->wheelZeroSteps) + 1, 255));
-                    wheelSpin = zeroSteps <= kWheelStallHoldPictures ? source->wheelSpin : source->wheelSpin * (1.0f - alpha);
-                    wheelZeroSteps = zeroSteps;
+                    // Smooth Motion draws a step's in-between picture and its real picture from the
+                    // same game wheel roll: the roll advances a full step before the in-between
+                    // picture and the real picture repeats it. Spread the filtered spin rate over
+                    // the time both pictures cover (half a step each at 120 Hz) instead of taking
+                    // the full jump then resetting to zero every real picture (wheel blur flicker).
+                    // The pictures' own worldStep is not reliable here (candidate matching may
+                    // publish a neighbouring picture's entry), so the repeat is recognised by its
+                    // ~0 measured step right after a spinning picture (wheelZeroSteps == 0).
+                    const float sourceRate = source->wheelRate != 0.0f ? source->wheelRate : source->wheelSpin;
+                    const bool spinMeasured = std::fabs(wheelRawSpin) > kMinWheelSpinRadians;
+                    const bool repeatedPose = consecutive && !spinMeasured && source->wheelZeroSteps == 0;
+                    if (repeatedPose)
+                    {
+                        wheelRate = sourceRate;
+                        wheelZeroSteps = 1;
+                    }
+                    else if (consecutive && !spinMeasured && source->wheelZeroSteps > 0)
+                    {
+                        bool stall = false;
+                        if (std::fabs(sourceRate) > kMinWheelSpinRadians)
+                        {
+                            const Matrix& carNow = best.picture->entry.vehicles[best.vehicle].world;
+                            const float carStep = std::hypot(carNow[12] - carBefore[12], carNow[13] - carBefore[13], carNow[14] - carBefore[14]);
+                            stall = haveBefore && carStep < kWheelRestStepMetres;
+                        }
+                        if (stall)
+                        {
+                            const uint8_t zeroSteps = uint8_t(std::min<int>(int(source->wheelZeroSteps) + 1, 255));
+                            wheelRate = zeroSteps <= kWheelStallHoldPictures ? sourceRate : sourceRate * (1.0f - alpha);
+                            wheelZeroSteps = zeroSteps;
+                        }
+                        else
+                        {
+                            wheelRate = 0.0f;  // a genuine zero step (lock, stop): the next pictures keep it
+                            wheelZeroSteps = 2;
+                        }
+                    }
+                    else
+                    {
+                        const float rate = wheelRawSpin;
+                        const bool usable = consecutive && std::fabs(rate) < kMaxWheelSpinRadians &&
+                            std::fabs(rate) > kMinWheelSpinRadians && rate * sourceRate > 0.0f;
+                        wheelRate = usable ? sourceRate + alpha * (rate - sourceRate) : rate;
+                        wheelZeroSteps = 0;
+                    }
+                    wheelSpin = wheelRate * pictureStep;
                 }
                 else
                 {
-                    wheelSpin = wheelRawSpin;  // first sighting, gap, reversal, lock on a moving car, stop
+                    const bool usable = consecutive && std::fabs(wheelRawSpin) < kMaxWheelSpinRadians &&
+                        std::fabs(wheelRawSpin) > kMinWheelSpinRadians && wheelRawSpin * source->wheelSpin > 0.0f;
+                    const bool zeroStep = std::fabs(wheelRawSpin) <= kMinWheelSpinRadians && std::fabs(source->wheelSpin) > kMinWheelSpinRadians;
+                    bool stall = false;
+                    if (!usable && consecutive && zeroStep)
+                    {
+                        // A ~0 step while the car stands still: a stall of the game's rendered roll between
+                        // wheelspin bursts (see kWheelStallHoldPictures), hold the step, then let it decay.
+                        const Matrix& carNow = best.picture->entry.vehicles[best.vehicle].world;
+                        const float carStep = std::hypot(carNow[12] - carBefore[12], carNow[13] - carBefore[13], carNow[14] - carBefore[14]);
+                        stall = haveBefore && carStep < kWheelRestStepMetres;
+                    }
+                    if (usable)
+                    {
+                        wheelSpin = source->wheelSpin + alpha * (wheelRawSpin - source->wheelSpin);
+                    }
+                    else if (stall)
+                    {
+                        const uint8_t zeroSteps = uint8_t(std::min<int>(int(source->wheelZeroSteps) + 1, 255));
+                        wheelSpin = zeroSteps <= kWheelStallHoldPictures ? source->wheelSpin : source->wheelSpin * (1.0f - alpha);
+                        wheelZeroSteps = zeroSteps;
+                    }
+                    else
+                    {
+                        wheelSpin = wheelRawSpin;  // first sighting, gap, reversal, lock on a moving car, stop
+                    }
+                    wheelRate = wheelSpin;
                 }
                 wheelSpinValid = true;
             }
@@ -1680,6 +1806,7 @@ namespace motionvectors
             memcpy(part.carPosition, chosenCarPosition, sizeof(part.carPosition));
             part.wheelSpin = wheelSpin;
             part.wheelRawSpin = wheelRawSpin;
+            part.wheelRate = wheelRate;
             part.wheelSpinFrame = frame;
             part.wheelSpinValid = wheelSpinValid;
             part.wheelZeroSteps = wheelZeroSteps;
@@ -1688,7 +1815,39 @@ namespace motionvectors
         }
         if (!haveBefore)
             return false;
-        reprojection = Multiply(inverseClip, Multiply(Multiply(localBefore, carBefore), viewProjectionBefore));
+        // A vehicle whose world is the unblended +52 body matrix (the helicopter) is drawn at the
+        // same step's pose on both Smooth Motion pictures: the in-between picture measures the full
+        // step, the real picture repeats the pose. Split the step across both by pictureStep.
+        Matrix carBeforeReprojection = carBefore;
+        if (best.picture->entry.vehicles[best.vehicle].unblended && best.picture->entry.pictureStep > 0.0f)
+        {
+            const Matrix& carNow = best.picture->entry.vehicles[best.vehicle].world;
+            if (car.hfrStepPicture != frame)
+            {
+                car.hfrStepPicture = frame;
+                if (carNow != carBefore)
+                {
+                    Matrix inverseNow;
+                    car.hfrStepValid = Inverse(carNow, inverseNow);
+                    if (car.hfrStepValid)
+                    {
+                        car.hfrStep = Multiply(inverseNow, carBefore);
+                        car.hfrStepValid = std::all_of(car.hfrStep.begin(), car.hfrStep.end(), [](float v) { return std::isfinite(v); });
+                    }
+                    car.hfrRepeated = 0;
+                }
+                else if (car.hfrStepValid && car.hfrRepeated == 0)
+                    car.hfrRepeated = 1;  // the real picture repeating the in-between picture's pose
+                else
+                {
+                    car.hfrStepValid = false;
+                    car.hfrRepeated = 2;
+                }
+            }
+            if (car.hfrStepValid)
+                carBeforeReprojection = Multiply(carNow, ScaleRigid(car.hfrStep, best.picture->entry.pictureStep));
+        }
+        reprojection = Multiply(inverseClip, Multiply(Multiply(localBefore, carBeforeReprojection), viewProjectionBefore));
         // A part drawn on a car moves with it: the step between the car's two listed matrices is the motion
         // the part can have. When that step is not a car's own (see PlausibleCarStep) the part's place in the
         // picture before says nothing about this one, and the draw keeps the camera's motion instead. Only

@@ -991,18 +991,29 @@ static void CheckHfrCameraStep(const char* path)
     std::stringstream ss;
     ss << f.rdbuf();
     const std::string all = SquashCode(ss.str());
-    assert(all.find("motionvectors::Publish(v,vp,std::move(vehicles),nitrous,game::g_pauseMenuSignal.Snapshot(),viewId-1,double(Step(base)),carSpeed);") !=
+    assert(all.find("motionvectors::Publish(v,vp,std::move(vehicles),nitrous,game::g_pauseMenuSignal.Snapshot(),viewId-1,double(Step(base)),carSpeed,pictureStep);") !=
         std::string::npos);
+    // Smooth Motion blends each car updated before this frame's render, not only those whose
+    // update happened after the step counter advanced (the player's car updates before it).
+    assert(all.find("if(!car.updated)") != std::string::npos);
+    assert(all.find("if(car.step!=s_step)continue;") == std::string::npos);
+    assert(all.find("car.updated=true;") != std::string::npos);
+    assert(all.find("car.updated=false;") != std::string::npos);
     // The vehicle list publishes the drawn render matrix (+816) for every picture, not +52 on
     // real pictures: HFR blends +816 and the render update derives it from +52, so mixing the two
     // across Smooth Motion pictures made parts miss their pose.
     assert(all.find("Load(base,object+kCarMatrix,car.world.data());") != std::string::npos);
-    assert(all.find("if(bodyMatrix&&!motionvectors::VehicleWorldPlaced(car.world))Load(base,bodyMatrix,car.world.data());") !=
+    assert(all.find("car.unblended=!motionvectors::VehicleWorldPlaced(car.world);if(bodyMatrix&&car.unblended)Load(base,bodyMatrix,car.world.data());") !=
         std::string::npos);
     assert(all.find("if(!motionvectors::VehicleWorldPlaced(car.world))continue;") != std::string::npos);
     assert(all.find("between?object+kCarMatrix") == std::string::npos);
-    // The helicopter's drawn matrix (+368) is copied from +52 by its render update (sub_824EB188).
+    // The helicopter's drawn matrix (+368) is copied from +52 by its render update
+    // (sub_824EB188); HFR records and blends it like a car's +816, and the vehicle list
+    // publishes the drawn (+368) matrix so motion vectors follow the interpolated pose.
     assert(all.find("kHeliVtable=0x8209E218") != std::string::npos);
+    assert(all.find("SB_HOOK(sub_824EB188)") != std::string::npos);
+    assert(all.find("heli.updated=true;") != std::string::npos);
+    assert(all.find("Save(base,object+kHeliMatrix,64);Store(base,object+kHeliMatrix,blended);") != std::string::npos);
     assert(all.find("if(PPC_LOAD_U32(object)==kHeliVtable)Load(base,object+kHeliMatrix,car.world.data());elseLoad(base,object+kCarMatrix,car.world.data());") !=
         std::string::npos);
 }
@@ -1422,7 +1433,7 @@ static void CheckSmackablePackets()
 }
 
 static motionvectors::DrawMotion DrawSmackable(const motionvectors::SmackableScope& scope,
-    motionvectors::Matrix& reprojection, float cameraX = 0.0f, bool cut = false)
+    motionvectors::Matrix& reprojection, float cameraX = 0.0f, bool cut = false, float pictureStep = 0.0f)
 {
     using namespace motionvectors;
     Entry& camera = g_entries[scope.picture % g_entries.size()];
@@ -1430,6 +1441,7 @@ static motionvectors::DrawMotion DrawSmackable(const motionvectors::SmackableSco
     camera.picture = scope.picture;
     camera.serial = scope.picture;
     camera.cut = cut;
+    camera.pictureStep = pictureStep;
     camera.viewProjection[12] = cameraX;
     SetSmackableScope(scope);
     return NoteSmackableDraw(scope.picture, 0x580d1cb7, scope.indices, scope.count,
@@ -1486,7 +1498,69 @@ static void CheckSmackableHistory()
     rotating.world[4] = -1.0f;
     assert(DrawSmackable(rotating, reprojection) == DrawMotion::Moving);
     assert(std::fabs(reprojection[1] + 1.0f) < 1e-5f && std::fabs(reprojection[4] - 1.0f) < 1e-5f);
+
+    // Smooth Motion splits a step over two pictures drawn from the same world matrix: the
+    // in-between picture measures the full step, the real picture repeats the pose. Both get
+    // their share of the step instead of the real picture falling back to the camera.
+    g_smackableHistory.clear();
+    assert(DrawSmackable(MakeSmackable(400, 20, 0, 0.0f), reprojection, 0.0f, false, 0.5f) == DrawMotion::NoPrevious);
+    assert(DrawSmackable(MakeSmackable(401, 20, 0, 1.0f), reprojection, 0.0f, false, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 0.5f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(402, 20, 0, 1.0f), reprojection, 0.0f, false, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 0.5f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(403, 20, 0, 2.0f), reprojection, 0.0f, false, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 0.5f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(404, 20, 0, 2.0f), reprojection, 0.0f, false, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(reprojection[12] + 0.5f) < 1e-5f);
+    assert(DrawSmackable(MakeSmackable(405, 20, 0, 2.0f), reprojection, 0.0f, false, 0.5f) == DrawMotion::Static);
     SetSmackableScope({});
+}
+
+// A vehicle whose world is not HFR-blended (the helicopter's +52 body matrix) is drawn at the
+// same step's pose on both Smooth Motion pictures: the in-between picture measures the full step,
+// the real picture repeats the pose. Split the measured car step across both by pictureStep.
+static void CheckVehicleHfrSmoothing()
+{
+    using namespace motionvectors;
+    g_strictOwnership = false;
+    const auto table = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0xB000, 0xC000 });
+    g_drawBufferCount = 1;
+    g_drawBuffers[0] = 0xB008;
+    for (auto& cars : g_localCars)
+        cars.clear();
+    auto vehicle = [&](float x) {
+        Vehicle car;
+        car.id = 88;
+        car.buffers = table;
+        car.unblended = true;
+        car.world[12] = x;
+        car.world[14] = 100.0f;
+        return car;
+    };
+    const Matrix identity = Identity();
+    Matrix drawn;
+    g_guestPictures.store(2000);
+    Publish(identity, identity, { vehicle(0.0f) }, false, {});
+    auto step = [&](float x, float pictureStep) {
+        NoteGuestSwap();
+        Publish(identity, identity, { vehicle(x) }, false, {}, 0, -1.0, -1.0f, pictureStep);
+        const uint64_t frame = g_guestPictures.load();
+        return NoteDraw(frame, 0x5000, vehicle(x).world, drawn, LookupPictures(frame));
+    };
+    assert(step(1.0f, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(drawn[12] + 0.5f) < 1e-5f);
+    assert(step(1.0f, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(drawn[12] + 0.5f) < 1e-5f);
+    assert(step(2.0f, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(drawn[12] + 0.5f) < 1e-5f);
+    assert(step(2.0f, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(drawn[12] + 0.5f) < 1e-5f);
+    // A stopped car has no step to carry.
+    assert(step(2.0f, 0.5f) == DrawMotion::Moving);
+    assert(std::fabs(drawn[12]) < 1e-5f);
+    g_drawBufferCount = 0;
+    for (auto& cars : g_localCars)
+        cars.clear();
 }
 
 // A wheel's vector turns by its roll step between pictures (its local matrix's rotation about the car's
@@ -1972,6 +2046,33 @@ static void CheckWheelSpinSmoothing()
     NoteGuestSwap();
     Publish(identity, identity, { car12 }, false, {});
     assert(std::fabs(noteDraw12(836, 0x5252, 140.0f) - 20.0f) < 0.15f); // 20 deg: matched key B itself, averaged
+
+    // Smooth Motion (HFR) draws a step's in-between and real pictures with the same wheel roll:
+    // the full 20 deg step appears on the in-between picture and the real picture repeats it. The
+    // spin rate is spread over both half-step pictures instead of 20 deg then 0 (blur flapping).
+    Vehicle car13;
+    car13.id = 90;
+    car13.buffers = std::make_shared<const std::vector<uint32_t>>(std::vector<uint32_t>{ 0x1A000, 0x1B000 });
+    g_drawBuffers[0] = 0x1A008;
+    auto hfrDraw = [&](uint64_t frame, float degrees) {
+        Matrix drawn;
+        assert(NoteDraw(frame, 9, Multiply(wheelRoll(degrees), car13.world), drawn, LookupPictures(frame)) == DrawMotion::Moving);
+        return RotationDegreesBetween(drawn, identity);
+    };
+    g_guestPictures.store(850);
+    Publish(identity, identity, { car13 }, false, {}, 0, 10.0);
+    const float hfrSteps[] = { 11.0, 11.0, 12.0, 12.0, 13.0, 13.0 };
+    const float hfrRoll[] = { 0.0f, 0.0f, 20.0f, 20.0f, 40.0f, 40.0f };
+    for (int i = 0; i < 6; i++)
+    {
+        NoteGuestSwap();
+        Publish(identity, identity, { car13 }, false, {}, 0, hfrSteps[i], -1.0f, 0.5f);
+        const float angle = hfrDraw(851 + uint64_t(i), hfrRoll[i]);
+        if (i < 2)
+            assert(std::fabs(angle - 0.0f) < 0.15f);
+        else
+            assert(std::fabs(angle - 10.0f) < 0.15f);
+    }
 }
 
 int main(int argc, char** argv)
@@ -2064,6 +2165,7 @@ int main(int argc, char** argv)
     CheckSmackableCommandSpace();
     CheckSmackablePackets();
     CheckSmackableHistory();
+    CheckVehicleHfrSmoothing();
     if (argc > 1)
         CheckRendererPausedVelocity(argv[1]);
     if (argc > 2)
