@@ -27,6 +27,16 @@
 // 16:10 is 2x2.222, on 21:9 2.6875x2; Auto's whole 3x2 at 3440x1440 is 2x;
 // Auto's 2x1 at 2560x720 is 1x).
 //
+// Below 1x (Internal Resolution 0.75x) the map is 3/4 of the 360's on each
+// axis too, 1200x1200, on an Intel integrated GPU (the presenter's
+// integratedGpuDefaults, video/scale_budget.h IntelIntegratedDefaults): the
+// same texels a rendered pixel as at 1x. On a UHD 620, a race paused at the
+// start line, the two maps in turns within one run (NFSMW_SHADOW_AB): 6.2 and
+// 6.0 % more frames with it. Elsewhere it stays 1600x1600: on a Pixel 7 Pro
+// (Mali) the second shadow pass then starts from a copy of the first map,
+// which costs more than the smaller map saves; on a Steam Frame it gained
+// about 1 %; other GPUs aren't measured.
+//
 // Not on a Steam Deck or a Steam Frame (video/steam_device.h): 1x there at
 // any output. Docked to a 1080p screen both render at 2x2, and the 2x map
 // cost the Deck ~5.4 ms of GPU and ~12 fps in races (53 -> 41 fps; the Frame
@@ -52,12 +62,20 @@ namespace gpu
     // map's x), 1 along it: 3600x1600.
     inline constexpr RenderScale kAutoShadowWide{ { 9, 4 }, { 1, 1 } };
 
+    // Auto's map on an Intel integrated GPU while the scene renders below 1x:
+    // 1200x1200.
+    inline constexpr RenderScale kAutoShadowBelowOne{ { 3, 4 }, { 3, 4 } };
+
     // Shadow Resolution's Auto for a scene rendered at `scene` on an Apple GPU
     // or not (appleGpu, as HostScaledResolves takes it) and on `device`: the
-    // map's scale, an axis each. (The setting's own steps, 1x / 1.5x / 2x,
-    // are ShadowScale's and square.)
-    inline RenderScale AutoShadowScale(const RenderScale& scene, bool appleGpu, video::SteamDevice device = video::SteamDevice::Other)
+    // map's scale, an axis each; intelIntegrated: the presenter's
+    // integratedGpuDefaults. (The setting's own steps, 1x / 1.5x / 2x, are
+    // ShadowScale's and square.)
+    inline RenderScale AutoShadowScale(const RenderScale& scene, bool appleGpu, video::SteamDevice device = video::SteamDevice::Other,
+        bool intelIntegrated = false)
     {
+        if (scene.BelowOne())
+            return intelIntegrated ? kAutoShadowBelowOne : RenderScale::Whole(1, 1);
         if (device != video::SteamDevice::Other)
             return RenderScale::Whole(1, 1);
         const auto atLeastTwo = [](const AxisScale& a) { return a.num >= 2 * a.den; };

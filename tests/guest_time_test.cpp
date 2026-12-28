@@ -45,6 +45,14 @@ constexpr int kClocks = 3;
 constexpr const char* kClockName[kClocks] = { "timebase", "ns", "system time" };
 constexpr double kPerUs[kClocks] = { 49.875, 1000.0, 10.0 };
 
+// The system time is the machine's wall clock, and that isn't steady: on macOS
+// 27, read by eight threads with none of this code, it went back 1,154 times
+// by 1 us and three times by 20 to 56 ms (one reading too far ahead each) in 7
+// billion readings. Test 4 lets a few of those pass: a fault of the guest's
+// clock comes with the suspensions, far more often. The other two clocks are
+// steady, go through the same code, and may never go back.
+constexpr int kWallClock = 2;
+
 // Each transition moves guest time on by a margin, so that a reader's
 // unordered counter read can't see it go back (1 us per transition, see
 // guest_time.cpp): a suspension may leave guest time up to 2 us ahead.
@@ -504,9 +512,18 @@ int main()
             seconds, (unsigned long long)reads, (unsigned long long)parks, (unsigned long long)kernel.parks.load(),
             (unsigned long long)(hook::calls - hookCalls0), kCycles, checkpoints);
         for (int c = 0; c < kClocks; c++)
+        {
+            // (kWallClock: the machine's own steps back, one in a thousand suspensions at most.)
+            if (c == kWallClock && backwards[c] > 0 && backwards[c] <= uint64_t(kCycles / 1000) && intoSuspension[c] == 0)
+            {
+                printf("   %s went back %llu time(s), by %.2f us at most: the machine's own clock\n", kClockName[c],
+                    (unsigned long long)backwards[c], double(worst[c]) / kPerUs[c]);
+                continue;
+            }
             CHECK(backwards[c] == 0, "%s went back %llu times (%llu from the last reading before a suspension to the frozen value), "
                   "up to %lld (%.2f us)", kClockName[c], (unsigned long long)backwards[c], (unsigned long long)intoSuspension[c],
                 (long long)worst[c], double(worst[c]) / kPerUs[c]);
+        }
         CHECK(s.notIdempotent == 0, "%llu cycles where a second call changed something or a first didn't",
             (unsigned long long)s.notIdempotent);
         CHECK(s.notFrozen == 0, "%llu readings moved while suspended", (unsigned long long)s.notFrozen);

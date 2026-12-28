@@ -61,7 +61,8 @@ and a settings menu you can open mid-race.
 ## Highlights
 
 - **Up to 4K.** The 3D scene renders at 1x, 1.5x, 2x or 3x the console's 720p (1.5x is 1080p,
-  3x is 3840x2160). *Auto* picks a scale for your screen and device.
+  3x is 3840x2160), or at 0.75x for slow graphics chips. *Auto* picks a scale for your screen and
+  device.
 - **Ultrawide done right.** On 21:9 screens the view gets wider instead of stretched, the HUD
   and the rear-view mirror stay in place, and the sun's shadows reach the screen's edges. A 4:3
   iPad, a 3:2 screen or the 16:10 screens of the Steam Deck and many Macs show more above and
@@ -138,7 +139,7 @@ belongs to its owners.</sub>
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.9-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.10-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
 | **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. Other phones haven't been tested yet: [reports welcome](#reporting-a-bug). |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
@@ -178,8 +179,8 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
   later, M-series iPads), and a controller or keyboard. Devices with less memory than the tested
   ones are untested.
 - **Android (beta):** Android 10 or later on a 64-bit (arm64) phone or tablet with Vulkan 1.2
-  graphics, and a controller: the game itself doesn't use touch. Tested only on a Pixel 7 Pro
-  (12 GB of memory, Android 17); phones with less memory are untested.
+  graphics, and a controller or a keyboard: the game itself doesn't use touch. Tested only on a
+  Pixel 7 Pro (12 GB of memory, Android 17); phones with less memory are untested.
 
 ## Quick start
 
@@ -330,7 +331,7 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
 Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
-Download `SpeedBreaker-0.2.9-windows-x64-beta.zip` from the [Releases page][all-releases],
+Download `SpeedBreaker-0.2.10-windows-x64-beta.zip` from the [Releases page][all-releases],
 right-click it, choose **Extract All**, and double-click
 `SpeedBreaker.exe` in the extracted folder (not inside the zip). SpeedBreaker isn't signed, so
 Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
@@ -422,13 +423,15 @@ Exynos (Xclipse) or Tensor G5 (PowerVR) graphics. Please [report](#reporting-a-b
    **Browse for image...** and pick it in Android's file picker. The game goes into the app's own
    storage (about 7.2 GB); afterwards you can delete the disc image. An image on a cloud drive may
    have to be copied onto the phone first.
-3. **Connect a controller.** The game itself doesn't use touch. Pair a Bluetooth controller, such
-   as an Xbox or PlayStation one, or use a USB-C controller such as a Backbone. So far, a
-   Backbone Pro is the one tested.
+3. **Connect a controller or a keyboard.** The game itself doesn't use touch. Pair a Bluetooth
+   controller, such as an Xbox or PlayStation one, or use a USB-C controller such as a Backbone. So
+   far, a Backbone Pro is the one tested.
 
-**Settings:** tap with **three fingers**, or press Back + Start on the controller. SpeedBreaker
-runs in landscape, full screen. If 60 fps isn't steady on your phone, set Display > Frame Rate to
-30 fps or Auto. **Updates:** install the new APK over the old one; your saves, settings and the
+**Settings:** use Android's **Back** (with the gesture, swipe twice), tap with **three fingers**, or
+press Back + Start on the controller. SpeedBreaker runs in landscape, full screen. If 60 fps isn't
+steady on your phone, set Display > Frame Rate to 30 fps or Auto. (On the Pixel 7 Pro, Internal
+Resolution 0.75x didn't raise the frame rate over a ten-minute race.) **Updates:** install the new APK
+over the old one; your saves, settings and the
 installed game are kept. The Android beta doesn't check for updates itself: GitHub's **Watch >
 Custom > Releases** tells you when there's a new release. **Uninstalling deletes the installed
 game and your saves**, unless you keep the app's data when Android asks, and Android doesn't back
@@ -499,6 +502,7 @@ is B, Square is X and Triangle is Y.
 | Steam Deck | Hold **View**, press **Menu** |
 | Steam Frame | **Menu + View** together |
 | iPhone and iPad touchscreen | **Three-finger tap** |
+| Android | **Back** (the gesture takes two swipes) or a **three-finger tap** |
 
 ## Settings
 
@@ -538,16 +542,16 @@ then Yes, puts it back.
 
 | Option | Choices | Default |
 |---|---|---|
-| Internal Resolution | Auto / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone and iPad, and on Windows and Linux with an Intel integrated GPU, Auto always picks 1x. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
+| Internal Resolution | Auto / 0.75x / 1x / 1.5x / 2x / 3x | Each entry shows the size it renders on your screen (1x (1280x720) on a 16:9 screen, 1x (1280x800) on a Steam Deck with Fill Screen), and Auto the one it picked. Auto: enough to cover your screen, within what the device can afford: the screen's own shape when that fits (a Steam Deck's 1280x800), otherwise whole scales (1x, 2x, 3x, or 3x2 on an ultrawide). On iPhone, iPad and Android, and on Windows and Linux with an Intel integrated GPU, Auto always picks 1x. 0.75x (960x540 on a 16:9 screen) is softer and less work for a slow graphics chip; Auto never picks it. With Fill Screen, the rows count the screen's shape: 1x on a 16:10 screen is 1280x800. |
 | Anti-Aliasing | On / Off | On |
 | Upscaling | Bicubic / Bilinear / FSR 1 | Bicubic. FSR 1 (AMD FidelityFX Super Resolution 1) keeps curves, wires and diagonals smooth when the picture is enlarged a lot, such as 1x on a 1440p or 4K screen; it is used only when the picture is enlarged, costs a little more GPU time, and makes foliage look slightly painted. Not on iPhone and iPad. |
 | Sharpening | 0.00 to 1.00 | 0.30 (0 turns it off). With FSR 1, the share of its sharpening pass's full strength. |
 | Anisotropic Filtering | Auto / Off / 2x / 4x / 8x / 16x / Original | Auto: 16x on dedicated graphics cards and M-series iPads, and on a Mac at 1x Internal Resolution; 4x elsewhere. Original uses each texture's own setting, as on the 360. |
 | Mipmaps | On / Off | On, so distant textures don't shimmer |
-| Shadow Resolution | Auto / 1x / 1.5x / 2x | Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x; always 1x on Steam Deck and Steam Frame. Auto shows the shadow map size it picked, for example "Auto (3200x3200)", or "Auto (3600x1600)" on a Mac. 1x (1600x1600) is the Xbox 360's map size, now spread over the whole picture so shadows reach its sides (a little softer than on the 360). 1.5x and 2x draw the sun's shadow map larger for sharper shadow edges, at more GPU time and memory. A 1x saved by an earlier version becomes Auto once, after the update. |
+| Shadow Resolution | Auto / 1x / 1.5x / 2x | Auto: 2x when Internal Resolution renders at 2x or more (on a Mac, a wider 3600x1600 map instead: as sharp across the picture for less GPU time), otherwise 1x, or a smaller 1200x1200 map on Intel's built-in graphics when Internal Resolution is 0.75x; always 1x on Steam Deck and Steam Frame. Auto shows the shadow map size it picked, for example "Auto (3200x3200)", or "Auto (3600x1600)" on a Mac. 1x (1600x1600) is the Xbox 360's map size, now spread over the whole picture so shadows reach its sides (a little softer than on the 360). 1.5x and 2x draw the sun's shadow map larger for sharper shadow edges, at more GPU time and memory. A 1x saved by an earlier version becomes Auto once, after the update. |
 | Shadow Edges | Auto / Smooth / Classic | Auto: Smooth everywhere except the Steam Deck. Smooth softens the stair steps along the edges of car, building and pole shadows; Classic keeps the edges as the Xbox 360 drew them. On the Steam Deck, Auto is Classic because the busiest city scenes would otherwise drop an occasional frame; you can still choose Smooth there. The change takes effect at once, without a restart. |
 | Sharper UI | On / Off | On. Above 1x Internal Resolution, the menus' and the HUD's text, icons and panels are enlarged with a sharper filter instead of a blur, so they look crisper on 1440p and 4K screens. Where the finished picture is then enlarged to the screen by an uneven factor (for example 1440p to 4K), the UI's pixels also take FSR 1's edge-aware upscale and skip the anti-aliasing pass. The art, layout and colors are the game's own; at 1x on a 16:9 screen it changes nothing. |
-| Movie Upscaling | Original / Sharper | Sharper: the game's 720p movies (the intro and the cutscenes) are enlarged with a sharper, edge-aware filter: FSR 1's upscale where the movie reaches the screen at 1x, the same filter as Sharper UI above 1x, and a Lanczos filter on iPhone and iPad at 1x. Original keeps the movies as before. |
+| Movie Upscaling | Original / Sharper | Sharper: the game's 720p movies (the intro and the cutscenes) are enlarged with a sharper, edge-aware filter: FSR 1's upscale where the movie reaches the screen at 1x or below, the same filter as Sharper UI above 1x, and a Lanczos filter on iPhone and iPad at 1x or below. Original keeps the movies as before. |
 | Motion Blur | Original / Off | Original. Off removes the game's blur at speed and while boosting; nothing else changes. |
 
 **Game:** Language (English): French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish or
@@ -627,8 +631,8 @@ also shows which build you're running.
   in menus and about 94% while driving (fewer in the heaviest scenes). Other screens show frames
   as before. Since v0.1.8, **Smooth Motion** (Settings > Display) draws up to 120 fps there;
   Internal Resolution's Auto picks for it (1x on an M1 Pro).
-- **Start with Auto.** If busy scenes drop below 60, set Internal Resolution one step lower, or
-  let Frame Rate *Auto* fall back to a steady 30.
+- **Start with Auto.** If busy scenes drop below 60, set Internal Resolution one step lower (0.75x
+  is the lowest), or let Frame Rate *Auto* fall back to a steady 30.
 - **30 fps is a real option.** It's a steady 30 at full game speed, and the smooth choice in the
   Steam Frame headset.
 - **Between 1x and 2x,** try 1.5x (1080p): much sharper than 1x, with a little over half the
@@ -771,7 +775,7 @@ SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
    Mode, or in the Desktop app on a Steam Frame), the **SpeedBreaker** folder in the Files app on
    iPhone and iPad, your **Downloads** folder on Android (Files app > Downloads), or the data folder
    above when there is no Desktop. Its name says which version you were running, for example
-   `speedbreaker-bug-report-v0.2.9-<date>_<time>.zip`.
+   `speedbreaker-bug-report-v0.2.10-<date>_<time>.zip`.
 3. Open an [issue][issues], attach the zip, and say what you were doing, what you expected, what
    happened, and roughly how long into the session it happened.
 
@@ -823,7 +827,7 @@ native program for x86-64 or arm64. A runtime written for this project stands in
   overlay are drawn with Dear ImGui.
 - **Audio:** XMA decoding done the way the hardware does it, frame by frame, with a patched,
   decoder-only FFmpeg.
-- **Resolution:** the 3D scene renders at 1x, 1.5x, 2x or 3x; the bloom and haze stay at the original
+- **Resolution:** the 3D scene renders at 0.75x, 1x, 1.5x, 2x or 3x; the bloom and haze stay at the original
   resolution, so the game keeps its colour grade.
 - **Frame pacing:** the game's clock locks to the display's measured refresh (58.5 to 61.5 Hz),
   one game step per refresh, or on SteamOS and Linux to every 2nd, 3rd or 4th refresh of a 120,

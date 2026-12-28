@@ -45,6 +45,13 @@
 // Windows (renderer.cpp kShadowDeferDefault) and on desktop Linux with Turnip
 // (the Steam Frame), with RADV on a Steam Deck, or on an Intel integrated GPU
 // (gpu/shadow_defer_default.h).
+//
+// A scaled map (the target at Shadow Resolution's scale) is sampled from its
+// target's image as it is, without a texture of its own (renderer.cpp,
+// s_shadowTargetsByResolve). What its resolve writes, the map at 1x in guest
+// memory, is then read by nothing: below 1x it is deferred too, with only
+// guest memory owed (ScaledGuestOnly), and runs for the same readers as
+// above. NFSMW_SHADOW_DEFER_SCALED=1: at every scale; 0: at none, as before.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -92,6 +99,15 @@ namespace gpu::shadow_lend
         if (c.rectWidth < c.texWidth || c.rectHeight < c.texHeight)
             return "rectangle doesn't cover the texture";
         return nullptr;
+    }
+
+    // Whether a scaled map's resolve is deferred with only its guest memory
+    // owed. `sampledInPlace`: every texel of it is sampled from the target's
+    // image (renderer.cpp's directShadowResolve), so no texture has to hold
+    // it. `setting`: NFSMW_SHADOW_DEFER_SCALED (-1 unset: below 1x only).
+    inline bool ScaledGuestOnly(bool deferOn, bool sampledInPlace, bool belowOne, int setting)
+    {
+        return deferOn && sampledInPlace && (setting >= 0 ? setting != 0 : belowOne);
     }
 
     // The guest bytes a resolve writes: its destination, pitch, format and

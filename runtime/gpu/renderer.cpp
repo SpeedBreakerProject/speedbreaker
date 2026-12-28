@@ -52,6 +52,7 @@
 #include "bc_decode_glsl.h"
 #include "cp_stats.h"
 #include "cp_tune.h"
+#include "compiler_turns.h"
 #include "tiler_passes.h"
 #include "tiler2.h"
 #include <platform/android.h>
@@ -178,6 +179,16 @@ namespace gpu::renderer
 #else
         constexpr bool kAppleGpu = false;
 #endif
+        // An Intel integrated GPU, which the presenter tells on Windows and
+        // desktop Linux only: gpu::AutoShadowScale takes it.
+        bool IntelIntegratedGpu()
+        {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            return s_vk && s_vk->integratedGpuDefaults;
+#else
+            return false;
+#endif
+        }
         // NFSMW_GPU_EXP bitmask, for performance experiments: 1 skip draw
         // calls, 2 skip resolve copies, 4 skip texture loads, 8 bind 1x1
         // placeholders instead of textures.
@@ -2066,19 +2077,21 @@ namespace gpu::renderer
                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
         }
 
-        // After a 1x resolve's dispatch, which wrote guest memory [base, base
-        // + size) and, unless `texture` is 0, the texels of the cached texture
-        // at that guest base. Levels 2-3 leave the vertex stages out and keep
-        // both for VertexBarrierIfNeeded until a full barrier (the front
-        // buffer's, once a frame, at least).
-        void ResolveBarrier(uint32_t base, uint32_t size, uint32_t texture)
+        // After a resolve's dispatch, which wrote guest memory [base, base +
+        // size) and the texels of the cached 1x texture at guest base
+        // `texture` and of the cached scaled one at `scaledTexture` (0: none).
+        // Levels 2-3 leave the vertex stages out and keep them all for
+        // VertexBarrierIfNeeded until a full barrier (the front buffer's, once
+        // a frame, at least).
+        void ResolveBarrier(uint32_t base, uint32_t size, uint32_t texture, uint32_t scaledTexture = 0)
         {
             if (s_passBarrier < 2)
                 return FullBarrier();
             s_barrierCounts.resolves++;
             NarrowBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
-            if (texture && std::find(s_vertexPendingTextures.begin(), s_vertexPendingTextures.end(), texture) == s_vertexPendingTextures.end())
-                s_vertexPendingTextures.push_back(texture);
+            for (uint32_t t : { texture, scaledTexture })
+                if (t && std::find(s_vertexPendingTextures.begin(), s_vertexPendingTextures.end(), t) == s_vertexPendingTextures.end())
+                    s_vertexPendingTextures.push_back(t);
             if (!size)
                 return;
             uint32_t end = base + size;
@@ -2096,6 +2109,18 @@ namespace gpu::renderer
             }
             it = s_vertexPending.erase(it, last);
             s_vertexPending.insert(it, { base, end });
+        }
+
+        // Whether a scaled resolve that keeps its host samples takes that
+        // narrower barrier too: the pool and its page table are read by
+        // compute and transfer work only, the cached scaled texture by draws
+        // (a vertex stage's read is kept for VertexBarrierIfNeeded, as a 1x
+        // one's). NFSMW_SCALED_BARRIER=0: never (a full one), 1: at every
+        // scale; default below 1x only.
+        const int s_scaledBarrier = [] { const char* v = std::getenv("NFSMW_SCALED_BARRIER"); return v ? std::atoi(v) : -1; }();
+        bool ScaledBarrierNarrow(const gpu::RenderScale& s)
+        {
+            return s_scaledBarrier >= 0 ? s_scaledBarrier != 0 : s.BelowOne();
         }
 
         // As FullBarrier, when the only work since the last one is a compute
@@ -2191,8 +2216,12 @@ namespace gpu::renderer
             uint64_t hash;
             TranslatedShader info;         // immutable once loaded
             std::mutex compileMutex;
-            bool vertexCompiled = false;
-            VkShaderModule module = VK_NULL_HANDLE;  // VS
+            // VS: for a rectangle list's draws ([1]: the shader makes up the
+            // fourth corner) and for all others ([0], PLAIN_VERTICES);
+            // + 2: the other way of reading a vertex's words
+            // (NFSMW_SHADOW_AB's words=, otherwise never).
+            bool vertexCompiled[4] = {};
+            VkShaderModule module[4] = {};
             bool skeletalCompiled = false;
             VkShaderModule skeletalModule = VK_NULL_HANDLE;
             // PS variants by (colour outputs, interpolator inputs, alpha test,
@@ -2245,7 +2274,7 @@ namespace gpu::renderer
         constexpr uint32_t kPipelineVariantSkeletalVelocity = 32;
         constexpr uint32_t kPipelineVariantJfaBlur = 64;  // the per-object blur reads the JFA-dilated object velocities (NFSMW_MV_JFA)
         constexpr uint32_t kPipelineVariantVelocityMarker = 128;  // static opaque draw: writes only the "not written" marker (1000)
-        constexpr uint32_t kPipelineMotionShift = 16;
+        constexpr uint32_t kPipelineMotionShift = 24;
         constexpr uint32_t kPipelineMotionMask = 0xFFu << kPipelineMotionShift;
 
         // NFSMW_MV_JFA (default on): the JFA velocity dilation of the picture's object velocities
@@ -2264,6 +2293,12 @@ namespace gpu::renderer
             }();
             return enabled;
         }
+        // PipelineKey::pad: a rectangle list's draw (VertexModule's general
+        // form; every other draw takes PLAIN_VERTICES'). NFSMW_PLAIN_VERTICES=0:
+        // the general form for all, as before (an A/B switch, the same picture).
+        constexpr uint32_t kPipelineRectangles = 1u << 21;
+        constexpr uint32_t kPipelineOtherWords = 1u << 22;  // NFSMW_SHADOW_AB's words= only
+        const bool s_plainVertices = [] { const char* v = std::getenv("NFSMW_PLAIN_VERTICES"); return !(v && v[0] == '0'); }();
         int32_t s_motionBlurSetting = settings::kMotionBlurOriginal;
         bool s_longMotionBlurShutter = false;
         bool s_motionVectorsRequired = false;
@@ -3132,10 +3167,39 @@ vec4 sbVehicleInfo(uint i)
         VkPipelineCache s_pipelineCache = VK_NULL_HANDLE;
         uint32_t s_pipelinesAtSave = 0;
 
+        // Whether finished pipelines are kept from one start to the next. Not
+        // on Android's PowerVR drivers (GitHub #154): a Moto g55 5G's (25.1)
+        // hung for 15 and 28 s in the first pass (in vkCmdBeginRendering, says
+        // the one hang report), Android's own interface with it, and then failed
+        // (vkEndCommandBuffer: -1) in two of the three starts that had loaded
+        // the file. The eleven starts without it that got as far as drawing took
+        // 0.2 to 0.5 s there, and with the cache cleared the game opened again.
+        // An older driver for that chip faults on the first compute pipeline
+        // restored this way (Imagination's forum, topic 4334, point 8).
+        // NFSMW_KEEP_PIPELINES=1 keeps them there too, 0 nowhere.
+        bool KeepPipelines()
+        {
+#if defined(__ANDROID__)
+            static const bool keep = [] {
+                VkPhysicalDeviceProperties props;
+                vkGetPhysicalDeviceProperties(s_vk->physical, &props);
+                const char* v = std::getenv("NFSMW_KEEP_PIPELINES");
+                const bool r = v ? v[0] != '0' : props.vendorID != 0x1010;
+                if (!r)
+                    fprintf(stderr, "[renderer] finished pipelines aren't kept for the next start%s\n",
+                        v ? "" : " (PowerVR; NFSMW_KEEP_PIPELINES=1 keeps them)");
+                return r;
+            }();
+            if (!keep)
+                return false;
+#endif
+            return s_shaderCacheEnabled;
+        }
+
         void CreatePipelineCache()
         {
             std::vector<uint8_t> data;
-            if (s_shaderCacheEnabled)
+            if (KeepPipelines())
                 if (FILE* f = fopen((GetCachePath() / "pipelines.bin").string().c_str(), "rb"))
                 {
                     fseek(f, 0, SEEK_END);
@@ -3189,7 +3253,7 @@ vec4 sbVehicleInfo(uint i)
 
         void SavePipelineCache()
         {
-            if (!s_pipelineCache || !s_shaderCacheEnabled)
+            if (!s_pipelineCache || !KeepPipelines())
                 return;
             std::lock_guard saveLock(s_pipelineSaveMutex);
             // Workers may add pipelines between the two calls (VK_INCOMPLETE).
@@ -3234,7 +3298,7 @@ vec4 sbVehicleInfo(uint i)
         // A pixel shader variant: colour outputs only for bound attachments
         // (Metal rejects others), inputs only for interpolators the vertex
         // shader writes, and the alpha test compiled in only when enabled.
-        VkShaderModule VertexModule(Shader& vs, bool skeletal)
+        VkShaderModule VertexModule(Shader& vs, bool rectangles, bool otherWords = false, bool skeletal = false)
         {
             std::lock_guard lock(vs.compileMutex);
             if (skeletal)
@@ -3253,21 +3317,31 @@ vec4 sbVehicleInfo(uint i)
                 }
                 return vs.skeletalModule;
             }
-            if (!vs.vertexCompiled)
+            const size_t form = size_t(rectangles) + (otherWords ? 2 : 0);
+            if (!vs.vertexCompiled[form])
             {
-                vs.vertexCompiled = true;
+                vs.vertexCompiled[form] = true;
                 std::string log;
+                std::string other;
+                if (otherWords)
+                {
+                    gpu::TranslateOptions options;
+                    options.vertexWords = gpu::VertexWordsAhead() ? 0 : 1;
+                    other = TranslateShader(vs.stage, vs.ucode.data(), vs.ucode.size(), options).glsl;
+                }
+                const std::string& glsl = otherWords ? other : vs.info.glsl;
+                const std::string preamble = rectangles ? "" : "#define PLAIN_VERTICES\n";
 #ifdef __ANDROID__
-                auto spirv = CompileGlsl(ConstRingGlsl(vs.info.glsl, vs.hash), GLSLANG_STAGE_VERTEX, log);  // (NFSMW_CONST_RING)
+                auto spirv = CompileGlsl(ConstRingGlsl(glsl, vs.hash), GLSLANG_STAGE_VERTEX, log, preamble);  // (NFSMW_CONST_RING)
 #else
-                auto spirv = CompileGlsl(vs.info.glsl, GLSLANG_STAGE_VERTEX, log);
+                auto spirv = CompileGlsl(glsl, GLSLANG_STAGE_VERTEX, log, preamble);
 #endif
                 if (spirv.empty())
                     fprintf(stderr, "[renderer] vs_%016llx: GLSL compile failed:\n%s\n", (unsigned long long)vs.hash, log.c_str());
                 else
-                    vs.module = CreateModule(spirv);
+                    vs.module[form] = CreateModule(spirv);
             }
-            return vs.module;
+            return vs.module[form];
         }
 
         VkShaderModule PixelVariant(Shader& ps, uint32_t outputs, uint32_t inputs, bool alphaTest,
@@ -3620,6 +3694,27 @@ vec4 sbVehicleInfo(uint i)
             return s_depthSampleable == 1;
         }
 
+        // The device filters this format's texels linearly (a colour target's:
+        // the resolve's one read below 1x).
+        bool LinearlyFiltered(VkFormat format)
+        {
+            static std::map<VkFormat, bool> s_known;
+            auto [it, fresh] = s_known.try_emplace(format, false);
+            if (fresh)
+            {
+                VkFormatProperties fp{};
+                vkGetPhysicalDeviceFormatProperties(s_vk->physical, format, &fp);
+                it->second = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+#ifdef __ANDROID__
+                // NFSMW_TEST_NO_FLOAT32_FILTER=1 (tests): as on a chip without it.
+                if (const char* v = std::getenv("NFSMW_TEST_NO_FLOAT32_FILTER"); v && v[0] == '1' &&
+                    (format == VK_FORMAT_R32_SFLOAT || format == VK_FORMAT_R32G32_SFLOAT || format == VK_FORMAT_R32G32B32A32_SFLOAT))
+                    it->second = false;
+#endif
+            }
+            return it->second;
+        }
+
         VkFormat ColorFormat(uint32_t format)
         {
             switch (xenos::ColorRenderTargetFormat(format))
@@ -3734,7 +3829,8 @@ vec4 sbVehicleInfo(uint i)
         // the axis a Vert+ or Hor+ picture extends, the screen's own rows or
         // columns at that density (video::NativeShape: 1x10/9 on a Steam
         // Deck's 1280x800, GitHub #34).
-        // NFSMW_RENDER_SCALE=<n> or <sx>x<sy> (1, 1.5, 2, 3 or 4, or a ratio
+        // Below 1x, 0.75 (3/4: 960x540), for a phone's GPU.
+        // NFSMW_RENDER_SCALE=<n> or <sx>x<sy> (0.75, 1, 1.5, 2, 3 or 4, or a ratio
         // such as 10/9; default 1): exactly that, no native rows or columns.
         // The setting applies live (ApplyLiveSettings): every scaled target,
         // the scaled resolve memory and the scaled textures are made again at
@@ -3837,7 +3933,9 @@ vec4 sbVehicleInfo(uint i)
         {
             if (const gpu::RenderScale* forced = ForcedShadowScale())
                 return *forced;
-            return setting == settings::kShadowResolutionAuto ? gpu::AutoShadowScale(s_renderScale, kAppleGpu, video::ThisSteamDevice()) : gpu::ShadowScale(uint32_t(setting));
+            return setting == settings::kShadowResolutionAuto
+                ? gpu::AutoShadowScale(s_renderScale, kAppleGpu, video::ThisSteamDevice(), IntelIntegratedGpu())
+                : gpu::ShadowScale(uint32_t(setting));
         }
 
         // For the log: "2x2", "Auto: 2.25x1 (a 3600x1600 map; the scene at
@@ -3911,7 +4009,7 @@ vec4 sbVehicleInfo(uint i)
         // What the Internal Resolution setting asks for with the picture
         // covering `regionW` x `regionH` of the swapchain.
         // The setting's value is the scale in half steps (settings.h: 2 is
-        // 1x, 3 is 1.5x, 4 is 2x, 6 is 3x): that many host pixels for each
+        // 1x, 3 is 1.5x, 4 is 2x, 6 is 3x; 1 is 0.75x): that many host pixels for each
         // guest one across a Vert+ picture (down a Hor+ one), and on the axis
         // it extends the picture's own shape at that density, 1:1 on the
         // screen at 1x on a Steam Deck (video::NativeShape). A 16:9 picture
@@ -3922,7 +4020,7 @@ vec4 sbVehicleInfo(uint i)
         {
             if (setting > 0)
             {
-                gpu::AxisScale a = gpu::AxisFromHalves(uint32_t(std::clamp(setting, 2, 6)));
+                gpu::AxisScale a = gpu::AxisFromSetting(setting);
                 return s_nativeShape ? video::NativeShape(a, regionW, regionH) : gpu::RenderScale{ a, a };
             }
             uint32_t sx = 1, sy = 1;
@@ -3967,7 +4065,7 @@ vec4 sbVehicleInfo(uint i)
             gpu::RenderScale plain;
             if (setting > 0)
             {
-                const gpu::AxisScale a = gpu::AxisFromHalves(uint32_t(std::clamp(setting, 2, 6)));
+                const gpu::AxisScale a = gpu::AxisFromSetting(setting);
                 plain = { a, a };
             }
             else
@@ -4083,7 +4181,7 @@ vec4 sbVehicleInfo(uint i)
             else
             {
                 if (fixed)
-                    fprintf(stderr, "[renderer] NFSMW_RENDER_SCALE=%s ignored: each axis takes 1, 1.5, 2, 3 or 4 or a ratio (\"1.5\", \"3x2\", "
+                    fprintf(stderr, "[renderer] NFSMW_RENDER_SCALE=%s ignored: each axis takes 0.75, 1, 1.5, 2, 3 or 4 or a ratio (\"1.5\", \"3x2\", "
                         "\"1x10/9\")\n", fixed);
                 video::FrameRegion(regionW, regionH);
                 s_renderScale = WantedRenderScale(setting, regionW, regionH);
@@ -5244,7 +5342,9 @@ vec4 sbVehicleInfo(uint i)
                                      // 5: four samples a pixel (NFSMW_CUBE_AA=msaa: the cube's 4-sample images);
                                      // 8-12: NFSMW_BLOOM=filter's slots (gpu/bloom.h), read through the B-spline
                                      // 13: (Android) NFSMW_BLOOM_HALF, the slots read through H;
-                                     // 16-23: motion blur, shutter, static-marker, object-velocity, JFA and skeletal shader variants (kPipelineMotionMask)
+                                     // 21: a rectangle list (kPipelineRectangles)
+                                     // 22: NFSMW_SHADOW_AB's other vertex words (kPipelineOtherWords)
+                                     // 24-31: motion blur, shutter, static-marker, object-velocity, JFA and skeletal shader variants (kPipelineMotionMask)
 
             bool operator==(const PipelineKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
         };
@@ -5338,7 +5438,7 @@ vec4 sbVehicleInfo(uint i)
                 DumpShader(ps);
             }
 #endif
-            VkShaderModule vsModule = VertexModule(vs,
+            VkShaderModule vsModule = VertexModule(vs, (key.pad & kPipelineRectangles) != 0, (key.pad & kPipelineOtherWords) != 0,
                 ((key.pad >> kPipelineMotionShift) & kPipelineVariantSkeletalVelocity) != 0);
             if (!vsModule)
                 return VK_NULL_HANDLE;
@@ -5502,7 +5602,7 @@ vec4 sbVehicleInfo(uint i)
             bool outlasted = false;  // outlasted a frame's wait budget: a real compile, not worth waiting for again
         };
         std::unordered_map<PipelineKey, std::shared_ptr<PendingPipeline>, PipelineKeyHash> s_pendingPipelines;
-        const uint32_t s_pipelineThreads = [] {
+        uint32_t s_pipelineThreads = [] {  // (0 on PowerVR, set before the first pipeline)
             if (const char* v = std::getenv("NFSMW_PIPELINE_THREADS"))
                 return uint32_t(std::atoi(v));
             return std::clamp(std::thread::hardware_concurrency() / 3, 1u, 4u);
@@ -5553,6 +5653,14 @@ vec4 sbVehicleInfo(uint i)
         // (gpu/pipeline_wait.h: Note), a toast: the presenter draws it over
         // the last picture, which it shows again meanwhile.
         constexpr const char* kPreparingNote = "Preparing graphics for the first time. This can take a few seconds.";
+        const char* PreparingText()
+        {
+#ifdef __ANDROID__
+            if (!KeepPipelines())
+                return "Preparing graphics. This can take a few seconds.";  // at every start
+#endif
+            return kPreparingNote;
+        }
         gpu::pipeline_wait::Note s_preparingNote;
         int64_t s_fullWaitUs = 0;             // this frame's waits in full
 
@@ -5563,8 +5671,8 @@ vec4 sbVehicleInfo(uint i)
                 return;
             if (!up)
                 fprintf(stderr, "[pipelines] frame %llu has waited %.1f s for its pipelines: note \"%s\"\n", (unsigned long long)s_frame,
-                    double(waitedUs) / 1e6, kPreparingNote);
-            ui::Toast(kPreparingNote, double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);
+                    double(waitedUs) / 1e6, PreparingText());
+            ui::Toast(PreparingText(), double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);
         }
 
         // The pipeline for `key`; VK_NULL_HANDLE with `pending` set while a
@@ -5616,7 +5724,16 @@ vec4 sbVehicleInfo(uint i)
                 if (s_pipelineThreads == 0)
                 {
                     HitchTimer hitchTimer(s_hitch.pipelineMs);
+#ifdef __ANDROID__
+                    // The picture stands still for these too (PowerVR: every
+                    // pipeline), so the note counts them.
+                    const int64_t from = SteadyNs() / 1000 - s_fullWaitUs;
                     build();
+                    s_fullWaitUs = SteadyNs() / 1000 - from;
+                    PreparingNote(s_fullWaitUs);
+#else
+                    build();
+#endif
                 }
                 else
                 {
@@ -7022,7 +7139,7 @@ void main()
             int anisotropy = settings::GetInt(settings::Id::Anisotropy);
             if (anisotropy == settings::kAnisotropyAuto)
             {
-                anisotropy = gpu::AutoAnisotropy(s_autoAnisotropy, gpu::kAnisotropyMac, gpu::SceneAtOneX(s_renderScale));
+                anisotropy = gpu::AutoAnisotropy(s_autoAnisotropy, gpu::kAnisotropyMac, gpu::SceneAtMostOneX(s_renderScale));
                 static int logged = -2;
                 if (anisotropy != logged)
                 {
@@ -7041,6 +7158,14 @@ void main()
                 (uint64_t(f.mag_filter) << 9) | (uint64_t(f.min_filter) << 11) | (uint64_t(f.border_color) << 13) |
                 (uint64_t(f.mip_filter) << 15) | (uint64_t(f.aniso_filter) << 17) | (uint64_t(f.mip_min_level) << 20) |
                 (uint64_t(maxLevel) << 24) | (uint64_t(uint8_t(anisotropy)) << 32);
+#ifdef __ANDROID__
+            // 32-bit floats (the sun's shadow map among them) that this chip
+            // doesn't filter linearly are read at their nearest texel.
+            const uint32_t guest = uint32_t(f.format);
+            const bool nearest = (guest == 22 || guest == 23 || (guest >= 36 && guest <= 38)) &&
+                !LinearlyFiltered(guest == 37 ? VK_FORMAT_R32G32_SFLOAT : guest == 38 ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R32_SFLOAT);
+            key |= uint64_t(nearest) << 40;
+#endif
             auto& slot = s_samplers[key];
             if (slot)
                 return slot;
@@ -7063,6 +7188,13 @@ void main()
             // Mips as the fetch constant says: point or linear between
             // levels, or the base level only; its level range and bias.
             sci.mipmapMode = f.mip_filter == xenos::TextureFilter::kLinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+#ifdef __ANDROID__
+            if (nearest)
+            {
+                sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+                sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            }
+#endif
             bool baseOnly = maxLevel == 0 || f.mip_filter == xenos::TextureFilter::kBaseMap;
             sci.minLod = baseOnly ? 0.0f : float(std::min<uint32_t>(f.mip_min_level, maxLevel));
             sci.maxLod = baseOnly ? 0.0f : float(maxLevel);
@@ -8037,11 +8169,43 @@ void main()
 
         // Coalesced scaled resolves: 2.8 -> 1.1 ms of scaled resolves a frame
         // on the Steam Machine (RADV), but 2.6-3.4 -> 4.1-4.4 ms on an M1 Pro
-        // (MoltenVK), so not on Apple GPUs unless NFSMW_SCALED_COALESCE=1.
+        // (MoltenVK), so not on Apple GPUs unless NFSMW_SCALED_COALESCE=1. Nor
+        // on Arm's (a Mali has no shared memory of its own: a workgroup's is
+        // in the system's): 5.3 -> 8.0 ms of resolves in a menu's frame on a
+        // Mali-G710 at 0.75x.
         bool ScaledCoalesce(const VkPhysicalDeviceProperties& props)
         {
             const char* coalesce = std::getenv("NFSMW_SCALED_COALESCE");
-            return coalesce ? coalesce[0] != '0' : props.vendorID != 0x106B;
+            return coalesce ? coalesce[0] != '0' : props.vendorID != 0x106B && props.vendorID != 0x13B5;
+        }
+
+        // A scaled resolve held by its texture (hostWrite 2) through the plain
+        // pipeline: NFSMW_SCALED_HELD_PLAIN=0: never, 1: at every scale; default
+        // below 1x only.
+        bool ScaledHeldPlain(const gpu::RenderScale& s)
+        {
+            static const int setting = [] { const char* v = std::getenv("NFSMW_SCALED_HELD_PLAIN"); return v ? std::atoi(v) : -1; }();
+            return setting >= 0 ? setting != 0 : s.BelowOne();
+        }
+
+        // Below 1x a resolve's 1x word (what the glow and the exposure read)
+        // is the box filter's average of the up to 2x2 host pixels it touches,
+        // as at every other scale, by one bilinear read placed between them
+        // (sbNextOverlap) in place of up to four. (One host pixel alone would
+        // be cheaper still, but counts a thin bright line once or twice by
+        // where it stands: a glow that comes and goes in motion, GitHub #106.)
+        // NFSMW_SCALED_WORD=box: read one by one, as at the other scales; =own
+        // (a measurement): the pixel's own sample.
+        enum class ScaledWord { kBox, kOneRead, kOwn };
+        ScaledWord ScaledWordFor(const gpu::RenderScale& s)
+        {
+            static const ScaledWord want = [] {
+                const char* v = std::getenv("NFSMW_SCALED_WORD");
+                return v && std::string_view(v) == "box" ? ScaledWord::kBox : v && std::string_view(v) == "own" ? ScaledWord::kOwn : ScaledWord::kOneRead;
+            }();
+            if (!s.BelowOne())
+                return ScaledWord::kBox;
+            return want == ScaledWord::kOneRead && !s.OneReadBox() ? ScaledWord::kBox : want;
         }
 
         // The resolve pipelines a scale will use, made now (at start or at a
@@ -8060,6 +8224,12 @@ void main()
         }
         VkPipelineLayout s_resolveLayout = VK_NULL_HANDLE;
         VkDescriptorSetLayout s_resolveSetLayout = VK_NULL_HANDLE;
+        // The same for SB_ONE_READ's pipelines (ScaledWord::kOneRead): the
+        // source with a sampler, [1] linear, or [0] nearest where the shader
+        // only fetches texels (depth, or a format the device can't filter).
+        VkPipelineLayout s_resolveOneReadLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout s_resolveOneReadSetLayout = VK_NULL_HANDLE;
+        VkSampler s_resolveSamplers[2] = {};
 
         struct ResolveConstants
         {
@@ -8100,7 +8270,11 @@ void main()
 #extension GL_EXT_samplerless_texture_functions : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, set = 0, binding = 0) buffer SharedMemory { uint g_mem[]; };)" GLSL_SHARED_MEMORY_WRITE R"(
+#ifdef SB_ONE_READ
+layout(set = 0, binding = 1) uniform sampler2D src;  // (linear unless flags & 8, clamped to its edges)
+#else
 layout(set = 0, binding = 1) uniform texture2D src;
+#endif
 layout(std430, set = 0, binding = 2) buffer ScaledPool { uint s_pool[]; };
 layout(std430, set = 0, binding = 3) readonly buffer ScaledTable { uint s_table[]; };
 layout(set = 0, binding = 4, r32ui) writeonly uniform uimage2D t_image;
@@ -8212,15 +8386,31 @@ vec4 pxTexel(uint x, uint y)
 {
     uvec2 n = TEXEL_NUM, d = texelDen();
     uvec2 g = uvec2(p.srcGuest) + uvec2(x, y);
+#ifdef SB_OWN_WORD
+    vec4 o = texelFetch(src, clamp(ivec2(sbCenterHost(g.x, n.x, d.x), sbCenterHost(g.y, n.y, d.y)), ivec2(0), ivec2(p.srcSize) - 1), 0);
+    if ((p.flags & 2u) != 0u) return o;
+    o *= p.expScale;
+    return (p.flags & 1u) != 0u ? o.bgra : o;
+#endif
     if ((p.flags & 2u) != 0u)
         return texelFetch(src, clamp(ivec2(sbCenterHost(g.x, n.x, d.x), sbCenterHost(g.y, n.y, d.y)), ivec2(0), ivec2(p.srcSize) - 1), 0);
     vec4 v = vec4(0.0);
-    uint x1 = sbHostSize(g.x + 1u, n.x, d.x), y1 = sbHostSize(g.y + 1u, n.y, d.y);
-    for (uint j = g.y * n.y / d.y; j < y1; j++)
-        for (uint i = g.x * n.x / d.x; i < x1; i++)
-            v += float(sbOverlap(g.x, i, n.x, d.x) * sbOverlap(g.y, j, n.y, d.y)) *
-                texelFetch(src, clamp(ivec2(i, j), ivec2(0), ivec2(p.srcSize) - 1), 0);
-    v /= float(n.x * n.y);
+#ifdef SB_ONE_READ
+    // Between the centres of the two host pixels it touches on each axis, as
+    // far as the second one's share.
+    if ((p.flags & 8u) == 0u)
+        v = textureLod(src, (vec2(g * n / d) + 0.5 + vec2(sbNextOverlap(g.x, n.x, d.x), sbNextOverlap(g.y, n.y, d.y)) / vec2(n)) /
+            vec2(textureSize(src, 0)), 0.0);
+    else  // (a format without linear filtering)
+#endif
+    {
+        uint x1 = sbHostSize(g.x + 1u, n.x, d.x), y1 = sbHostSize(g.y + 1u, n.y, d.y);
+        for (uint j = g.y * n.y / d.y; j < y1; j++)
+            for (uint i = g.x * n.x / d.x; i < x1; i++)
+                v += float(sbOverlap(g.x, i, n.x, d.x) * sbOverlap(g.y, j, n.y, d.y)) *
+                    texelFetch(src, clamp(ivec2(i, j), ivec2(0), ivec2(p.srcSize) - 1), 0);
+        v /= float(n.x * n.y);
+    }
     v *= p.expScale;
     if ((p.flags & 1u) != 0u) v = v.bgra;
     return v;
@@ -8313,6 +8503,11 @@ void main()
     uint x = uint(p.origin.x) + gx, y = uint(p.origin.y) + gy;
     uint word = ((p.destBase + tiled2D(x, y, p.destPitch, bl)) & 0x1FFFFFFFu) >> 2;
     uint w;
+#ifdef SB_OWN_WORD
+    // Below 1x: the 1x word is the pixel's first own sample, read below.
+    bool own = false;
+    uint ownWord = 0u;
+#endif
     if (bl == 2u && p.scaledWrite != 0u)
     {
         // Each host sample this guest pixel owns into its block's place in
@@ -8370,6 +8565,9 @@ void main()
                         if ((p.flags & 1u) != 0u) v = v.bgra;
                     }
                     uint word32 = swapWord(pack32(v), p.endian);
+#ifdef SB_OWN_WORD
+                    if (!own) { own = true; ownWord = word32; }
+#endif
 #ifdef COALESCED
                     g_samples[lb * s + j * sX + i] = word32;
 #elif defined(SCALED_FUSE)
@@ -8432,11 +8630,19 @@ void main()
         memStore(word + 1u, w1);
         return;
     }
-    if (bl == 2u) w = pack32(px(gx, gy));
-    else if (bl == 1u) w = pack16(px(gx, gy)) | (pack16(px(gx + 1u, gy)) << 16);
-    else w = unorm(px(gx, gy).r, 255.0) | (unorm(px(gx + 1u, gy).r, 255.0) << 8) |
-        (unorm(px(gx + 2u, gy).r, 255.0) << 16) | (unorm(px(gx + 3u, gy).r, 255.0) << 24);
-    uint m = swapWord(w, p.endian);
+    uint m;
+#ifdef SB_OWN_WORD
+    if (own)
+        m = ownWord;
+    else
+#endif
+    {
+        if (bl == 2u) w = pack32(px(gx, gy));
+        else if (bl == 1u) w = pack16(px(gx, gy)) | (pack16(px(gx + 1u, gy)) << 16);
+        else w = unorm(px(gx, gy).r, 255.0) | (unorm(px(gx + 1u, gy).r, 255.0) << 8) |
+            (unorm(px(gx + 2u, gy).r, 255.0) << 16) | (unorm(px(gx + 3u, gy).r, 255.0) << 24);
+        m = swapWord(w, p.endian);
+    }
     if ((p.flags & 4u) == 0u)  // (4: into the cached texture alone)
         memStore(word, m);
     // A cached direct 1x texture of this surface: its texel as the untile
@@ -9030,6 +9236,8 @@ void main()
         }();
 #endif
         const bool s_shadowVerify = [] { const char* v = std::getenv("NFSMW_SHADOW_VERIFY"); return v && v[0] == '1'; }();
+        // NFSMW_SHADOW_DEFER_SCALED (gpu/shadow_lend.h ScaledGuestOnly).
+        const int s_shadowDeferScaled = [] { const char* v = std::getenv("NFSMW_SHADOW_DEFER_SCALED"); return v ? std::atoi(v) : -1; }();
         bool ShadowDeferOn()
         {
             if (!s_shadowDefer || s_logShadowMap || s_textureVerify || s_exp != 0 || (s_shadowDefer == 2 && s_frame / 120 % 2 == 0))
@@ -9050,6 +9258,7 @@ void main()
         {
             std::shared_ptr<PooledDepth> src;  // the target's image as the resolve read it (never written since)
             ResolveConstants rc{};             // the resolve as it would have run (guest memory and the texture)
+            gpu::RenderScale scale;            // the target's (not 1x: guest memory alone is owed)
             gpu::shadow_lend::WriteSet writes;
             uint32_t rangeBase = 0, rangeBytes = 0;
             uint64_t written = 0;              // MarkWritten's sequence for the range
@@ -9148,9 +9357,18 @@ void main()
                 s_stateEpoch++;
                 StepBegin(gpu::markers::Kind::Resolve, "a deferred shadow resolve run: %ux%u depth -> %08X (%s%s)", rc.width, rc.height,
                     rc.destBase, texture ? "its texture" : "", guest ? (texture ? " and guest memory" : "guest memory") : "");
-                vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ResolvePipeline(false, gpu::RenderScale{}));
-                s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_resolveLayout, 0, AddSharedParts(w, 6), w);
-                vkCmdPushConstants(s_cmd, s_resolveLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, s_resolvePush, &rc);
+                // (A scaled one through its scale's pipeline, as Resolve.)
+                const bool oneRead = ScaledWordFor(L.scale) == ScaledWord::kOneRead;
+                const VkPipelineLayout layout = oneRead ? s_resolveOneReadLayout : s_resolveLayout;
+                if (oneRead)
+                {
+                    ii.sampler = s_resolveSamplers[0];
+                    w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    rc.flags |= 8u;
+                }
+                vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ResolvePipeline(false, L.scale));
+                s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, AddSharedParts(w, 6), w);
+                vkCmdPushConstants(s_cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, L.scale.IsOne() ? s_resolvePush : uint32_t(sizeof(ResolveConstants)), &rc);
                 vkCmdDispatch(s_cmd, (rc.width + 7) / 8, (rc.height + 7) / 8, 1);
                 ResolveBarrier(guest ? L.rangeBase : 0, guest ? L.rangeBytes : 0, texture ? L.texture->guestStart : 0);
                 if (guest)
@@ -10034,6 +10252,11 @@ void main()
                         !destInfo.copy_dest_array && directShadowEndian &&
                         !destInfo.copy_dest_swap && destInfo.copy_dest_exp_bias == 0 && rc.destPitch == 1600 &&
                         r.x0 == 0 && r.y0 == 0 && r.x1 == 1600 && r.y1 == 1600;
+                    // Its guest memory put off (gpu/shadow_lend.h): nothing else
+                    // of it is written, no scaled memory and no 1x texture (one
+                    // cached there loads again if anything still samples it).
+                    const bool deferScaled = gpu::shadow_lend::ScaledGuestOnly(ShadowDeferOn() && !s_shadowVerify, directShadowResolve && wholeBlocks,
+                        source->scale.BelowOne(), s_shadowDeferScaled);
                     if (!wholeBlocks)
                         LogOnce(0x2500, "resolve at (%d,%d) (tile shift %d,%d) from a %s target isn't whole blocks: kept at 1x only, "
                             "its 1x average up to half a host pixel off", r.x0, r.y0, shiftX, shiftY, gpu::ScaleName(source->scale).c_str());
@@ -10043,7 +10266,7 @@ void main()
                     // Retain a scaled-memory fallback only at the target's
                     // scale; the shadow texture samples its render target
                     // directly when the scene and shadow scales differ.
-                    const bool shadowFallbackWanted = directShadowResolve && !s_renderScale.IsOne();
+                    const bool shadowFallbackWanted = directShadowResolve && !deferScaled && !s_renderScale.IsOne();
                     const bool scaledTextureWanted = !directShadowResolve && ScaledWanted(rangeBase, rangeBytes);
                     // (Nor for the cube's own factor, NFSMW_CUBE_AA=ss, which
                     // may equal the scene's: its samples are only averaged
@@ -10121,8 +10344,8 @@ void main()
                     // (a D24 texture, never scaled) and its colour where a
                     // draw into a 1x target (the bloom chain) samples it were
                     // loaded again every frame at native rows.
-                    const bool fuseHere = !scaledWrite || s_scaledFuse;
-                    const char* unfused = !s_resolveToTexture ? "off" : !fuseHere ? "scaled resolve" : bl != 2 ? "not 32-bit"
+                    const bool fuseHere = !deferScaled && (!scaledWrite || s_scaledFuse);
+                    const char* unfused = !s_resolveToTexture ? "off" : deferScaled ? "deferred" : !fuseHere ? "scaled resolve" : bl != 2 ? "not 32-bit"
                         : "no direct texture there";
                     // Whether `t` can take this resolve's words as its texels at all.
                     auto unfit = [&](const Texture& t) -> const char* {
@@ -10334,7 +10557,7 @@ void main()
                     // Deferred (gpu/shadow_lend.h): the texture samples the
                     // target's depth image in place, and this runs only if
                     // something needs what it writes.
-                    bool defer = false;
+                    bool defer = deferScaled;
                     if (fused && ShadowDeferOn())
                     {
                         gpu::shadow_lend::Candidate c;
@@ -10384,22 +10607,28 @@ void main()
                         ShadowLend L;
                         L.src = source->shared;
                         L.rc = rc;
+                        L.scale = source->scale;
                         L.writes = writes;
                         L.rangeBase = rangeBase;
                         L.rangeBytes = rangeBytes;
-                        L.texture = fused;
-                        fused->lend = source->shared;
+                        L.texture = fused;  // (a scaled map: none)
+                        if (fused)
+                            fused->lend = source->shared;
                         s_lends.push_back(L);
                         s_lendCounts.deferred++;
                         LogOnce(0x2F00, "deferred shadow resolves: the first %ux%u to %08X (its texture samples the target's depth in place)",
                             rc.width, rc.height, rc.destBase);
+                        if (deferScaled)
+                            LogOnce(0x2F01, "deferred shadow resolves: a %s map's too, its guest memory (the first %ux%u to %08X)",
+                                gpu::ScaleName(source->scale).c_str(), rc.width, rc.height, rc.destBase);
                         // Vertex stages that sample it wait for the target's
                         // writes (level 2: on demand; else at once, as after
                         // the resolve's dispatch).
+                        const uint32_t sampledBase = fused ? fused->guestStart : rc.destBase;
                         if (s_passBarrier < 2)
                             FullBarrier();
-                        else if (std::find(s_vertexPendingTextures.begin(), s_vertexPendingTextures.end(), fused->guestStart) == s_vertexPendingTextures.end())
-                            s_vertexPendingTextures.push_back(fused->guestStart);
+                        else if (std::find(s_vertexPendingTextures.begin(), s_vertexPendingTextures.end(), sampledBase) == s_vertexPendingTextures.end())
+                            s_vertexPendingTextures.push_back(sampledBase);
                     }
                     VkDescriptorImageInfo ii{ VK_NULL_HANDLE, source->sampleView, VK_IMAGE_LAYOUT_GENERAL };
                     VkDescriptorImageInfo ti{ VK_NULL_HANDLE, fused ? fused->storeViews[layer] : s_dummyStorage.view, VK_IMAGE_LAYOUT_GENERAL };
@@ -10420,15 +10649,27 @@ void main()
                     w[5] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 5, 0, 1,
                         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &hi, nullptr, nullptr };
                     s_stateEpoch++;
+                    // (Coalescing orders the pool's writes: a resolve whose
+                    // samples go into the texture alone has none.)
                     bool coalesced = scaledWrite && source->scale == s_scaled.scale && s_scaled.coalesce &&
-                        CoalescedFits(source->scale);  // 32x2 pixels a group
+                        !(rc.hostWrite == 2 && ScaledHeldPlain(source->scale)) && CoalescedFits(source->scale);  // 32x2 pixels a group
                     if (!(defer && !s_shadowVerify))
                         StepBegin(gpu::markers::Kind::Resolve, "%s target base %u format %u pitch %u -> %08X, %ux%u at %d,%d%s%s%s",
                             depthSource ? "depth" : "color", source->base, source->format, source->pitch, rc.destBase, rc.width, rc.height,
                             r.x0, r.y0, fused ? " (into its cached texture too)" : "", scaledWrite ? " (scaled)" : "", defer ? " (deferred, verified)" : "");
+                    const bool oneRead = ScaledWordFor(source->scale) == ScaledWord::kOneRead;
+                    const VkPipelineLayout resolveLayout = oneRead ? s_resolveOneReadLayout : s_resolveLayout;
+                    if (oneRead)
+                    {
+                        const bool filtered = !depthSource && LinearlyFiltered(source->vkFormat);
+                        ii.sampler = s_resolveSamplers[filtered];
+                        w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                        if (!filtered)
+                            rc.flags |= 8u;
+                    }
                     vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ResolvePipeline(coalesced, source->scale));
-                    s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_resolveLayout, 0, AddSharedParts(w, 6), w);
-                    vkCmdPushConstants(s_cmd, s_resolveLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                    s_pushDescriptorSet(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, resolveLayout, 0, AddSharedParts(w, 6), w);
+                    vkCmdPushConstants(s_cmd, resolveLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                         source->scale.IsOne() ? s_resolvePush : uint32_t(sizeof(ResolveConstants)), &rc);
                     uint32_t perWord = bl >= 2 ? 1 : (4 >> bl);
                     if (defer && !s_shadowVerify)
@@ -10440,10 +10681,10 @@ void main()
                         if (!(s_exp & 2) && !(shadowExpMap && ShadowExpOn(2)))
                             vkCmdDispatch(s_cmd, coalesced ? (rc.width + 31) / 32 : (rc.width / perWord + 7) / 8,
                                 coalesced ? (rc.height + 1) / 2 : (rc.height + 7) / 8, 1);
-                        if (scaledWrite)
+                        if (scaledWrite && !ScaledBarrierNarrow(source->scale))
                             FullBarrier();  // (above 1x: as before)
                         else
-                            ResolveBarrier(rangeBase, rangeBytes, fused ? fused->guestStart : 0);
+                            ResolveBarrier(rangeBase, rangeBytes, fused ? fused->guestStart : 0, hosted ? hosted->guestStart : 0);
                         if (defer)
                         {
                             // NFSMW_SHADOW_VERIFY: the resolve ran (guest memory and
@@ -10536,8 +10777,9 @@ void main()
                         }
                     }
                     // CPU writes must fault to move the sequence on (and so
-                    // retire the scaled copy), whatever else protects the pages.
-                    if (scaledWrite)
+                    // retire the scaled copy, or a put-off map with what it
+                    // still owes: RunLend), whatever else protects the pages.
+                    if (scaledWrite || deferScaled)
                         writewatch::Watch(rangeBase, rangeBytes);
                     if (s_scaled.enabled)
                     {
@@ -11411,6 +11653,9 @@ void main()
             if (fixed)
                 preamble += std::format("#define SB_FIXED_NUM_X {}u\n#define SB_FIXED_DEN_X {}u\n#define SB_FIXED_NUM_Y {}u\n#define SB_FIXED_DEN_Y {}u\n",
                     fixed->x.num, fixed->x.den, fixed->y.num, fixed->y.den);
+            const ScaledWord word = fixed ? ScaledWordFor(*fixed) : ScaledWord::kBox;
+            if (word != ScaledWord::kBox)
+                preamble += word == ScaledWord::kOwn ? "#define SB_OWN_WORD\n" : "#define SB_ONE_READ\n";
             if (s_resolvePush != offsetof(ResolveConstants, texX) || scaled)
                 preamble += "#define TEX_OFFSET\n";
             if (scaled)
@@ -11433,7 +11678,7 @@ void main()
             VkComputePipelineCreateInfo cpci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
             cpci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT,
                 module, "main", nullptr };
-            cpci.layout = s_resolveLayout;
+            cpci.layout = word == ScaledWord::kOneRead ? s_resolveOneReadLayout : s_resolveLayout;
             Check(vkCreateComputePipelines(s_dev, s_pipelineCache, 1, &cpci, nullptr, out), "resolve pipeline");
         }
 
@@ -11484,6 +11729,18 @@ void main()
             plci.pushConstantRangeCount = 1;
             plci.pPushConstantRanges = &range;
             Check(gpu::pushsets::CreatePipelineLayout(s_dev, &plci, nullptr, &s_resolveLayout), "resolve pipeline layout");
+            bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            Check(vkCreateDescriptorSetLayout(s_dev, &dslci, nullptr, &s_resolveOneReadSetLayout), "resolve set layout (one read)");
+            plci.pSetLayouts = &s_resolveOneReadSetLayout;
+            Check(gpu::pushsets::CreatePipelineLayout(s_dev, &plci, nullptr, &s_resolveOneReadLayout), "resolve pipeline layout (one read)");
+            VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+            sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            for (int linear = 0; linear < 2; linear++)
+            {
+                sci.magFilter = sci.minFilter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+                Check(vkCreateSampler(s_dev, &sci, nullptr, &s_resolveSamplers[linear]), "vkCreateSampler(resolve)");
+            }
             for (bool coalesced : { false, true })
                 MakeResolvePipeline(coalesced, 1, 1, coalesced ? &s_resolveCoalescedPipeline : &s_resolvePipeline);
             s_resolveDenPipelines[0][0][0] = s_resolvePipeline;
@@ -12192,8 +12449,8 @@ void main()
             Flush();
             s_renderScale = scale;
             BloomAuto();
-            ReleaseVelocityTarget();
             s_shadowTargetsByResolve.clear();
+            ReleaseVelocityTarget();
             PrewarmResolvePipelines(scale);
             if (scale != s_shadowScale)
                 PrewarmResolvePipelines(s_shadowScale);
@@ -12693,6 +12950,16 @@ void main()
             VkPhysicalDeviceProperties props;
             vkGetPhysicalDeviceProperties(s_vk->physical, &props);
             ReadRenderScale(props);
+#ifdef __ANDROID__
+            // PowerVR's compiler crashes, or builds wrong shaders, when two
+            // threads use it at once (measured by PPSSPP on a BXM-8-256):
+            // every pipeline on the command processor there.
+            if (props.vendorID == 0x1010 && !std::getenv("NFSMW_PIPELINE_THREADS"))
+            {
+                s_pipelineThreads = 0;
+                fprintf(stderr, "[renderer] pipelines are built one at a time (a PowerVR GPU; NFSMW_PIPELINE_THREADS overrides)\n");
+            }
+#endif
             const char* split = std::getenv("NFSMW_SPLIT_MEMORY");
             s_splitMemory = split ? split[0] == '1' : props.limits.maxStorageBufferRange < kSharedSize;
             const char* xmulBits = std::getenv("NFSMW_XMUL_BITS");
@@ -12901,8 +13168,8 @@ void main()
             for (uint32_t i = 0; i < dwords; i++)
                 ucode[i] = __builtin_bswap32(words[i]);
             slot->info = TranslateShader(slot->stage, ucode.data(), dwords);
-            if (slot->stage == ShaderStage::Pixel && slot->info.ok && slot->info.texture2DMask)
-                slot->ucode = std::move(ucode);  // (Sharper UI's variant: gpu/sharp_ui.h)
+            if (slot->stage == ShaderStage::Vertex ? gpu::shadow_ab::EnvPlan().period > 0.0 : slot->info.ok && slot->info.texture2DMask)
+                slot->ucode = std::move(ucode);  // (Sharper UI's variant: gpu/sharp_ui.h; a vertex shader's: words=)
             if (!slot->info.ok)
                 fprintf(stderr, "[renderer] %s_%016llx: translation failed: %s\n", type == 0 ? "vs" : "ps",
                     (unsigned long long)h, slot->info.error.c_str());
@@ -13308,8 +13575,20 @@ void main()
         // NFSMW_BLOOM_HALF on for this frame, and every slot of `mask` fit.
         bool BloomHalfFor(uint32_t mask)
         {
-            if (!gpu::tiler::LevelAt(s_bloomHalf, s_tilerFrame) || s_uaVerify || s_textureVerify || !s_textureCache->on)
+            const uint32_t level = gpu::tiler::LevelAt(s_bloomHalf, s_tilerFrame);
+            if (!level || s_uaVerify || s_textureVerify || !s_textureCache->on)
                 return false;
+            // H is read with linear filtering, which not every chip has for
+            // 32-bit floats (PowerVR has none: GitHub #154). Without it fill's
+            // four reads stay, as on every other platform.
+            if (!LinearlyFiltered(gpu::tiler::HalfFloat16(level) ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT))
+            {
+                static bool logged = false;
+                if (!logged)
+                    fprintf(stderr, "[tiler] NFSMW_BLOOM_HALF: off, this GPU doesn't filter 32-bit floats linearly\n");
+                logged = true;
+                return false;
+            }
             for (uint32_t n = 0; n < gpu::bloom::kSlotBits; n++)
                 if (((mask >> n) & 1) && !BloomHalfSlot(n))
                 {
@@ -14422,10 +14701,11 @@ void main()
         // Settings > Graphics > Sharper UI (gpu/sharp_ui.h): a front-end
         // draw into a scaled target, with 2D textures and a blend whose
         // colour premultiplied (or straight) filtering keeps, takes its
-        // pixel shader's sharpTex2D variant. Off, at 1x, and every other
-        // draw: key.pad 0, the plain pipeline as before.
+        // pixel shader's sharpTex2D variant. Off, at 1x and below (nothing
+        // is enlarged into the target there), and every other draw: key.pad
+        // 0, the plain pipeline as before.
         const bool sharpCandidate = s_drawScaled && color[0] && s_ps->info.texture2DMask &&
-            gpu::RunsGuestPixelShader(edramMode, s_depthOnlyGuestPs);
+            !color[0]->scale.BelowOne() && gpu::RunsGuestPixelShader(edramMode, s_depthOnlyGuestPs);
         const bool frontEnd = sharpCandidate && IsFrontEndDraw();
         const gpu::sharp_ui::Mode sharpMode = frontEnd ? gpu::sharp_ui::ModeForBlend(key.blend[0]) : gpu::sharp_ui::Mode::Off;
         if (sharpMode != gpu::sharp_ui::Mode::Off && SharpUiOn())
@@ -14577,6 +14857,12 @@ void main()
         const bool velocityDraw = (motionVariant & kPipelineVariantPerObjectBlur) != 0;
         if (velocityDraw && motionBlurPerObject)
             HoldSceneVelocity();
+        const gpu::shadow_ab::Variant* abVariant = ShadowAbVariant();
+        const bool plainVertices = abVariant && abVariant->plainVertices >= 0 ? abVariant->plainVertices != 0 : s_plainVertices;
+        const bool otherWords = abVariant && abVariant->vertexWords >= 0 && (abVariant->vertexWords != 0) != gpu::VertexWordsAhead();
+        const uint32_t drawBits = samplesBit | (initiator.prim_type == xenos::PrimitiveType::kRectangleList || !plainVertices ? kPipelineRectangles : 0u) |
+            (otherWords ? kPipelineOtherWords : 0u);
+        key.pad |= drawBits;
         bool pipelinePending;
         // Motion-vector draws wait for their pipeline rather than being skipped while it compiles
         // (a vehicle or character must not vanish while its new variant is built). Per-object
@@ -14599,11 +14885,11 @@ void main()
             key.pad &= ~kPipelineMotionMask;
             pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
         }
-        const uint32_t fallbackVariants = samplesBit | (key.pad & kPipelineMotionMask);
+        const uint32_t fallbackVariants = drawBits | (key.pad & kPipelineMotionMask);
         if (pipelinePending && (key.pad & ~fallbackVariants))
         {
             // The variant still compiling (just turned on): the plain one meanwhile
-            // (keeping the pass's samples, motion variant and velocity texture).
+            // (keeping the pass's samples, draw kind, motion variant and velocity texture).
             key.pad = fallbackVariants;
             layoutChoice = &GetTextureLayout(*s_vs, *s_ps, extraPs2D);
             pipeline = GetPipeline(key, layoutChoice->pipeline, pipelinePending, waitPipeline);
@@ -15260,6 +15546,13 @@ void main()
         }
         int32_t x0 = std::clamp(sc.x0, 0, int32_t(w)), y0 = std::clamp(sc.y0, 0, int32_t(h));
         int32_t x1 = std::clamp(sc.x1, x0, int32_t(w)), y1 = std::clamp(sc.y1, y0, int32_t(h));
+        // Below 1x a guest rectangle a pixel wide or tall can fall between two
+        // of the target's pixels: an empty one from here on. It draws nothing,
+        // says nothing about its targets' area (wholeArea) and opens no pass
+        // (whose area mustn't be empty).
+        if (scale.BelowOne() && x1 > x0 && y1 > y0)
+            if (const VkRect2D host = HostRect(scale, x0, y0, x1, y1); !host.extent.width || !host.extent.height)
+                x1 = x0;
         // NFSMW_UNTILED_AREA: a draw whose area its targets' open pass doesn't
         // cover (a whole-target draw after cut ones, another viewport) would
         // restart that pass over the union, a pass more and the union
@@ -15679,7 +15972,9 @@ void main()
             if (plan.fill == gpu::bars::Fill::None && edgePieces)
                 plan = gpu::bars::PlanEdgePiece(draw, read);
             // A flat full-screen layer short of the screen's edges (the fade
-            // to black before a load): stretched to them (gpu/edge_bars.h).
+            // to black before a load), or a dim's column short of a taller
+            // screen's top and bottom (the World Map's, GitHub #137):
+            // stretched to them (gpu/edge_bars.h).
             if (plan.fill == gpu::bars::Fill::None)
                 plan = gpu::bars::PlanLayer(draw, read);
             return plan;
@@ -15720,7 +16015,7 @@ void main()
                     (unsigned long long)s_frame, (unsigned long long)s_vs->hash, (unsigned long long)s_ps->hash,
                     raise ? "menu art revealed below the 16:9 band's edge (a raise)"
                         : piece ? "menu art past the 16:9 band's edge (an edge piece)"
-                        : vignette ? "the Showcase's vignette (clear in the middle)" : layer ? "a full-screen layer short of the screen's edges (a fade)"
+                        : vignette ? "the Showcase's vignette (clear in the middle)" : layer ? "a layer short of the screen's edges (a fade or a dim)"
                         : backdrop ? "a full-band backdrop (black outside it)"
                         : blackout ? "a black frame" : kind == uint32_t(gpu::bars::Fill::RightBar) ? "the right vid-cam bar" : "the left vid-cam bar",
                     box.x0, box.x1, box.y0, box.y1, barPlan.argb, aspectX, aspectY, fills);
@@ -17218,7 +17513,7 @@ void main()
         // cleared for the next (a real picture's only; in-between pictures
         // keep none).
         VkImageView uiMaskView = VK_NULL_HANDLE;
-        if (scaled && !b && settings::GetBool(settings::Id::SharpUi) && UiMaskWanted())
+        if (scaled && !b && !s_renderScale.BelowOne() && settings::GetBool(settings::Id::SharpUi) && UiMaskWanted())
         {
             s_uiMask.armed = true;  // (the images exist from here on: the draws take the mask-writing variant)
             if (s_uiMask.live)
@@ -17760,7 +18055,7 @@ void main()
         s_drawsAtSwap = s_stats.draws;
         s_fullWaitUs = 0;
         if (s_preparingNote.Up() && s_preparingNote.Over(SteadyNs() / 1000))
-            ui::WithdrawToast(kPreparingNote);  // (another toast may have kept it waiting its turn)
+            ui::WithdrawToast(PreparingText());  // (another toast may have kept it waiting its turn)
         if (s_pipelineSkips)
         {
             static uint32_t logged = 0;
@@ -17879,7 +18174,7 @@ void main()
         if (setting != settings::kShadowResolutionAuto)
             return gpu::ShadowScale(uint32_t(setting));
         const gpu::RenderScale scene = InternalResolutionScale(settings::GetInt(settings::Id::InternalResolution), regionW, regionH);
-        return gpu::AutoShadowScale(scene, kAppleGpu, video::ThisSteamDevice());
+        return gpu::AutoShadowScale(scene, kAppleGpu, video::ThisSteamDevice(), IntelIntegratedGpu());
     }
 
     void Shutdown()

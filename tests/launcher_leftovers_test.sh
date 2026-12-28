@@ -208,6 +208,18 @@ check "called once" [ "$(lines "$call")" = 1 ]
 in_order() { [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] && [ "$1" -lt "$2" ] && [ "$2" -lt "$3" ]; }
 check "after the check, before the C library" in_order "$bin" "$call" "$glibc"
 
+# 10. recomplauncher.json beside the launcher: RecompLauncher starts what it
+# names, so it names the launcher (not lib/SpeedBreaker, which can't start on
+# its own), and make_bundle.sh packs it.
+cases=$((cases + 1))
+echo "RecompLauncher's file"
+RL="$(dirname "$LAUNCHER")/recomplauncher.json"
+MAKE="$(dirname "$LAUNCHER")/../make_bundle.sh"
+check "it's there" [ -f "$RL" ]
+one="$(tr -d ' \n\r' < "$RL")"
+check "format 1, starts $(basename "$LAUNCHER")" [ "$one" = "{\"\$schema\":\"https://recomplauncher.com/schema/recomplauncher.json\",\"format\":1,\"name\":\"SpeedBreaker\",\"start\":{\"program\":[\"$(basename "$LAUNCHER")\"]}}" ]
+check "packed" [ "$(grep -c -x 'cp "$SCRIPTS/bundle/recomplauncher.json" "$STAGE/"' "$MAKE")" = 1 ]
+
 echo
 if [ $failures = 0 ]; then echo "all passed ($cases cases, bash $BASH_VERSION)"; else echo "$failures failure(s) in $cases cases (bash $BASH_VERSION)"; fi
 [ $failures = 0 ]

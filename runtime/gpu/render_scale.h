@@ -72,6 +72,13 @@
 // sample for sample (render_scale_test). Any surface size or resolve origin
 // works (Exact is always true there).
 //
+// Below 1x (0.75x, 3/4: 960x540, for a phone's GPU) an axis is a texel axis
+// too, with one sample a texel: a guest pixel owns one host pixel or none,
+// and one that owns none keeps the host pixel past its first edge, which
+// lies partly inside it. The 1x copy in guest memory is the same box filter
+// (the host picture enlarged), and a scaled texture or the front buffer
+// reads every host pixel back as it was drawn. Ratios above 1/2 only.
+//
 // The block arithmetic is written once, in tokens that are both GLSL and
 // C++ (SB_SCALE_FUNCTIONS, as gpu/depth24_glsl.h does for its pack): the shaders
 // get it as text (GLSL_SCALE_CODE, spliced into renderer.cpp's resolve,
@@ -112,6 +119,10 @@
         uint hi = min((g + 1u) * num, (h + 1u) * den);                                                           \
         return hi > lo ? hi - lo : 0u;                                                                           \
     }                                                                                                            \
+    /* At num <= den a guest pixel touches at most two host pixels, g num / den and the next: how much of the */ \
+    /* next one lies in it, in 1/den of a pixel (num for the whole guest pixel). One bilinear read that far */    \
+    /* between their centres is the box filter's average (renderer.cpp's SB_ONE_READ). */                         \
+    uint sbNextOverlap(uint g, uint num, uint den) { return sbOverlap(g, g * num / den + 1u, num, den); }         \
     /* The one host pixel a depth resolve reads for guest pixel g. */                                            \
     uint sbCenterHost(uint g, uint num, uint den) { return den == 1u ? g * num : ((2u * g + 1u) * num) / (2u * den); } \
     /* A block's samples along an axis: num, or on a texel axis ceil(num / den), a texel's most. */              \
@@ -198,7 +209,7 @@ namespace gpu
     };
 
     // One axis: num host pixels for every den guest pixels, reduced (den 1
-    // or 2: blocks; above 2: a texel axis, num / den above 1).
+    // or 2: blocks; above 2: a texel axis, num / den above 1/2).
     struct AxisScale
     {
         uint32_t num = 1, den = 1;
@@ -228,6 +239,13 @@ namespace gpu
 
         bool operator==(const RenderScale&) const = default;
         bool IsOne() const { return x.IsOne() && y.IsOne(); }
+        // Internal Resolution's 0.75x at every screen shape: fewer host
+        // pixels than guest ones on an axis (a wide screen's columns can be
+        // 1 or more there).
+        bool BelowOne() const { return x.num < x.den || y.num < y.den; }
+        // No axis above 1x: a guest pixel touches at most 2x2 host pixels, and
+        // one bilinear read averages them (sbNextOverlap).
+        bool OneReadBox() const { return x.num <= x.den && y.num <= y.den; }
         // Host samples a block of den.x x den.y guest texels has (one texel
         // on a texel axis, its most).
         uint32_t SamplesPerBlock() const { return x.Stride() * y.Stride(); }
@@ -288,6 +306,15 @@ namespace gpu
         return halves % 2 == 0 ? AxisScale{ halves / 2, 1 } : AxisScale{ halves, 2 };
     }
 
+    // Internal Resolution's value (user/settings.h) as an axis: 1 is 0.75x
+    // (3/4), else the scale in half steps, 1x to 3x.
+    inline AxisScale AxisFromSetting(int32_t value)
+    {
+        if (value == 1)
+            return { 3, 4 };
+        return AxisFromHalves(uint32_t(std::clamp(value, 2, 6)));
+    }
+
     inline RenderScale ShadowScale(uint32_t halves)
     {
         const AxisScale axis = AxisFromHalves(std::clamp(halves, 2u, 4u));
@@ -324,10 +351,11 @@ namespace gpu
     }
 
     // The axis that gives `guest` pixels `host` host pixels exactly (720
-    // rows for 800: 10/9), reduced; 1x for a host below the guest.
+    // rows for 800: 10/9; for 600, at 0.75x: 5/6), reduced; 1x for a host at
+    // half the guest or less.
     inline AxisScale AxisFor(uint32_t host, uint32_t guest)
     {
-        if (guest == 0 || host <= guest)
+        if (guest == 0 || uint64_t(host) * 2 <= guest)
             return {};
         return Reduced(host, guest);
     }
@@ -348,13 +376,18 @@ namespace gpu
         return AxisName(s.x) + "x" + AxisName(s.y);
     }
 
-    // The scales the renderer takes on an axis: 1, 1.5, 2, 3, 4 (the
-    // whole ones of NFSMW_RENDER_SCALE before 1.5x, and 1.5x). Other
+    // The scales the renderer takes on an axis: 0.75, 1, 1.5, 2, 3, 4 (the
+    // whole ones of NFSMW_RENDER_SCALE before 1.5x, 1.5x, and 0.75x). Other
     // fractions are refused: false.
     inline bool AxisFromNumber(double v, AxisScale& out)
     {
         if (!(v >= 0.0))  // (NaN too)
             return false;
+        if (v == 0.75)
+        {
+            out = { 3, 4 };
+            return true;
+        }
         v = std::max(v, 1.0);  // (0 was 1x, as the old whole-number parse clamped it)
         const double halves = std::round(v * 2.0);
         if (std::fabs(v * 2.0 - halves) > 1e-6)
@@ -367,8 +400,8 @@ namespace gpu
     }
 
     // One axis of NFSMW_RENDER_SCALE from `text`, `end` past it: a number
-    // (AxisFromNumber's), or a ratio <num>/<den> from 1 to 4 ("10/9": a
-    // Steam Deck's native rows at 1x), reduced.
+    // (AxisFromNumber's), or a ratio <num>/<den> above 1/2, to 4 ("10/9": a
+    // Steam Deck's native rows at 1x; "3/4"), reduced.
     inline bool ParseAxis(const char* text, const char*& end, AxisScale& out)
     {
         char* stop = nullptr;
@@ -383,7 +416,7 @@ namespace gpu
         const char* second = stop + 1;
         const unsigned long den = std::strtoul(second, &stop, 10);
         const double num = v;
-        if (stop == second || den == 0 || den > 4096 || num != std::floor(num) || num < double(den) || num > 4.0 * double(den))
+        if (stop == second || den == 0 || den > 4096 || num != std::floor(num) || num * 2.0 <= double(den) || num > 4.0 * double(den))
             return false;
         const AxisScale r = Reduced(uint32_t(num), uint32_t(den));
         if (r.den == 2 && r.num != 3)
@@ -393,7 +426,7 @@ namespace gpu
         return true;
     }
 
-    // NFSMW_RENDER_SCALE: "<s>" or "<sx>x<sy>", each 1, 1.5, 2, 3 or 4
+    // NFSMW_RENDER_SCALE: "<s>" or "<sx>x<sy>", each 0.75, 1, 1.5, 2, 3 or 4
     // ("2", "1.5", "3x2", "1.5x1") or a ratio ("1x10/9"); whole numbers above
     // 4 are clamped to 4, as before. False for anything else (the caller
     // logs it).

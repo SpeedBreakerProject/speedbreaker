@@ -433,6 +433,59 @@ SB_HOOK(sub_8262DC20)
     SB_ORIGINAL(sub_8262DC20)(ctx, base);
 }
 
+// ---- Waiting for a file request ------------------------------------------------
+// The game's file library does its work on threads of its own (sub_8261EA18).
+// A thread that needs a request's result (sub_8261D610, sub_8261D6B0 and
+// sub_8261D740: r3 the request, its status at +4, 0 until it's done) looks at
+// the status and, at 0, takes a lock and waits for the library's condition. The
+// file thread sets the status and signals the condition without that lock, so
+// a request that ends between the look and the wait signals nobody, and the
+// game waits for good: the next request's end would wake it, but the thread
+// that would make one is this one. The console's waiting thread kept its core
+// and was always there first. Here it can lose it in between: about one race
+// in 2,500 of our test runs froze as it began to load (the menu's music being
+// closed), on macOS, SteamOS and Windows. So wait here first, with a count
+// that can't miss an end (cpu/sync_wait.h); the game's own look then finds the
+// request done, and its wait is never reached.
+namespace
+{
+    constexpr auto kRequestSlice = std::chrono::milliseconds(50);  // a backstop: every end notifies
+    syncwait::EventCount s_requestEnded;
+
+    void WaitForRequest(uint8_t* base, uint32_t request)
+    {
+        syncwait::BlockUntilDone(s_requestEnded, [&] { return LoadWord(base, request + 4) != 0; }, [] {},
+            std::chrono::steady_clock::time_point::max(), kRequestSlice);
+    }
+}
+
+SB_HOOK(sub_8261D610)  // r4: the time limit; 0 there: just look
+{
+    if (LoadWord(base, ctx.r4.u32) != 0)
+        WaitForRequest(base, ctx.r3.u32);
+    SB_ORIGINAL(sub_8261D610)(ctx, base);
+}
+
+SB_HOOK(sub_8261D6B0)
+{
+    WaitForRequest(base, ctx.r3.u32);
+    SB_ORIGINAL(sub_8261D6B0)(ctx, base);
+}
+
+SB_HOOK(sub_8261D740)
+{
+    WaitForRequest(base, ctx.r3.u32);
+    SB_ORIGINAL(sub_8261D740)(ctx, base);
+}
+
+// The library's condition signalled: a file thread ended a request (or was
+// given one; a look too many costs nothing).
+SB_HOOK(sub_8262BE68)
+{
+    SB_ORIGINAL(sub_8262BE68)(ctx, base);
+    s_requestEnded.Notify();
+}
+
 // Critical regions disable normal kernel APC delivery. We don't deliver
 // APCs yet (their first use asserts), so there is nothing to disable.
 void KeEnterCriticalRegion() {}

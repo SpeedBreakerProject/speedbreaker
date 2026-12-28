@@ -59,6 +59,7 @@ SB_PAL_ES_ADDRESS(0x82284910, 0x82284928)  // in sub_82284910 (reloc-equal), rel
 SB_PAL_ES_ADDRESS(0x82285B90, 0x82285BA8)  // outside .pdata, neighbour delta +0x18, exact; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x82285D50, 0x82285D68)  // in sub_82285D50 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x822862A0, 0x822862B8)  // in sub_822862A0 (reloc-equal), exact; game/fixes.cpp
+SB_PAL_ES_ADDRESS(0x8229AD70, 0x8229AD88)  // in sub_8229AD70 (reloc-equal), reloc-equal; game/mini_map.cpp
 SB_PAL_ES_ADDRESS(0x822A6BF0, 0x822A6C08)  // in sub_822A6BF0 (reloc-equal), reloc-equal; game/mods.cpp
 SB_PAL_ES_ADDRESS(0x822A9798, 0x822A97B0)  // in sub_822A9798 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_ES_ADDRESS(0x822AA780, 0x822AA798)  // in sub_822AA780 (exact), exact; game/fixes.cpp
@@ -147,6 +148,10 @@ SB_PAL_ES_ADDRESS(0x825E3C30, 0x825E3E28)  // in sub_825E3C30 (reloc-equal), rel
 SB_PAL_ES_ADDRESS(0x82601528, 0x82601720)  // in sub_82601528 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_ES_ADDRESS(0x826016B8, 0x826018B0)  // in sub_826016B8 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_ES_ADDRESS(0x82601788, 0x82601980)  // in sub_82601788 (exact), exact; apu/ea_cpu_budget.cpp, apu/ea_cpu_budget.h
+SB_PAL_ES_ADDRESS(0x8261D610, 0x8261D808)  // in sub_8261D610 (reloc-equal), reloc-equal; kernel/imports_sync.cpp
+SB_PAL_ES_ADDRESS(0x8261D6B0, 0x8261D8A8)  // in sub_8261D6B0 (reloc-equal), reloc-equal; kernel/imports_sync.cpp
+SB_PAL_ES_ADDRESS(0x8261D740, 0x8261D938)  // in sub_8261D740 (reloc-equal), reloc-equal; kernel/imports_sync.cpp
+SB_PAL_ES_ADDRESS(0x8262BE68, 0x8262C060)  // in sub_8262BE68 (reloc-equal), reloc-equal; kernel/imports_sync.cpp
 SB_PAL_ES_ADDRESS(0x8262D790, 0x8262D988)  // outside .pdata, neighbour delta +0x1f8, exact; kernel/imports_sync.cpp
 SB_PAL_ES_ADDRESS(0x8262DC20, 0x8262DE18)  // in sub_8262DC20 (exact), exact; kernel/imports_sync.cpp
 SB_PAL_ES_ADDRESS(0x826B87F8, 0x826B89E8)  // in sub_826B87F8 (exact), exact; game/fixes.cpp

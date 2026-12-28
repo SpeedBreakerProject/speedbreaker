@@ -167,9 +167,14 @@ namespace gpu::sharp_ui
     // TranslateOptions::sharpFetch2D). The hardware's sample is always taken
     // first, in the same control flow as the plain shader's (its implicit
     // derivatives), and returned unless the fetch magnifies; texelFetch goes
-    // through the same image view (its swizzle).
+    // through the same image view (its swizzle). `levels`: the texture's mips,
+    // asked by the caller, textureQueryLevels(t2d_N): asked in here, of a
+    // sampler that came as a parameter, it crashes the pipeline compiler of
+    // Arm's Mali driver (v1.r54p3 on a Pixel, a null pointer in
+    // cmpbe_v2_compile_multiple_shaders), which ended the game in its first
+    // pictures at every Internal Resolution above 1x1.
     inline constexpr const char* kSharpTex2DGlsl = R"(
-vec4 sharpTex2D(sampler2D t2, vec2 uv, uint slot, bool computedLod, float lod)
+vec4 sharpTex2D(sampler2D t2, vec2 uv, uint slot, bool computedLod, float lod, int levels)
 {
     vec4 hw = computedLod ? texture(t2, uv, lod) : textureLod(t2, uv, lod);
 #if defined(SHARP_EXP) && SHARP_EXP == 1
@@ -187,7 +192,7 @@ vec4 sharpTex2D(sampler2D t2, vec2 uv, uint slot, bool computedLod, float lod)
     uint cx = (d0 >> 10) & 7u, cy = (d0 >> 13) & 7u;
     bool addressable = (cx == 0u || (cx >= 2u && cx <= 5u)) && (cy == 0u || (cy >= 2u && cy <= 5u));
     float lambda = computedLod ? log2(max(rho, 1e-8)) + lod : lod;
-    bool baseLevel = textureQueryLevels(t2) == 1 || ((d4 >> 2) & 15u) == 0u;
+    bool baseLevel = levels == 1 || ((d4 >> 2) & 15u) == 0u;
     if (!(rho < 1.0 && lambda <= 0.0 && ((d3 >> 19) & 3u) != 0u && addressable && baseLevel))
         return hw;
 #if defined(SHARP_EXP) && SHARP_EXP == 2

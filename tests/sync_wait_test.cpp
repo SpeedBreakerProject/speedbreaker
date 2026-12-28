@@ -8,14 +8,19 @@
 //   - BlockUntilDone (the write watch's stall while the command processor parks): one ask however long it waits,
 //     woken by the completion's Notify (not a slice later), a completion without a Notify found when the slice runs
 //     out (counted missed), the give-up bound, and no completion lost in 2,000 store/complete rounds;
-//   - HandOverMet: the game's own tests on its big-endian flag (the worker waits while 0, the main thread while 1).
+//   - HandOverMet: the game's own tests on its big-endian flag (the worker waits while 0, the main thread while 1);
+//   - kernel/imports_sync.cpp, read as text: the game's three waits for a file request wait here before their own code,
+//     and its signal wakes them (without either, a race can freeze as it loads: about one in 2,500 did).
 // From the repo root:
-//   clang++ -std=c++20 -O2 -Iruntime tests/sync_wait_test.cpp -o build/sync_wait_test && build/sync_wait_test
+//   clang++ -std=c++20 -O2 -Iruntime tests/sync_wait_test.cpp -o build/sync_wait_test && build/sync_wait_test runtime/kernel/imports_sync.cpp
 #include <cpu/sync_wait.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <thread>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -257,7 +262,34 @@ static void HandOver()
     CHECK(HandOverMet(HandOverSide::Main, 1u), "main: a host 1 is be32 0x01000000: not 1");
 }
 
-int main()
+// The body of `SB_HOOK(name)` in `text`, or nothing.
+static std::string Hook(const std::string& text, const std::string& name)
+{
+    const size_t at = text.find("SB_HOOK(" + name + ")"), end = at == std::string::npos ? at : text.find("\n}\n", at);
+    return end == std::string::npos ? std::string() : text.substr(at, end - at);
+}
+
+static void FileRequests(const char* path)
+{
+    printf("file requests\n");
+    std::ifstream f(path);
+    const std::string text{ std::istreambuf_iterator<char>(f), {} };
+    CHECK(!text.empty(), "can't read %s", path);
+    for (const char* name : { "sub_8261D610", "sub_8261D6B0", "sub_8261D740" })
+    {
+        const std::string body = Hook(text, name);
+        const size_t wait = body.find("WaitForRequest(base, ctx.r3.u32);"), own = body.find("SB_ORIGINAL(" + std::string(name) + ")(ctx, base);");
+        CHECK(wait != std::string::npos && own != std::string::npos && wait < own, "%s doesn't wait for its request before its own code", name);
+    }
+    const std::string body = Hook(text, "sub_8262BE68");
+    const size_t own = body.find("SB_ORIGINAL(sub_8262BE68)(ctx, base);"), notify = body.find("s_requestEnded.Notify();");
+    CHECK(own != std::string::npos && notify != std::string::npos && own < notify, "the library's signal doesn't wake the waits");
+    const size_t wait = text.find("void WaitForRequest(");
+    CHECK(wait != std::string::npos && text.substr(wait, 400).find("BlockUntilDone(s_requestEnded, [&] { return LoadWord(base, request + 4) != 0; }") != std::string::npos,
+        "WaitForRequest: until the status at +4 isn't 0");
+}
+
+int main(int argc, char** argv)
 {
 #ifdef _WIN32
     // As the game does first thing (platform/win32/timer.cpp): 1 ms sleeps,
@@ -271,6 +303,8 @@ int main()
     Deadline();
     Stall();
     HandOver();
+    if (argc > 1)
+        FileRequests(argv[1]);
 #ifdef _WIN32
     timeEndPeriod(1);
 #endif

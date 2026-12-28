@@ -37,6 +37,7 @@
 #include "upscale.h"
 #include "ui_mask_use.h"
 #ifdef __ANDROID__
+#include <gpu/compiler_turns.h>
 #include <gpu/tiler_passes.h>
 #include <gpu/tiler2.h>
 #include <platform/android.h>
@@ -3866,7 +3867,7 @@ void main()
         }
 
         // Movie Upscaling (video/upscale.h ChooseWithMovie): while a movie
-        // plays at 1x, its Sharper pass, with `sharpen` its RCAS strength
+        // plays at 1x or below, its Sharper pass, with `sharpen` its RCAS strength
         // (kMovieRcas); otherwise Sharpening.
         upscale::Pass ChoosePass(bool tone, uint32_t w, uint32_t h, int32_t dw, int32_t dh, VkPipeline& rcas, uint32_t aspectW,
             uint32_t aspectH, float& sharpen)
@@ -3877,7 +3878,7 @@ void main()
             const bool movie = upscale::MoviePlaying(game::LastMovieFrameNs(), NowNs());
             const upscale::Pass plain = upscale::Choose(settings::GetInt(settings::Id::Scaling), w, h, dw, dh);
             upscale::Pass pass = upscale::ChooseWithMovie(settings::GetInt(settings::Id::Scaling), movieMode, movie,
-                upscale::AtOneX(w, h, aspectW, aspectH), upscale::kFsr1Offered, w, h, dw, dh);
+                upscale::AtMostOneX(w, h, aspectW, aspectH), upscale::kFsr1Offered, w, h, dw, dh);
             const bool moviePass = pass != plain;
             if (moviePass && pass == upscale::Pass::Fsr1)
                 sharpen = upscale::kMovieRcas;
@@ -3890,7 +3891,7 @@ void main()
             {
                 static std::string lastWhy;
                 const std::string why = std::format("a movie frame {}x{} (frame {}x{}) shown at {}x{}: {}", w, h, aspectW, aspectH, dw, dh,
-                    !upscale::AtOneX(w, h, aspectW, aspectH) ? "not at 1x" : !upscale::Enlarged(w, h, dw, dh) ? "not enlarged" : "?");
+                    !upscale::AtMostOneX(w, h, aspectW, aspectH) ? "above 1x" : !upscale::Enlarged(w, h, dw, dh) ? "not enlarged" : "?");
                 if (why != lastWhy)
                 {
                     whyLines++;
@@ -4945,6 +4946,17 @@ void main()
         if (hostImport)
             devExts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
         pushDescriptor = pushDescriptor && gpu::pushsets::Wanted();
+#ifdef __ANDROID__
+        // Off on PowerVR unless asked for (NFSMW_PUSH_DESCRIPTORS=1): with it
+        // a Moto g55 (BXM-8-256) can't end the command buffer with the first
+        // pushed texture; without it the game runs there (GitHub #154). Others
+        // found that driver writing past its own memory in the push.
+        if (pushDescriptor && props.vendorID == 0x1010 && !std::getenv("NFSMW_PUSH_DESCRIPTORS"))
+        {
+            pushDescriptor = false;
+            fprintf(stderr, "[video] PowerVR: VK_KHR_push_descriptor left off (NFSMW_PUSH_DESCRIPTORS=1 puts it on)\n");
+        }
+#endif
         if (pushDescriptor)
             devExts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
         // GPU markers (NFSMW_GPU_MARKERS; gpu/gpu_markers.h): where the GPU
@@ -5056,7 +5068,20 @@ void main()
 #else
         constexpr bool kOcclusionByDefault = false;
 #endif
-        static const bool occlusion = [] { const char* v = std::getenv("NFSMW_OCCLUSION"); return v ? strcmp(v, "1") == 0 : kOcclusionByDefault; }();
+#ifdef __ANDROID__
+        // Off on PowerVR unless asked for: after about 32,600 queries begun in
+        // passes, its driver fails every submission that holds one (measured
+        // by others on a BXM-8-256): minutes of play.
+        const bool byDefault = kOcclusionByDefault && props.vendorID != 0x1010;
+        // PowerVR's compiler: one thread at a time (gpu/compiler_turns.h), as
+        // the renderer builds its pipelines (NFSMW_PIPELINE_THREADS=0: tests).
+        const char* threads = std::getenv("NFSMW_PIPELINE_THREADS");
+        gpu::compiler_turns::on = threads ? strcmp(threads, "0") == 0 : props.vendorID == 0x1010;
+#else
+        const bool byDefault = kOcclusionByDefault;
+#endif
+        const char* occlusionEnv = std::getenv("NFSMW_OCCLUSION");
+        const bool occlusion = occlusionEnv ? strcmp(occlusionEnv, "1") == 0 : byDefault;
         bool occlusionCounting = false;
         VkPhysicalDeviceHostQueryResetFeatures hostQueryReset{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES };
         if (occlusion)

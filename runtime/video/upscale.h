@@ -17,10 +17,11 @@
 //
 // Settings > Graphics > Movie Upscaling (MoviePass): while a movie plays
 // (game::LastMovieFrameNs() fresh) and its frame is shown at 1x (the XMV
-// player's 1280x720 picture, which reaches the presenter unscaled), Sharper
-// enlarges it with FSR 1's EASU (RCAS off: kMovieRcas) where FSR 1 is
-// offered, or a clamped Lanczos-2 (the scale pass's third mode) where it
-// isn't (iPhone, iPad). Original: the Upscaling setting's pass, as before.
+// player's 1280x720 picture, which reaches the presenter unscaled) or below
+// (0.75x: drawn smaller), Sharper enlarges it with FSR 1's EASU (RCAS off:
+// kMovieRcas) where FSR 1 is offered, or a clamped Lanczos-2 (the scale
+// pass's third mode) where it isn't (iPhone, iPad). Original: the Upscaling
+// setting's pass, as before.
 // Above 1x the movie is drawn into the scaled target (its quad enlarges it),
 // so the presenter sees a host-resolution frame: there gpu/renderer.cpp
 // gives the movie quad Sharper UI's filter instead (gpu/sharp_ui.h).
@@ -119,20 +120,22 @@ namespace video::upscale
     }
 
     // The frame is at 1x: the image is the frame's own size (no internal
-    // resolution scaling; aspect 0: the image's own).
-    inline bool AtOneX(uint32_t imageW, uint32_t imageH, uint32_t aspectW, uint32_t aspectH)
+    // resolution scaling; aspect 0: the image's own). Or below: fewer columns
+    // or rows (gpu::RenderScale::BelowOne; a wide screen's columns can be 1
+    // or more at 0.75x), where the movie's quad isn't magnified either.
+    inline bool AtMostOneX(uint32_t imageW, uint32_t imageH, uint32_t aspectW, uint32_t aspectH)
     {
-        return (aspectW == 0 || aspectW == imageW) && (aspectH == 0 || aspectH == imageH);
+        return ((aspectW == 0 || aspectW == imageW) && (aspectH == 0 || aspectH == imageH)) || imageW < aspectW || imageH < aspectH;
     }
 
     // The pass for a frame, Movie Upscaling included: Sharper while a movie
-    // plays at 1x and is enlarged (EASU only enlarges, as Upscaling's FSR
-    // 1); every other frame takes Choose's pass, unchanged. `fsrOffered`:
-    // FSR 1 exists on this platform (kFsr1Offered).
-    inline Pass ChooseWithMovie(int32_t mode, int32_t movieMode, bool movie, bool atOneX, bool fsrOffered, uint32_t srcW,
+    // plays at 1x or below and is enlarged (EASU only enlarges, as
+    // Upscaling's FSR 1); every other frame takes Choose's pass, unchanged.
+    // `fsrOffered`: FSR 1 exists on this platform (kFsr1Offered).
+    inline Pass ChooseWithMovie(int32_t mode, int32_t movieMode, bool movie, bool atMostOneX, bool fsrOffered, uint32_t srcW,
         uint32_t srcH, int32_t dstW, int32_t dstH)
     {
-        if (movie && atOneX && MovieMode(movieMode) == MovieMode::Sharper && Enlarged(srcW, srcH, dstW, dstH))
+        if (movie && atMostOneX && MovieMode(movieMode) == MovieMode::Sharper && Enlarged(srcW, srcH, dstW, dstH))
             return fsrOffered ? Pass::Fsr1 : Pass::Lanczos;
         return Choose(mode, srcW, srcH, dstW, dstH);
     }

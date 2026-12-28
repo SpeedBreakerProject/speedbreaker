@@ -273,12 +273,12 @@ static void TestRenderer(const char* path)
     for (const char* use : { "settings::GetBool(settings::Id::AsyncShaders) ? s_pipelineWait.BudgetUs(s_frame, job->outlasted) : -1;",
              "s_pipelineWait.Waited(", "s_pipelineWait.OnSwap(frame, s_stats.draws - s_drawsAtSwap);",
              "kPreparingNote = \"Preparing graphics for the first time. This can take a few seconds.\";",
-             "ui::Toast(kPreparingNote, double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);",
+             "ui::Toast(PreparingText(), double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);",
              "while (!job->cv.wait_for(lock, std::chrono::milliseconds(250), [&] { return job->done; }))\n"
              "                        PreparingNote(SteadyNs() / 1000 - from);\n"
              "                    s_fullWaitUs = SteadyNs() / 1000 - from;\n"
              "                    PreparingNote(s_fullWaitUs);",
-             "s_fullWaitUs = 0;\n        if (s_preparingNote.Up() && s_preparingNote.Over(SteadyNs() / 1000))\n            ui::WithdrawToast(kPreparingNote);" })
+             "s_fullWaitUs = 0;\n        if (s_preparingNote.Up() && s_preparingNote.Over(SteadyNs() / 1000))\n            ui::WithdrawToast(PreparingText());" })
         CHECK(text.find(use) != text.npos, "not in the renderer: %s", use);
 }
 

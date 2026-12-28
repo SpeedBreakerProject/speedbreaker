@@ -109,6 +109,31 @@ int main(int argc, char** argv)
             CHECK(AutoShadowScale(NativeShape(AxisFromHalves(6), s.w, s.h), apple) == above, s.name);
         }
 
+    // Internal Resolution 0.75x on the same screens: the map at 3/4 an axis
+    // too (1200x1200) on an Intel integrated GPU, the 360's elsewhere (on
+    // 21:9 only the picture's height is below 1x). At 1x and up such a GPU
+    // has the others' maps.
+    {
+        constexpr RenderScale kBelow{ { 3, 4 }, { 3, 4 } };
+        CHECK(gpu::kAutoShadowBelowOne == kBelow && kBelow.x.Size(1600) == 1200 && kBelow.y.Size(1600) == 1200 && kBelow.Exact(1600, 1600),
+            "below 1x: 1200x1200, whole blocks");
+        for (const Screen& s : screens)
+        {
+            const RenderScale scene = NativeShape(gpu::AxisScale{ 3, 4 }, s.w, s.h);
+            CHECK(scene.BelowOne(), s.name);
+            for (const bool apple : { true, false })
+                for (const video::SteamDevice device : { video::SteamDevice::Other, video::SteamDevice::Deck, video::SteamDevice::Frame })
+                    CHECK(AutoShadowScale(scene, apple, device) == kOne, s.name);
+            CHECK(AutoShadowScale(scene, false, video::SteamDevice::Other, true) == kBelow, s.name);
+            for (const uint32_t halves : { 2u, 3u, 4u, 6u })
+            {
+                const RenderScale above = NativeShape(AxisFromHalves(halves), s.w, s.h);
+                CHECK(AutoShadowScale(above, false, video::SteamDevice::Other, true) == AutoShadowScale(above, false), s.name);
+            }
+        }
+        CHECK(gpu::ShadowPoolMegabytes(kBelow) == 0, "no room of its own in the scaled memory (its guest memory is deferred)");
+    }
+
     // Internal Resolution's Auto, device by device (the budgets
     // renderer.cpp's ReadRenderScale gives), at the screens they meet.
     struct Case
@@ -216,10 +241,12 @@ int main(int argc, char** argv)
     if (argc > 1)
     {
         const std::string r = ReadText(argv[1]);
-        CHECK(r.find("return setting == settings::kShadowResolutionAuto ? gpu::AutoShadowScale(s_renderScale, kAppleGpu, video::ThisSteamDevice()) : "
-                     "gpu::ShadowScale(uint32_t(setting));") != std::string::npos,
+        CHECK(r.find("return setting == settings::kShadowResolutionAuto\n"
+                     "                ? gpu::AutoShadowScale(s_renderScale, kAppleGpu, video::ThisSteamDevice(), IntelIntegratedGpu())\n"
+                     "                : gpu::ShadowScale(uint32_t(setting));") != std::string::npos,
             "the renderer resolves Auto with the current render scale, this GPU and this device, a chosen step as before");
-        CHECK(r.find("return gpu::AutoShadowScale(scene, kAppleGpu, video::ThisSteamDevice());") != std::string::npos, "the menu's Auto label asks the same rule");
+        CHECK(r.find("return gpu::AutoShadowScale(scene, kAppleGpu, video::ThisSteamDevice(), IntelIntegratedGpu());") != std::string::npos,
+            "the menu's Auto label asks the same rule");
         {
             const char* flag = "#ifdef __APPLE__\n        constexpr bool kAppleGpu = true;\n#else\n        constexpr bool kAppleGpu = false;\n#endif";
             size_t definitions = 0;
@@ -228,6 +255,9 @@ int main(int argc, char** argv)
             CHECK(r.find(flag) != std::string::npos && definitions == 2, "one Apple-GPU flag: every Apple build, as HostScaledResolves takes it");
             CHECK(r.find("gpu::HostScaledResolves(s, kAppleGpu)") != std::string::npos, "the same flag there");
         }
+        CHECK(r.find("bool IntelIntegratedGpu()\n        {\n#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))\n"
+                     "            return s_vk && s_vk->integratedGpuDefaults;\n#else\n            return false;\n#endif\n        }") != std::string::npos,
+            "an Intel integrated GPU as the presenter tells it (Windows and desktop Linux; the field exists only there)");
         CHECK(r.find("AutoShadowHalves") == std::string::npos, "no second rule left");
         CHECK(r.find("return std::format(\"Auto: {} (a {}x{} map; {}; the scene at {})\"") != std::string::npos,
             "the log names the map Auto built and says why it is 1x on a Deck or Frame");
