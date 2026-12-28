@@ -2,6 +2,7 @@
 // A steering wheel's own side of this is hid/wheel.cpp.
 #include <stdafx.h>
 #include "input.h"
+#include "android_pads.h"
 #include "input_sources.h"
 #include "key_map.h"
 #include "last_pad.h"
@@ -950,6 +951,45 @@ namespace
             CloseOtherPad(s_others.back().id, why);
     }
 
+#if defined(__ANDROID__)
+    // A device SDL lists as a joystick has come: a line on what it says it
+    // is and has (a controller nobody opened left none: GitHub #154), and a
+    // layout where SDL has none, or one without triggers
+    // (hid/android_pads.h). SDL then says GAMEPAD_ADDED, and it's opened
+    // like any other.
+    void LookAtDevice(SDL_JoystickID id)
+    {
+        namespace pads = hid::android_pads;
+        const SDL_GUID guid = SDL_GetJoystickGUIDForID(id);
+        if (guid.data[14] == 'v')
+            return;  // a test's virtual pad: its GUID holds no parts
+        const pads::Parts parts = pads::PartsOf(guid.data);
+        const char* n = SDL_GetJoystickNameForID(id);
+        const std::string name = n ? n : "";
+        const char* what = "a controller";
+        std::string layout;
+        if (hid::wheel::Owns(id))
+            what = "the steering wheel";
+        else if (SDL_IsGamepad(id))
+        {
+            char* own = SDL_GetGamepadMappingForID(id);
+            layout = pads::WithTriggers(own ? own : "", parts);
+            SDL_free(own);
+            if (!layout.empty())
+                what = "a controller; its triggers are buttons";
+        }
+        else
+        {
+            layout = pads::LayoutFor(parts, name);
+            what = layout.empty() ? "not a controller" : "a controller SDL has no layout for: one from what it has";
+        }
+        fprintf(stderr, "[input] device: %s (%04x:%04x, buttons %04x, axes %04x): %s\n", name.empty() ? "no name" : name.c_str(),
+            SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id), parts.buttons, parts.axes, what);
+        if (!layout.empty() && !SDL_SetGamepadMapping(id, layout.c_str()))
+            fprintf(stderr, "[input] %s: SDL didn't take the layout: %s\n", name.c_str(), SDL_GetError());
+    }
+#endif
+
 #if defined(__APPLE__) && TARGET_OS_IOS
     // A phone or tablet has nothing to play the game with but a controller
     // (or a keyboard attached to it, which counts as on desktop), and a
@@ -1224,6 +1264,10 @@ namespace hid
     void HandleEvent(const SDL_Event& e)
     {
         wheel::HandleEvent(e);  // a wheel coming or going
+#if defined(__ANDROID__)
+        if (e.type == SDL_EVENT_JOYSTICK_ADDED)
+            LookAtDevice(e.jdevice.which);
+#endif
         if (e.type == SDL_EVENT_GAMEPAD_ADDED)
         {
             OpenFirstGamepad();

@@ -32,6 +32,17 @@ it's built into the game).
 - **Android: the game closed when Internal Resolution was set to 1x or higher.** It happened every
   time on the Pixel 7 Pro: the phone's graphics driver crashed on a shader that sharpens the menus
   and movies.
+- **Android: the game closed or froze as it started on a Moto g55 5G** (GitHub issue #154, reported
+  by MadDevilBR). The driver of its PowerVR graphics chip fails when the game hands over textures in
+  the usual way, and it can hang once the game has loaded the finished shaders saved at an earlier
+  start. On PowerVR chips SpeedBreaker now hands over textures in an older way and prepares its
+  shaders anew at each start, which takes a little longer. With both done by hand, the game started
+  five times in a row on MadDevilBR's phone.
+- **Android: some controllers weren't recognized** (GitHub issue #154, reported by MadDevilBR).
+  Android may list a controller as a keyboard if it can also send a keyboard's keys. SpeedBreaker
+  ignored such a controller: its A button acted as Start, and its sticks did nothing. Now every
+  device with A, B, X and Y buttons and a stick counts as a controller, and triggers that are plain
+  buttons work too. So far we've tested this with simulated controllers, not with MadDevilBR's.
 - **The World Map on 16:10 and 4:3 screens** (GitHub issue #137, reported by SecularSteve): its dark
   background stopped short of the top and bottom of the screen, which left a bright strip at both.
   It now covers the whole screen.

@@ -1,0 +1,57 @@
+SpeedBreaker's change to SDL 3.4.16's Android Java (android-project/app/src/main/java,
+compiled into the APK's classes.dex by scripts/android/build_apk.sh).
+
+SDL's native code ignores a device whose name contains " Keyboard" (SDL_gamepad.c,
+SDL_gamepad_blacklist_words; Android_AddJoystick asks it). That is right for a keyboard with
+extra keys, but Linux and Android also give that name to a gamepad that can type a few keys:
+a device with several functions is called "<its name> Keyboard", "<its name> Consumer Control"
+and so on after the function that was found first. SDL knows the problem and has an exception
+for one maker, whose names start with "PG-". Any other such gamepad is no controller at all:
+its A arrives as the Return key, its other buttons and its sticks not at all.
+Here a device whose name contains " Keyboard" and that has A, B, X, Y and a stick is passed on
+without that word. A real keyboard has none of these and stays ignored; names without the word
+aren't touched.
+
+build_apk.sh applies patches/sdl/*.patch (patch -p1, from the SDL source root) to a copy of
+SDL_SRC's Java in the APK's stage; SDL_SRC itself is never changed. A patch that doesn't
+apply stops the build.
+When updating SDL: if upstream lets such a gamepad through itself, delete this patch; if the
+code moved, make it again against the new release (diff -u from the SDL source root, a/ and
+b/ prefixes) and check it on a phone with a pretend controller of that name (adb shell uinput).
+
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java
++++ b/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java
+@@ -238,7 +238,7 @@
+                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
+                     joystick = new SDLJoystick();
+                     joystick.device_id = device_id;
+-                    joystick.name = joystickDevice.getName();
++                    joystick.name = getJoystickName(joystickDevice);  // SpeedBreaker (patches/sdl)
+                     joystick.desc = getJoystickDescriptor(joystickDevice);
+                     joystick.axes = new ArrayList<InputDevice.MotionRange>();
+                     joystick.hats = new ArrayList<InputDevice.MotionRange>();
+@@ -375,6 +375,24 @@
+             }
+         }
+         return true;
++    }
++
++    // SpeedBreaker (patches/sdl): SDL's native code leaves out a device whose name says that it is
++    // a keyboard. A gamepad that can also type a few keys may be called "<its name> Keyboard" by
++    // Android. One with A, B, X, Y and a stick is a gamepad: SDL gets its name without that word.
++    String getJoystickName(InputDevice joystickDevice) {
++        String name = joystickDevice.getName();
++        if (name == null || !name.contains(" Keyboard") ||
++            joystickDevice.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) == null) {
++            return name;
++        }
++        for (boolean has : joystickDevice.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
++                                                  KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y)) {
++            if (!has) {
++                return name;
++            }
++        }
++        return name.replace(" Keyboard", "");
+     }
+ 
+     String getJoystickDescriptor(InputDevice joystickDevice) {

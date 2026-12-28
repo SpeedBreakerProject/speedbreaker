@@ -161,6 +161,10 @@ sb_test(player_slots_test ARGS ${RT}/hid/input.cpp)
 # Player 1 follows the controller last pressed (hid/last_pad.h, header only;
 # GitHub #66); input.cpp is read to check it follows the rule.
 sb_test(last_pad_test ARGS ${RT}/hid/input.cpp)
+# Controllers on Android that SDL has no layout for, or one without triggers
+# (hid/android_pads.h, header only; GitHub #154); input.cpp is read to check
+# it looks at each device as it comes.
+sb_test(android_pads_test ARGS ${RT}/hid/input.cpp)
 # The police vid-cam's side bars, the intro's black frames, the results
 # screen's backdrop and what fills the screen round them (gpu/edge_bars.h,
 # header only), and the menu graffiti's raise at every screen shape (GitHub

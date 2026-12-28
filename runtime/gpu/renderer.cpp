@@ -45,6 +45,7 @@
 #include "bc_decode_glsl.h"
 #include "cp_stats.h"
 #include "cp_tune.h"
+#include "compiler_turns.h"
 #include "tiler_passes.h"
 #include "tiler2.h"
 #include <platform/android.h>
@@ -2478,10 +2479,39 @@ namespace gpu::renderer
         VkPipelineCache s_pipelineCache = VK_NULL_HANDLE;
         uint32_t s_pipelinesAtSave = 0;
 
+        // Whether finished pipelines are kept from one start to the next. Not
+        // on Android's PowerVR drivers (GitHub #154): a Moto g55 5G's (25.1)
+        // hung for 15 and 28 s in the first pass (in vkCmdBeginRendering, says
+        // the one hang report), Android's own interface with it, and then failed
+        // (vkEndCommandBuffer: -1) in two of the three starts that had loaded
+        // the file. The eleven starts without it that got as far as drawing took
+        // 0.2 to 0.5 s there, and with the cache cleared the game opened again.
+        // An older driver for that chip faults on the first compute pipeline
+        // restored this way (Imagination's forum, topic 4334, point 8).
+        // NFSMW_KEEP_PIPELINES=1 keeps them there too, 0 nowhere.
+        bool KeepPipelines()
+        {
+#if defined(__ANDROID__)
+            static const bool keep = [] {
+                VkPhysicalDeviceProperties props;
+                vkGetPhysicalDeviceProperties(s_vk->physical, &props);
+                const char* v = std::getenv("NFSMW_KEEP_PIPELINES");
+                const bool r = v ? v[0] != '0' : props.vendorID != 0x1010;
+                if (!r)
+                    fprintf(stderr, "[renderer] finished pipelines aren't kept for the next start%s\n",
+                        v ? "" : " (PowerVR; NFSMW_KEEP_PIPELINES=1 keeps them)");
+                return r;
+            }();
+            if (!keep)
+                return false;
+#endif
+            return s_shaderCacheEnabled;
+        }
+
         void CreatePipelineCache()
         {
             std::vector<uint8_t> data;
-            if (s_shaderCacheEnabled)
+            if (KeepPipelines())
                 if (FILE* f = fopen((GetCachePath() / "pipelines.bin").string().c_str(), "rb"))
                 {
                     fseek(f, 0, SEEK_END);
@@ -2535,7 +2565,7 @@ namespace gpu::renderer
 
         void SavePipelineCache()
         {
-            if (!s_pipelineCache || !s_shaderCacheEnabled)
+            if (!s_pipelineCache || !KeepPipelines())
                 return;
             std::lock_guard saveLock(s_pipelineSaveMutex);
             // Workers may add pipelines between the two calls (VK_INCOMPLETE).
@@ -2964,6 +2994,12 @@ namespace gpu::renderer
                 VkFormatProperties fp{};
                 vkGetPhysicalDeviceFormatProperties(s_vk->physical, format, &fp);
                 it->second = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+#ifdef __ANDROID__
+                // NFSMW_TEST_NO_FLOAT32_FILTER=1 (tests): as on a chip without it.
+                if (const char* v = std::getenv("NFSMW_TEST_NO_FLOAT32_FILTER"); v && v[0] == '1' &&
+                    (format == VK_FORMAT_R32_SFLOAT || format == VK_FORMAT_R32G32_SFLOAT || format == VK_FORMAT_R32G32B32A32_SFLOAT))
+                    it->second = false;
+#endif
             }
             return it->second;
         }
@@ -4847,7 +4883,7 @@ namespace gpu::renderer
             bool outlasted = false;  // outlasted a frame's wait budget: a real compile, not worth waiting for again
         };
         std::unordered_map<PipelineKey, std::shared_ptr<PendingPipeline>, PipelineKeyHash> s_pendingPipelines;
-        const uint32_t s_pipelineThreads = [] {
+        uint32_t s_pipelineThreads = [] {  // (0 on PowerVR, set before the first pipeline)
             if (const char* v = std::getenv("NFSMW_PIPELINE_THREADS"))
                 return uint32_t(std::atoi(v));
             return std::clamp(std::thread::hardware_concurrency() / 3, 1u, 4u);
@@ -4898,6 +4934,14 @@ namespace gpu::renderer
         // (gpu/pipeline_wait.h: Note), a toast: the presenter draws it over
         // the last picture, which it shows again meanwhile.
         constexpr const char* kPreparingNote = "Preparing graphics for the first time. This can take a few seconds.";
+        const char* PreparingText()
+        {
+#ifdef __ANDROID__
+            if (!KeepPipelines())
+                return "Preparing graphics. This can take a few seconds.";  // at every start
+#endif
+            return kPreparingNote;
+        }
         gpu::pipeline_wait::Note s_preparingNote;
         int64_t s_fullWaitUs = 0;             // this frame's waits in full
 
@@ -4908,8 +4952,8 @@ namespace gpu::renderer
                 return;
             if (!up)
                 fprintf(stderr, "[pipelines] frame %llu has waited %.1f s for its pipelines: note \"%s\"\n", (unsigned long long)s_frame,
-                    double(waitedUs) / 1e6, kPreparingNote);
-            ui::Toast(kPreparingNote, double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);
+                    double(waitedUs) / 1e6, PreparingText());
+            ui::Toast(PreparingText(), double(gpu::pipeline_wait::kNoteKeepUs) / 1e6);
         }
 
         // The pipeline for `key`; VK_NULL_HANDLE with `pending` set while a
@@ -4958,7 +5002,16 @@ namespace gpu::renderer
                 if (s_pipelineThreads == 0)
                 {
                     HitchTimer hitchTimer(s_hitch.pipelineMs);
+#ifdef __ANDROID__
+                    // The picture stands still for these too (PowerVR: every
+                    // pipeline), so the note counts them.
+                    const int64_t from = SteadyNs() / 1000 - s_fullWaitUs;
                     build();
+                    s_fullWaitUs = SteadyNs() / 1000 - from;
+                    PreparingNote(s_fullWaitUs);
+#else
+                    build();
+#endif
                 }
                 else
                 {
@@ -6382,6 +6435,14 @@ void main()
                 (uint64_t(f.mag_filter) << 9) | (uint64_t(f.min_filter) << 11) | (uint64_t(f.border_color) << 13) |
                 (uint64_t(f.mip_filter) << 15) | (uint64_t(f.aniso_filter) << 17) | (uint64_t(f.mip_min_level) << 20) |
                 (uint64_t(maxLevel) << 24) | (uint64_t(uint8_t(anisotropy)) << 32);
+#ifdef __ANDROID__
+            // 32-bit floats (the sun's shadow map among them) that this chip
+            // doesn't filter linearly are read at their nearest texel.
+            const uint32_t guest = uint32_t(f.format);
+            const bool nearest = (guest == 22 || guest == 23 || (guest >= 36 && guest <= 38)) &&
+                !LinearlyFiltered(guest == 37 ? VK_FORMAT_R32G32_SFLOAT : guest == 38 ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R32_SFLOAT);
+            key |= uint64_t(nearest) << 40;
+#endif
             auto& slot = s_samplers[key];
             if (slot)
                 return slot;
@@ -6404,6 +6465,13 @@ void main()
             // Mips as the fetch constant says: point or linear between
             // levels, or the base level only; its level range and bias.
             sci.mipmapMode = f.mip_filter == xenos::TextureFilter::kLinear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+#ifdef __ANDROID__
+            if (nearest)
+            {
+                sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+                sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            }
+#endif
             bool baseOnly = maxLevel == 0 || f.mip_filter == xenos::TextureFilter::kBaseMap;
             sci.minLod = baseOnly ? 0.0f : float(std::min<uint32_t>(f.mip_min_level, maxLevel));
             sci.maxLod = baseOnly ? 0.0f : float(maxLevel);
@@ -11947,6 +12015,16 @@ void main()
             VkPhysicalDeviceProperties props;
             vkGetPhysicalDeviceProperties(s_vk->physical, &props);
             ReadRenderScale(props);
+#ifdef __ANDROID__
+            // PowerVR's compiler crashes, or builds wrong shaders, when two
+            // threads use it at once (measured by PPSSPP on a BXM-8-256):
+            // every pipeline on the command processor there.
+            if (props.vendorID == 0x1010 && !std::getenv("NFSMW_PIPELINE_THREADS"))
+            {
+                s_pipelineThreads = 0;
+                fprintf(stderr, "[renderer] pipelines are built one at a time (a PowerVR GPU; NFSMW_PIPELINE_THREADS overrides)\n");
+            }
+#endif
             const char* split = std::getenv("NFSMW_SPLIT_MEMORY");
             s_splitMemory = split ? split[0] == '1' : props.limits.maxStorageBufferRange < kSharedSize;
             const char* xmulBits = std::getenv("NFSMW_XMUL_BITS");
@@ -12561,8 +12639,20 @@ void main()
         // NFSMW_BLOOM_HALF on for this frame, and every slot of `mask` fit.
         bool BloomHalfFor(uint32_t mask)
         {
-            if (!gpu::tiler::LevelAt(s_bloomHalf, s_tilerFrame) || s_uaVerify || s_textureVerify || !s_textureCache->on)
+            const uint32_t level = gpu::tiler::LevelAt(s_bloomHalf, s_tilerFrame);
+            if (!level || s_uaVerify || s_textureVerify || !s_textureCache->on)
                 return false;
+            // H is read with linear filtering, which not every chip has for
+            // 32-bit floats (PowerVR has none: GitHub #154). Without it fill's
+            // four reads stay, as on every other platform.
+            if (!LinearlyFiltered(gpu::tiler::HalfFloat16(level) ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT))
+            {
+                static bool logged = false;
+                if (!logged)
+                    fprintf(stderr, "[tiler] NFSMW_BLOOM_HALF: off, this GPU doesn't filter 32-bit floats linearly\n");
+                logged = true;
+                return false;
+            }
             for (uint32_t n = 0; n < gpu::bloom::kSlotBits; n++)
                 if (((mask >> n) & 1) && !BloomHalfSlot(n))
                 {
@@ -16412,7 +16502,7 @@ void main()
         s_drawsAtSwap = s_stats.draws;
         s_fullWaitUs = 0;
         if (s_preparingNote.Up() && s_preparingNote.Over(SteadyNs() / 1000))
-            ui::WithdrawToast(kPreparingNote);  // (another toast may have kept it waiting its turn)
+            ui::WithdrawToast(PreparingText());  // (another toast may have kept it waiting its turn)
         if (s_pipelineSkips)
         {
             static uint32_t logged = 0;

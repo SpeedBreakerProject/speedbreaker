@@ -51,5 +51,8 @@ namespace gpu::pushsets
         VkCommandBuffer m_cmd = VK_NULL_HANDLE;
         std::vector<VkDescriptorPool> m_pools;
         size_t m_current = 0;
+#ifdef __ANDROID__
+        bool m_given = false;  // the current pool has given a set
+#endif
     };
 }

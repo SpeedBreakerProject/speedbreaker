@@ -155,6 +155,9 @@ namespace gpu::pushsets
         for (size_t i = 0; i < m_pools.size() && i <= m_current; i++)
             vkResetDescriptorPool(s_device, m_pools[i], 0);
         m_current = 0;
+#ifdef __ANDROID__
+        m_given = false;
+#endif
     }
 
     VkDescriptorSet Arena::Allocate(VkDescriptorSetLayout layout)
@@ -187,11 +190,19 @@ namespace gpu::pushsets
             info.pSetLayouts = &layout;
             VkDescriptorSet set = VK_NULL_HANDLE;
             const VkResult result = vkAllocateDescriptorSets(s_device, &info, &set);
+#ifdef __ANDROID__
+            // PowerVR's driver calls a full pool VK_ERROR_OUT_OF_DEVICE_MEMORY:
+            // once a pool has given a set, any refusal means it's full.
+            const bool given = m_given;
+            m_given = result == VK_SUCCESS;
+#else
+            constexpr bool given = false;
+#endif
             if (result == VK_SUCCESS)
                 return set;
             // This pool is full: the next. An empty pool that can't hold even
             // one set, or no memory at all: give up on this push.
-            if ((result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) || m_current + 1 > 64)
+            if ((result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL && !given) || m_current + 1 > 64)
                 return VK_NULL_HANDLE;
         }
     }
