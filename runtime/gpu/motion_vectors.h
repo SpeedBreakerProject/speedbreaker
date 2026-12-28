@@ -394,7 +394,9 @@ namespace motionvectors
         float steps = 1.0f;
         if (picture != state.lastPicture)
         {
-            steps = StepCount(worldStep, state.lastWorldStep);
+            // Smooth Motion's pictures cover a fraction of a world step (pictureStep, 0 when
+            // unsplit); otherwise the world step counter gives the steps since the last picture.
+            steps = pictureStep > 0.0f ? pictureStep : StepCount(worldStep, state.lastWorldStep);
             state.lastSteps = steps;
             state.lastWorldStep = worldStep;
             state.before = state.current;

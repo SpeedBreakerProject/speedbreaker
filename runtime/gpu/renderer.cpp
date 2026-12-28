@@ -14940,6 +14940,23 @@ void main()
             gpu::cptune::ForEachSlot(slotMasks, [&](uint32_t d, uint32_t n) {
                 VkDescriptorImageInfo& ii = textureInfos[d * 32 + n];
                 ii = { s_sampler, s_dummy[d].view, VK_IMAGE_LAYOUT_GENERAL };
+                if (d == 0 && n == kVelocityTextureBinding)
+                {
+                    ii.imageView = s_velocityTarget &&
+                        s_blurPause[0].CanSampleImage(gpu::FrameCount(), s_velocityClearedPicture)
+                        ? s_velocityTarget->image.view : s_dummyVelocity.view;
+                    return;
+                }
+                if (d == 0 && n == kVelocityDilationBinding)
+                {
+                    // NFSMW_MV_JFA: the dilation map, under the same per-picture rule as the
+                    // velocity target (a held pause's snapshot keeps its map); the 1x1 placeholder
+                    // reads as "no object" (x = 1000), and the blur falls back to its own spread.
+                    ii.imageView = s_dilation.output.view && s_velocityTarget &&
+                        s_blurPause[0].CanSampleImage(gpu::FrameCount(), s_velocityClearedPicture)
+                        ? s_dilation.output.view : s_dummyVelocity.view;
+                    return;
+                }
                 if (!(s_exp & 8))  // NFSMW_GPU_EXP bit 8: placeholders only (texture cost experiment)
                     ii.imageView = GetTexture(n, d == 0 ? TexDim::k2D : d == 1 ? TexDim::k3D : TexDim::kCube, ii.sampler);
             });

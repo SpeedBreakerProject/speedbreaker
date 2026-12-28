@@ -712,6 +712,39 @@ static void CheckUnevenPacing()
     }
 }
 
+// Smooth Motion's in-between and real pictures split a world step: their fraction of the step
+// scales the camera cut limit instead of StepCount's half step for an unchanged world counter.
+static void CheckSmoothMotionCameraStep()
+{
+    using namespace motionvectors;
+    g_guestPictures.store(3000);
+    double worldStep = 100.0;
+    auto publish = [&](float x, float pictureStep) {
+        Matrix view = Identity();
+        view[12] = x;
+        Publish(view, Identity(), {}, false, {}, 0, worldStep, -1.0f, pictureStep);
+        const uint64_t picture = g_guestPictures.load();
+        NoteGuestSwap();
+        return picture;
+    };
+    publish(0.0f, 0.0f);
+    float x = 0.0f;
+    for (int i = 0; i < 10; i++)
+    {
+        worldStep += 1.0;
+        x += 4.0f;  // 4 m a step: the baseline
+        const uint64_t picture = publish(x, 0.0f);
+        CameraMotion camera;
+        assert(LookupCameraMotion(picture, camera) && !camera.cut);
+    }
+    // A quarter step of the step counter (the in-between picture): 2.5 m over it is over the
+    // quarter step's 2 m cut limit (8 m a step), while the unchanged world counter's half step
+    // would allow 4 m and the baseline's 4 m a step does not make it a speed spike.
+    const uint64_t between = publish(x + 2.5f, 0.25f);
+    CameraMotion camera;
+    assert(LookupCameraMotion(between, camera) && camera.cut);
+}
+
 // A camera change is a new camera, whose motion the old baseline knows nothing about. A cutscene
 // shot tracks at 1.5 m a picture after a near-static shot: that is far more than ten times the old
 // baseline, and while a picture the spike rule refuses does not update the baseline, every picture
@@ -991,7 +1024,10 @@ static void CheckHfrCameraStep(const char* path)
     std::stringstream ss;
     ss << f.rdbuf();
     const std::string all = SquashCode(ss.str());
-    assert(all.find("motionvectors::Publish(v,vp,std::move(vehicles),nitrous,game::g_pauseMenuSignal.Snapshot(),viewId-1,double(Step(base)),carSpeed,pictureStep);") !=
+    assert(all.find("constdoubleworldStep=double(Step(base));") != std::string::npos);
+    assert(all.find("AnchorCarSpeed(viewId-1,motionvectors::g_guestPictures.load(std::memory_order_relaxed),anchorId,anchorWorld,worldStep,pictureStep)") !=
+        std::string::npos);
+    assert(all.find("motionvectors::Publish(v,vp,std::move(vehicles),nitrous,game::g_pauseMenuSignal.Snapshot(),viewId-1,worldStep,carSpeed,pictureStep);") !=
         std::string::npos);
     // Smooth Motion blends each car updated before this frame's render, not only those whose
     // update happened after the step counter advanced (the player's car updates before it).
@@ -1010,12 +1046,14 @@ static void CheckHfrCameraStep(const char* path)
     // The helicopter's drawn matrix (+368) is copied from +52 by its render update
     // (sub_824EB188); HFR records and blends it like a car's +816, and the vehicle list
     // publishes the drawn (+368) matrix so motion vectors follow the interpolated pose.
-    assert(all.find("kHeliVtable=0x8209E218") != std::string::npos);
+    assert(all.find("kHeliDraw=0x824EB340") != std::string::npos);
+    assert(all.find("kHeliVtableDraw=12") != std::string::npos);
     assert(all.find("SB_HOOK(sub_824EB188)") != std::string::npos);
     assert(all.find("heli.updated=true;") != std::string::npos);
     assert(all.find("Save(base,object+kHeliMatrix,64);Store(base,object+kHeliMatrix,blended);") != std::string::npos);
-    assert(all.find("if(PPC_LOAD_U32(object)==kHeliVtable)Load(base,object+kHeliMatrix,car.world.data());elseLoad(base,object+kCarMatrix,car.world.data());") !=
-        std::string::npos);
+    assert(all.find("constuint32_tvtable=PPC_LOAD_U32(object);if(vtable&&GuestRange(vtable,kHeliVtableDraw+4)&&"
+        "PPC_LOAD_U32(vtable+kHeliVtableDraw)==region::Addr(kHeliDraw))Load(base,object+kHeliMatrix,car.world.data());"
+        "elseLoad(base,object+kCarMatrix,car.world.data());") != std::string::npos);
 }
 
 // A paused picture holds the velocity image the blur reads (BlurPause): its scene draws still attach
@@ -2158,6 +2196,7 @@ int main(int argc, char** argv)
     CheckPausedBlur();
     CheckIndependentViews();
     CheckUnevenPacing();
+    CheckSmoothMotionCameraStep();
     CheckNewCameraBaseline();
     CheckVehiclePartOwnership();
     CheckVehicleOwnershipIsBuffersOnly();

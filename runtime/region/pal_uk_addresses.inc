@@ -119,6 +119,8 @@ SB_PAL_UK_ADDRESS(0x824D9908, 0x824D9A98)  // in sub_824D9908 (reloc-equal), rel
 SB_PAL_UK_ADDRESS(0x824E6220, 0x824E6400)  // in sub_824E6220 (reloc-equal), reloc-equal; game/hfr_diag.cpp
 SB_PAL_UK_ADDRESS(0x824E63D4, 0x824E65B4)  // in sub_824E6220 (reloc-equal), exact; game/light_trails.h
 SB_PAL_UK_ADDRESS(0x824E9C38, 0x824E9E18)  // in sub_824E9C38 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x824EB188, 0x824EB368)  // INFERRED from neighbours in this table (delta +0x1e0); game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x824EB340, 0x824EB520)  // INFERRED from neighbours in this table (delta +0x1e0); game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x824F91F0, 0x824F93D0)  // in sub_824F91F0 (reloc-equal), reloc-equal; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x824F92C8, 0x824F94A8)  // in sub_824F92C8 (reloc-equal), reloc-equal; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x824F9438, 0x824F9618)  // in sub_824F9438 (reloc-equal), exact; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)

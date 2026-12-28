@@ -119,6 +119,8 @@ SB_PAL_ES_ADDRESS(0x824D9908, 0x824D9A70)  // in sub_824D9908 (reloc-equal), rel
 SB_PAL_ES_ADDRESS(0x824E6220, 0x824E63D8)  // in sub_824E6220 (reloc-equal), reloc-equal; game/hfr_diag.cpp
 SB_PAL_ES_ADDRESS(0x824E63D4, 0x824E658C)  // in sub_824E6220 (reloc-equal), exact; game/light_trails.h
 SB_PAL_ES_ADDRESS(0x824E9C38, 0x824E9DF0)  // in sub_824E9C38 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x824EB188, 0x824EB340)  // INFERRED from neighbours in this table (delta +0x1b8); game/hfr.cpp
+SB_PAL_ES_ADDRESS(0x824EB340, 0x824EB4F8)  // INFERRED from neighbours in this table (delta +0x1b8); game/hfr.cpp
 SB_PAL_ES_ADDRESS(0x824F91F0, 0x824F93A8)  // in sub_824F91F0 (reloc-equal), reloc-equal; game/skeletal_motion.cpp
 SB_PAL_ES_ADDRESS(0x824F92C8, 0x824F9480)  // in sub_824F92C8 (reloc-equal), reloc-equal; game/skeletal_motion.cpp
 SB_PAL_ES_ADDRESS(0x824F9438, 0x824F95F0)  // in sub_824F9438 (reloc-equal), exact; game/skeletal_motion.cpp

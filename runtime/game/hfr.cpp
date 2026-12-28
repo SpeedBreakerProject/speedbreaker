@@ -166,7 +166,8 @@ namespace
     constexpr uint32_t kRenderSkip = 0x82A2CC08;         // > 0: the render entry skips (and counts down)
     constexpr uint32_t kCarMatrix = 816;                 // vehicle render object: the body's matrix as drawn
     constexpr uint32_t kHeliMatrix = 368;                // HeliRenderConn: geometry matrix copied from the body (+52)
-    constexpr uint32_t kHeliVtable = 0x8209E218;         // HeliRenderConn's vtable
+    constexpr uint32_t kHeliDraw = 0x824EB340;           // HeliRenderConn's draw (vtable slot 3)
+    constexpr uint32_t kHeliVtableDraw = 12;             // HeliRenderConn's vtable slot 3
     constexpr uint32_t kCarInfo = 68;                    // -> its CarRenderInfo
     // CarRenderConn::mMaxWheelRenderDeltaAngle: the game's own anti-strobe roll cap of the car's
     // wheels, a float in radians per picture. OnLoaded (sub_824EA540, vtable slot 0x14) writes it as
@@ -1687,13 +1688,14 @@ namespace {
         uint64_t picture = ~0ull;
         uint32_t anchorId = 0;
         float x = 0.0f, y = 0.0f, z = 0.0f;
-        double step = -1.0;
+        double worldStep = -1.0;
         double time = 0.0;
         float speed = -1.0f;
     };
     AnchorSpeedState s_anchorSpeed[2];
 
-    float AnchorCarSpeed(size_t viewIndex, uint64_t picture, uint32_t anchorId, const motionvectors::Matrix& world, double step)
+    float AnchorCarSpeed(size_t viewIndex, uint64_t picture, uint32_t anchorId, const motionvectors::Matrix& world, double worldStep,
+        float pictureStep)
     {
         if (viewIndex >= 2 || anchorId == 0)
             return -1.0f;
@@ -1705,9 +1707,13 @@ namespace {
         float speed = -1.0f;
         if (s.picture != ~0ull && s.anchorId == anchorId && s.picture + 1 == picture)
         {
+            // Smooth Motion's pictures cover a fraction of a world step (pictureStep); without it
+            // a picture covers the world steps since the last one.
+            const double steps = pictureStep > 0.0f ? double(pictureStep)
+                : worldStep > s.worldStep && s.worldStep >= 0.0 ? worldStep - s.worldStep : 0.0;
             double dt = 0.0;
-            if (step > s.step && s.step >= 0.0 && step - s.step <= 8.0)
-                dt = (step - s.step) / 60.0;
+            if (steps > 0.0 && steps <= 8.0)
+                dt = steps / 60.0;
             else if (time > s.time)
                 dt = time - s.time;
             if (dt > 1e-4 && dt < 0.5)
@@ -1718,7 +1724,7 @@ namespace {
                     speed = std::isfinite(speed) ? 200.0f : -1.0f;
             }
         }
-        s = { picture, anchorId, x, y, z, step, time, speed };
+        s = { picture, anchorId, x, y, z, worldStep, time, speed };
         return speed;
     }
 }
@@ -1797,7 +1803,9 @@ SB_HOOK(sub_8243EAC0)
                         // picture before (F9 car-coloured, vertical blur).
                         const uint32_t bodyMatrixRaw = PPC_LOAD_U32(object + kBodyMatrixPtr);
                         const uint32_t bodyMatrix = GuestRange(bodyMatrixRaw, 64) ? bodyMatrixRaw : 0;
-                        if (PPC_LOAD_U32(object) == kHeliVtable)
+                        const uint32_t vtable = PPC_LOAD_U32(object);
+                        if (vtable && GuestRange(vtable, kHeliVtableDraw + 4) &&
+                            PPC_LOAD_U32(vtable + kHeliVtableDraw) == region::Addr(kHeliDraw))
                             Load(base, object + kHeliMatrix, car.world.data());
                         else
                             Load(base, object + kCarMatrix, car.world.data());
@@ -1842,8 +1850,6 @@ SB_HOOK(sub_8243EAC0)
                         }
                         vehicles.push_back(car);
                     }
-            const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
-                anchorId, anchorWorld, double(s_step)) : -1.0f;
             float pictureStep = 0.0f;
             if (s_enabled)
             {
@@ -1862,7 +1868,10 @@ SB_HOOK(sub_8243EAC0)
                     lastBetween[vi] = 0.0f;
                 }
             }
-            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, double(Step(base)), carSpeed,
+            const double worldStep = double(Step(base));
+            const float carSpeed = haveAnchor ? AnchorCarSpeed(viewId - 1, motionvectors::g_guestPictures.load(std::memory_order_relaxed),
+                anchorId, anchorWorld, worldStep, pictureStep) : -1.0f;
+            motionvectors::Publish(v, vp, std::move(vehicles), nitrous, game::g_pauseMenuSignal.Snapshot(), viewId - 1, worldStep, carSpeed,
                 pictureStep);
         }
         catch (const std::exception& e)
