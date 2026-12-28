@@ -139,8 +139,8 @@ belongs to its owners.</sub>
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][all-releases] `SpeedBreaker-0.2.10-windows-x64-beta.zip` from the Releases page; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
-| **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. Other phones haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Windows** (beta) | [Download][dl-windows]<br>`SpeedBreaker-0.2.10-windows-x64-beta.zip`; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. On some other phones, the game may close at the start (see [Known issues](#known-issues)): [reports welcome](#reporting-a-bug). |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
 [latest release page][releases]. To check a download, put its `.sha256` file next to it and run
@@ -331,16 +331,15 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
 Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
-Download `SpeedBreaker-0.2.10-windows-x64-beta.zip` from the [Releases page][all-releases],
-right-click it, choose **Extract All**, and double-click
-`SpeedBreaker.exe` in the extracted folder (not inside the zip). SpeedBreaker isn't signed, so
-Windows may say **"Windows protected your PC"**: click **More info**, then **Run anyway**.
-(Smart App Control, where it's on, offers no Run anyway.) The installer then works as on the
-other platforms: it looks for your `.iso` in your user folder, Downloads, Desktop, Documents and
-Games and on your other drives, or takes one (or an extracted disc folder) you browse for, and
-puts the game in `%LOCALAPPDATA%\SpeedBreaker`, where your saves, settings and logs go too.
-`README.txt` in the zip has the details. **Check for Updates** works on Windows too (new): it
-tells you about the next beta as well.
+Download [`SpeedBreaker-0.2.10-windows-x64-beta.zip`][dl-windows], right-click it, choose **Extract
+All**, and double-click `SpeedBreaker.exe` in the extracted folder (not inside the zip).
+SpeedBreaker isn't signed, so Windows may say **"Windows protected your PC"**: click **More info**,
+then **Run anyway**. (Smart App Control, where it's on, offers no Run anyway.) The installer then
+works as on the other platforms: it looks for your `.iso` in your user folder, Downloads, Desktop,
+Documents and Games and on your other drives, or takes one (or an extracted disc folder) you browse
+for, and puts the game in `%LOCALAPPDATA%\SpeedBreaker`, where your saves, settings and logs go too.
+`README.txt` in the zip has the details. **Check for Updates** works on Windows too (new): it tells
+you about the next beta as well.
 
 Please [report](#reporting-a-bug) how it runs, especially on NVIDIA, AMD and Intel Arc
 graphics and on 120 or 144 Hz monitors, with "Windows beta" in the issue's title. Windows
@@ -410,10 +409,11 @@ Frame Rate to 30 fps or Auto.
 
 The Android version is a **beta**: it has been tested on one phone, a Pixel 7 Pro (Android 17).
 It aims for 60 fps. A phone that can't keep up runs it at a lower frame rate, at the game's normal
-speed: on the Pixel 7 Pro, about 45 fps at first and about 30 once the phone is hot. Newer phones are
-expected to get closer to 60, but none has been tested yet, nor any phone with Snapdragon (Adreno),
-Exynos (Xclipse) or Tensor G5 (PowerVR) graphics. Please [report](#reporting-a-bug) how it runs, with
-"Android beta" and your phone's model in the issue's title.
+speed: on the Pixel 7 Pro, about 45 fps at first and about 30 once the phone is hot. Newer phones
+are expected to get closer to 60, but this is the only phone we can test on. On some phones with
+Snapdragon or PowerVR graphics, the game may close at the start (see [Known issues](#known-issues)).
+Please [report](#reporting-a-bug) how it runs, with "Android beta" and your phone's model in the
+issue's title.
 
 1. **Install the app.** On your phone, download [`SpeedBreaker-android-arm64.apk`][dl-android] and
    open it. The first time, Android asks you to allow installs from your browser or Files app.
@@ -800,8 +800,14 @@ pull requests are handled.
   Deck, where busy scenes can't keep up and it would ghost.
 - **Steering wheels are experimental:** the steering feel is still being tuned; see
   [Settings](#settings).
-- **Android (beta):** tested on one phone, a Pixel 7 Pro; other graphics chips may show problems
-  we haven't seen. A save can't be brought in on Android: its save folder is inside the app.
+- **Android (beta):** tested on one phone, a Pixel 7 Pro; other graphics chips may show problems we
+  haven't seen. On a POCO F8 Pro
+  ([#150](https://github.com/SpeedBreakerProject/speedbreaker/issues/150)), a player reports that
+  the game closes just before the main menu; we're looking for the cause. On a Moto g55
+  ([#154](https://github.com/SpeedBreakerProject/speedbreaker/issues/154)) and a Pixel 10
+  ([#151](https://github.com/SpeedBreakerProject/speedbreaker/issues/151)), v0.2.9 closes at the
+  start. v0.2.10 has workarounds for what stops it on the Moto g55, but it hasn't been tried on
+  either phone yet. A save can't be brought in on Android: its save folder is inside the app.
 
 ## What's next
 
@@ -1105,7 +1111,7 @@ SpeedBreaker is provided "as is", without warranty of any kind, as set out in th
 Public License.
 
 [releases]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest
-[all-releases]: https://github.com/SpeedBreakerProject/speedbreaker/releases
+[dl-windows]: https://github.com/SpeedBreakerProject/speedbreaker/releases/download/v0.2.10-windows-beta.13/SpeedBreaker-0.2.10-windows-x64-beta.zip
 [dl-steamos-x86_64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-x86_64.tar.xz
 [dl-steamos-arm64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-arm64.tar.xz
 [dl-macos]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-macos.dmg
