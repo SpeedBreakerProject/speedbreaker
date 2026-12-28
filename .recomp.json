@@ -1,0 +1,17 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed: Most Wanted",
+  "wikidata": "Q220365",
+  "project": "SpeedBreaker",
+  "system": "Xbox 360",
+  "type": "recomp",
+  "status": "released",
+  "targets": [
+    "Windows",
+    "Linux",
+    "Steam Deck",
+    "macOS",
+    "iOS",
+    "Android"
+  ]
+}
