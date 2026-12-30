@@ -1,6 +1,7 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING). See gpu_clock.h.
 #include <stdafx.h>
 #include "gpu_clock.h"
+#include "gpu_sensors.h"
 
 namespace gpu::clock
 {
@@ -51,6 +52,34 @@ namespace gpu::clock
 #endif
             return {};
         }
+
+        // The GPU in use: published whole, read by the watchdog's thread.
+        std::atomic<const sensors::Files*> s_files{ nullptr };
+        sensors::Mean s_mhz, s_watts;
+    }
+
+    void Use(const std::string& pciFolder)
+    {
+        static sensors::Files files;
+        if (s_files.load(std::memory_order_acquire))
+            return;
+        files = sensors::Find(pciFolder);
+        if (!files.clock.empty() || !files.power.empty())
+            s_files.store(&files, std::memory_order_release);
+    }
+
+    void Sample()
+    {
+        if (const sensors::Files* files = s_files.load(std::memory_order_acquire))
+        {
+            s_mhz.Add(files->MHz());
+            s_watts.Add(files->Watts());
+        }
+    }
+
+    double AverageWattsSinceLast()
+    {
+        return std::max(s_watts.Take(), 0.0);
     }
 
     double AverageMHzSinceLast()
@@ -58,7 +87,7 @@ namespace gpu::clock
         static const std::filesystem::path file = FindTransStat();
         static std::map<uint64_t, uint64_t> last;
         if (file.empty())
-            return 0.0;
+            return std::max(s_mhz.Take(), 0.0);
         std::map<uint64_t, uint64_t> now = ReadTimes(file);
         double weighted = 0.0, ms = 0.0;
         for (const auto& [hz, t] : now)

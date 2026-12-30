@@ -1,6 +1,6 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// The pipeline cache file's header (GetCachePath()/pipelines.bin), checked
+// The pipeline cache file's header (gpu/shader_store.h), checked
 // against this device before the file goes to the driver. Vulkan-free:
 // tests/pipeline_cache_header_test.cpp checks it alone; gpu/renderer.cpp
 // hands it the file's bytes and the device's VkPhysicalDeviceProperties.

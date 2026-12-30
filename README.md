@@ -97,8 +97,8 @@ and a settings menu you can open mid-race.
   verifies all 49 files as it copies them. An interrupted install never leaves a broken game.
 - **Your controller, or the keyboard.** Controllers work as an Xbox 360 pad, with hot-plugging
   and rumble support; with more than one connected, the one you last pressed is player 1. Every
-  keyboard control can be reassigned in the settings, and since v0.2.8 so can the controller's
-  button for each driving action.
+  key and every controller button can be changed in the settings, by what it does.
+- **Achievements (new).** The 15 of the Xbox 360 game, one for each Blacklist rival.
 - **A settings menu that pauses the game.** Open it with F1, Back + Start, or a three-finger
   tap. Every change applies at once, and *Quit Game* leaves the game from a controller too.
 - **Suspend and resume on iPhone and iPad.** Switch away and the game freezes; come back and it
@@ -139,7 +139,7 @@ belongs to its owners.</sub>
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][dl-windows]<br>`SpeedBreaker-0.2.10-windows-x64-beta.zip`; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Windows** (beta) | [Download][dl-windows]<br>`SpeedBreaker-0.2.11-windows-x64-beta.zip`; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
 | **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. On some other phones, the game may close at the start (see [Known issues](#known-issues)): [reports welcome](#reporting-a-bug). |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
@@ -331,7 +331,7 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
 Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
-Download [`SpeedBreaker-0.2.10-windows-x64-beta.zip`][dl-windows], right-click it, choose **Extract
+Download [`SpeedBreaker-0.2.11-windows-x64-beta.zip`][dl-windows], right-click it, choose **Extract
 All**, and double-click `SpeedBreaker.exe` in the extracted folder (not inside the zip).
 SpeedBreaker isn't signed, so Windows may say **"Windows protected your PC"**: click **More info**,
 then **Run anyway**. (Smart App Control, where it's on, offers no Run anyway.) The installer then
@@ -448,18 +448,32 @@ SpeedBreaker hands the game an Xbox 360 controller, so a race plays with the gam
 controls. Buttons are matched **by position**: on a PlayStation controller, Cross is A, Circle
 is B, Square is X and Triangle is Y.
 
-| Xbox 360 control | Controller | Keyboard |
-|---|---|---|
-| Left stick | Left stick | A / D or Left / Right steer; Up / Down push it up and down |
-| Right trigger | Right trigger | W |
-| Left trigger | Left trigger | S |
-| A / B / X / Y | Bottom / right / left / top face button | Space / Backspace / Left Shift / Left Ctrl |
-| LB / RB | Shoulder buttons | Q / E |
-| D-pad | D-pad | Arrow keys |
-| Start | Start / Menu / Options | Enter |
-| Back | Back / View / Create | Esc |
-| Right stick | Right stick | O / L up and down, K / ; left and right |
-| Stick clicks | Press a stick in | Z (left), C (right) |
+| Xbox 360 control | Controller |
+|---|---|
+| A / B / X / Y | Bottom / right / left / top face button |
+| LB / RB, the triggers, the sticks, the D-pad | The same ones |
+| Start | Start / Menu / Options |
+| Back | Back / View / Create |
+| Stick clicks | Press a stick in |
+
+The keyboard has its own keys for driving and for the menus:
+
+| Driving | Key | Menus | Key |
+|---|---|---|---|
+| Accelerate | W | Move, change | Arrow keys (left and right also A / D) |
+| Brake, reverse | S | Accept (A) | Space |
+| Steer | A / D or Left / Right | Back (B) | Backspace or Esc |
+| E-Brake | Space | Start, Help | Enter |
+| Nitrous | Backspace | X / Y | Left Shift / Left Ctrl |
+| Speedbreaker | Left Shift | LB / RB | Q / E |
+| Shift up / down | O / L | Previous / next tab, zoom out / in | S / W |
+| Change camera | E | Turn the car, move the map's cursor | O / L up and down, K / ; left and right |
+| Look back | Left Ctrl or Q | Next song | Z |
+| Reset car | Esc | | |
+| Pause | Enter | | |
+| Enter a shop, start an event | Up | | |
+| World Map / SMS / Blacklist | Left / Right / Down | | |
+| Next song / skip a scene | Z / Space | | |
 
 - One player: with more than one controller connected, the one you last pressed (a button, a
   trigger or a stick) is player 1, so a docked Steam Deck answers the pad in your hands. Drift and
@@ -476,21 +490,17 @@ is B, Square is X and Triangle is Y.
   settings. See **Wheel** under [Settings](#settings).
 - Because Back + Start opens the settings, the game sees Back a moment late: a tap arrives when
   you let go, a hold after a quarter of a second.
-- The game shifts gears with the right stick, so from the keyboard you shift with O and L.
-  Holding both keys of a pair centres the stick.
-- Every keyboard control can be reassigned: **Settings > Controls** (F1). Each control has two
-  keys: choose a row, Left or Right for its first or second key, press A or Enter, then the key
-  you want (Esc or B cancels). Y or Backspace clears a key, X or Delete puts the row's defaults
-  back, and *Reset page* restores this whole table. A key may drive several controls, as the
-  arrows do. There is no mouse control in game.
-- Since v0.2.8 the controller's buttons can be reassigned too: **Settings > Controls >
-  Controller**, under the keyboard's rows, has a row for each driving action. Press A on a row,
-  then the button you want for it: any button, a trigger, a stick click, a push of the right
-  stick or the D-pad. The action that had that button takes the row's old one. Start cancels, X
-  puts a row back, and *Reset to Default* puts them all back to the game's own controls. A change
-  applies at once, even in a race, and the game's own controls pictures, on the loading screens
-  and in Options > Controls, show your buttons. Steering stays on the left stick, the menus keep
-  A and B, and the keyboard and a steering wheel keep the game's own bindings.
+- **Settings > Controls** (F1) sets keys and buttons by what they do. Every action has a row,
+  first those for driving, then those for the menus, with two buttons for the controller and two
+  keys for the keyboard. Choose a place with the D-pad or the arrow keys, press A or Enter, then
+  the button or the key you want. Start keeps the old button, Shift+Esc the old key. X or 1 puts
+  the default back, Y or 2 clears a key or a second button, and *Reset page* restores them all. A
+  key may do several things; a button that another action has changes places with it. There is no
+  mouse control in game.
+- The controller's defaults follow the control type chosen in the game's own Options > Controls,
+  and so do the keys: Nitrous stays Nitrous on all ten types. A change applies at once, even in a
+  race, and the game's own controls pictures, on the loading screens and in Options > Controls,
+  show your buttons. A steering wheel keeps the game's own bindings.
 
 **To open the settings:**
 
@@ -552,7 +562,8 @@ then Yes, puts it back.
 | Shadow Edges | Auto / Smooth / Classic | Auto: Smooth everywhere except the Steam Deck. Smooth softens the stair steps along the edges of car, building and pole shadows; Classic keeps the edges as the Xbox 360 drew them. On the Steam Deck, Auto is Classic because the busiest city scenes would otherwise drop an occasional frame; you can still choose Smooth there. The change takes effect at once, without a restart. |
 | Sharper UI | On / Off | On. Above 1x Internal Resolution, the menus' and the HUD's text, icons and panels are enlarged with a sharper filter instead of a blur, so they look crisper on 1440p and 4K screens. Where the finished picture is then enlarged to the screen by an uneven factor (for example 1440p to 4K), the UI's pixels also take FSR 1's edge-aware upscale and skip the anti-aliasing pass. The art, layout and colors are the game's own; at 1x on a 16:9 screen it changes nothing. |
 | Movie Upscaling | Original / Sharper | Sharper: the game's 720p movies (the intro and the cutscenes) are enlarged with a sharper, edge-aware filter: FSR 1's upscale where the movie reaches the screen at 1x or below, the same filter as Sharper UI above 1x, and a Lanczos filter on iPhone and iPad at 1x or below. Original keeps the movies as before. |
-| Motion Blur | Original / Off | Original. Off removes the game's blur at speed and while boosting; nothing else changes. |
+| Motion Blur | Original / Off / Per-object | Original. Off removes the game's blur at speed and while boosting; nothing else changes. Per-object (experimental) blurs each thing along its own way across the picture, the cars included; it costs a slow graphics chip about a seventh of its frames. |
+| Shutter Speed | Short / Long | Short. For Per-object only: how long the blur's trails are. Short suits 60 fps, Long 30 fps. |
 
 **Game:** Language (English): French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish or
 Finnish switch the menus and the race text (European languages show km/h) the next time the game
@@ -566,6 +577,15 @@ loads with it off; that content is hidden again. **Catch Up** (100%): how much t
 100% is the game's own; 50% weakens it. It changes at once. `catch_up` in `settings.toml`'s
 `[game]` table; `NFSMW_CATCHUP` sets it for one run.
 
+**Achievements:** the Xbox 360 game's 15 achievements, one for each Blacklist rival. The game awards
+them itself, as on the console, when you take a rival's place. Their names, descriptions and
+pictures come from your own disc, in the game's language where the disc has it. Notifications (On)
+shows a note at the bottom of the screen, Notification Sound (On) plays a soft chime with it, and
+Show Achievements lists all 15. **Sync from Career** adds those for the rivals you've already beaten:
+load the career first, choose the row, and press it again to confirm; it works once. **Reset
+Achievements** clears the list and leaves your saves alone. The list is one for all careers, in
+`achievements.txt` in the data folder, and it stays on your device.
+
 **Audio:** Master Volume (100%), Mute (Off), Mute in Background (Off), which silences the
 game while its window isn't in front, and 7.1 Speakers (Off). The game's sound is 5.1, so on a
 7.1 speaker system one pair of surround speakers stays silent; with 7.1 Speakers on, the two
@@ -573,8 +593,9 @@ surround channels play on both the side and the rear pair, each a little quieter
 stays the same. It changes nothing on outputs that aren't 7.1, and the line under the setting
 says whether yours is.
 
-**Input:** Stick Deadzone (8%; raise it if the car steers by itself), Trigger Deadzone (2%), and
-Vibration (On).
+**Input:** Stick Deadzone (8%; raise it if the car steers by itself), Trigger Deadzone (2%),
+Vibration (On), Vibration Strength (100%, down to 10%: both motors at that share of what the game
+asks for) and Test Vibration, which rumbles the controller as a hard knock would, at that strength.
 
 **Wheel** (experimental; shown while a steering wheel is plugged in): Steering Wheel (On; Off
 lets a controller or the keyboard play while the wheel stays plugged in), Steering Range (360
@@ -582,23 +603,21 @@ degrees lock to lock, of a G29's 900), Invert Steering, Steering Deadzone (0%), 
 (1.00), Force Feedback (100%), Centering Force, and **Calibrate**, which teaches the game a wheel
 other than the G29: both ends of its turn, each pedal, then a button for each control.
 
-**Controls:** the keyboard keys for each Xbox 360 control, two per control, as in the table under
+**Controls:** two controller buttons and two keys for each action, as in the tables under
 [Controls](#controls). The keys are saved by name in `settings.toml`'s `[keys]` table (`w`,
-`left_shift`, `keypad_1`, or `none`; `runtime/user/key_names.h` lists them). Under them,
-**Controller** (since v0.2.8): the controller's button for each of the 15 driving actions
-(Accelerate, Brake / Reverse, E-Brake, Nitrous, Speedbreaker, the gears, the camera, Look Back,
-Reset Car, the shops and events, the World Map, SMS and the Blacklist), the game's own controls by
-default, and *Reset to Default*; saved in `settings.toml`'s `[controller]` table (see
-[Controls](#controls)).
+`left_shift`, `keypad_1`, or `none`; `runtime/user/key_names.h` lists them), the buttons in its
+`[controller]` table. Keys changed in an earlier version are carried over.
 
-**Fixes** (since v0.2.8): fifteen rows for bugs in the original game and for choices it never
+**Fixes** (since v0.2.8): sixteen rows for bugs in the original game and for choices it never
 offered. Each starts at what the original game does, so nothing changes until you change one. The
 bug fixes: Fix Timebug (the race clock drifts over a long session: after 5 hours of play it runs
 about 5 % fast), Fix Stuck Weather (weather a cutscene set and never cleared), Fix Busted Scenes
 (heat levels 2 and 3 play the busted scenes meant for them, not those of level 4 and up), Fix
 Leaderboard Refresh (the race leaderboard switches between names and gaps every 3.1 seconds at
 60 fps, as it does at 30), Fix Cop Spoiler Damage (Sgt. Cross's Corvette and the unmarked
-Corvettes show damage on their spoilers) and Fix Pursuit Crashes (two crashes during pursuits).
+Corvettes show damage on their spoilers), Fix Pursuit Crashes (two crashes during pursuits) and
+Fix Speed Camera Signs (two of the milestones' speed camera signs, one under a road and one above
+a tunnel, stand on the road).
 The choices: Intro Videos (which ones play at start), Subtitles (the story movies' subtitles:
 Auto, Force On or Force Off), Skip EA Trax™ In-Game (in a race, D-pad Up skips to the next song
 and the standings move to D-pad Down), Percent Complete in 1-Lap Races (the COMPLETE % meter of
@@ -606,7 +625,8 @@ Sprint races instead of LAP 1/1), Main Menu Quit (B on the main menu quits the g
 iPhone and iPad), Hide Xbox Live Entry, Hide ESRB Disclaimer (on the USA disc), Mirror in Chase
 Cams (Hidden takes the rear-view mirror out of the two chase cameras) and Tips on Loading Screens
 (Hidden shows neither a tip nor the gamepad layout while loading). Fix Timebug, Fix Cop Spoiler
-Damage, Intro Videos and Main Menu Quit take effect the next time the game starts.
+Damage, Fix Speed Camera Signs, Intro Videos and Main Menu Quit take effect the next time the game
+starts.
 
 **Advanced:** Asynchronous Shaders (On: an object is skipped for a frame or two while its shader
 compiles, instead of the game stuttering), Performance Overlay (Off: fps, frame times, and CPU
@@ -775,7 +795,7 @@ SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
    Mode, or in the Desktop app on a Steam Frame), the **SpeedBreaker** folder in the Files app on
    iPhone and iPad, your **Downloads** folder on Android (Files app > Downloads), or the data folder
    above when there is no Desktop. Its name says which version you were running, for example
-   `speedbreaker-bug-report-v0.2.10-<date>_<time>.zip`.
+   `speedbreaker-bug-report-v0.2.11-<date>_<time>.zip`.
 3. Open an [issue][issues], attach the zip, and say what you were doing, what you expected, what
    happened, and roughly how long into the session it happened.
 
@@ -814,7 +834,8 @@ pull requests are handled.
 - **Windows:** in [beta](#windows-beta) now; a full release once it has run on more PCs.
 - **Android:** in [beta](#android-beta) now.
 
-**One more thing… SpeedBreaker: Carbon, coming soon.** It's planned, not available yet.
+**SpeedBreaker Carbon** does the same for *Need for Speed: Carbon*:
+[github.com/SpeedBreakerProject/speedbreaker-carbon](https://github.com/SpeedBreakerProject/speedbreaker-carbon).
 
 There are no dates and no promises: it's ready when it's ready.
 
@@ -875,6 +896,8 @@ The supported executable is 3,936,256 bytes, with SHA-256
 
 #### 1. Dependencies
 
+- **Everywhere:** Python 3.9 or newer. The build uses it to turn the generated code into a faster
+  form. Without it the game works the same, but takes more processor time.
 - **Mac:** Xcode's command-line tools, and from Homebrew: `brew install llvm lld cmake ninja
   molten-vk`. The libraries the app bundles (SDL3, the Vulkan loader, glslang, SPIRV-Tools and
   FFmpeg's XMA decoder) are built from their own source releases by
@@ -1111,7 +1134,7 @@ SpeedBreaker is provided "as is", without warranty of any kind, as set out in th
 Public License.
 
 [releases]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest
-[dl-windows]: https://github.com/SpeedBreakerProject/speedbreaker/releases/download/v0.2.10-windows-beta.13/SpeedBreaker-0.2.10-windows-x64-beta.zip
+[dl-windows]: https://github.com/SpeedBreakerProject/speedbreaker/releases/download/v0.2.11-windows-beta.14/SpeedBreaker-0.2.11-windows-x64-beta.zip
 [dl-steamos-x86_64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-x86_64.tar.xz
 [dl-steamos-arm64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-arm64.tar.xz
 [dl-macos]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-macos.dmg

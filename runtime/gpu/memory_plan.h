@@ -384,26 +384,27 @@ namespace gpu::memplan
               "is off, turning it on (\"Above 4G Decoding\" and \"Re-Size BAR\" in the firmware) puts them in VRAM";
     }
 
-    // The upload ring. `guestType`: the memory type guest memory's copy went
-    // to (kNoType: imported), whose 512 MB count against the ring's heap.
-    inline Plan PlanRing(const Memory& m, uint32_t bits, uint32_t guestType, Place override = Place::kImport)
+    // The upload ring, `bytes` with what is kept behind it (still_store.h).
+    // `guestType`: the memory type guest memory's copy went to (kNoType:
+    // imported), whose 512 MB count against the ring's heap.
+    inline Plan PlanRing(const Memory& m, uint32_t bits, uint32_t guestType, Place override = Place::kImport, uint64_t bytes = kRingBytes)
     {
         Plan p;
         uint32_t vram = FindType(m, bits, Place::kVram, true);
         uint64_t also = guestType != kNoType && vram != kNoType && guestType < m.types.size() &&
             m.types[guestType].heap == m.types[vram].heap ? kGuestBytes : 0;
-        bool vramFits = Fits(m, vram, kRingBytes, also);
+        bool vramFits = Fits(m, vram, bytes, also);
         std::vector<Place> places = vramFits ? std::vector<Place>{ Place::kVram, Place::kCached, Place::kSystem }
                                              : std::vector<Place>{ Place::kCached, Place::kSystem, Place::kVram };
         if (override != Place::kImport)
             places.insert(places.begin(), override);
-        detail::Add(p, m, bits, places, true, kRingBytes, also);
+        detail::Add(p, m, bits, places, true, bytes, also);
         if (vram == kNoType)
             p.why = "no CPU-mapped VRAM";
         else if (vramFits)
             p.why = "CPU-mapped VRAM (" + detail::HeapText(m, vram) + ") holds it";
         else
-            p.why = "CPU-mapped VRAM (" + detail::HeapText(m, vram) + ") is too small for the 192 MB ring" +
+            p.why = "CPU-mapped VRAM (" + detail::HeapText(m, vram) + ") is too small for the " + Size(bytes) + " ring" +
                 (also ? " beside the copy" : "");
         if (override == Place::kVram)
             p.why += "; NFSMW_RING_MEMORY=vram";

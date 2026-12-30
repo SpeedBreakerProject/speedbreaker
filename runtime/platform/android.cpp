@@ -11,15 +11,23 @@
 #include <jni.h>
 
 #include <cerrno>
+#include <chrono>
 #include <climits>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 namespace platform::android
 {
@@ -295,6 +303,59 @@ namespace platform::android
     std::filesystem::path GameFolder()
     {
         return s_gameFolder;
+    }
+
+    std::string SystemLog(bool problemsOnly, size_t maxBytes)
+    {
+        int fds[2];
+        if (pipe2(fds, O_CLOEXEC) != 0)
+            return {};
+        std::string pid = std::format("--pid={}", getpid());
+        std::vector<const char*> args{ "logcat", "-d", "-v" };
+        if (problemsOnly)
+            args.insert(args.end(), { "tag", pid.c_str(), "SpeedBreaker:S", "*:W" });
+        else
+            args.insert(args.end(), { "threadtime", "SpeedBreaker:S", "*:V" });
+        args.push_back(nullptr);
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_adddup2(&actions, fds[1], 1);
+        posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+        pid_t child = -1;
+        int failed = posix_spawn(&child, "/system/bin/logcat", &actions, nullptr, const_cast<char* const*>(args.data()), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        close(fds[1]);
+        std::string text;
+        if (!failed)
+        {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            char buffer[16384];
+            while (true)
+            {
+                int left = int(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
+                pollfd ready{ fds[0], POLLIN, 0 };
+                int n = left > 0 ? poll(&ready, 1, left) : 0;
+                if (n < 0 && errno == EINTR)
+                    continue;
+                ssize_t got = n > 0 ? read(fds[0], buffer, sizeof(buffer)) : 0;
+                if (got < 0 && errno == EINTR)
+                    continue;
+                if (got <= 0)
+                    break;
+                text.append(buffer, size_t(got));
+                if (text.size() > 2 * maxBytes + sizeof(buffer))
+                    text.erase(0, text.size() - maxBytes);
+            }
+            kill(child, SIGKILL);  // done already, or out of time
+            while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
+        }
+        close(fds[0]);
+        if (text.size() > maxBytes)
+        {
+            size_t line = text.find('\n', text.size() - maxBytes);
+            text.erase(0, line == std::string::npos ? text.size() : line + 1);
+        }
+        return text;
     }
 
     bool SaveToDownloads(const std::string& name, const char* mimeType, const std::vector<uint8_t>& data, std::string& savedName,

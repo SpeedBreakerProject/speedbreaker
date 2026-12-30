@@ -14,6 +14,7 @@ SB_PAL_UK_ADDRESS(0x8206E47C, 0x8206E47C)  // .rdata referenced, delta +0x0, sam
 SB_PAL_UK_ADDRESS(0x82078AA8, 0x82078AA8)  // .rdata beside 0x82078ab8, delta +0x0, same bytes; game/language.h
 SB_PAL_UK_ADDRESS(0x82078AB0, 0x82078AB0)  // .rdata beside 0x82078ab8, delta +0x0, same bytes; game/language.h
 SB_PAL_UK_ADDRESS(0x82079AAC, 0x82079AAC)  // .rdata referenced, delta +0x0, same bytes; game/fixes.cpp
+SB_PAL_UK_ADDRESS(0x8211D510, 0x8211D510)  // in sub_8211D510 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
 SB_PAL_UK_ADDRESS(0x82134608, 0x82134608)  // outside .pdata, neighbour delta +0x0, exact; game/light_trails.cpp
 SB_PAL_UK_ADDRESS(0x82148818, 0x82148818)  // in sub_82148818 (exact), exact; game/language.cpp
 SB_PAL_UK_ADDRESS(0x8214B758, 0x8214B758)  // in sub_8214B758 (exact), exact; game/controller_remap.cpp
@@ -22,11 +23,12 @@ SB_PAL_UK_ADDRESS(0x82161000, 0x82161000)  // in sub_82161000 (reloc-equal), rel
 SB_PAL_UK_ADDRESS(0x82168028, 0x82168028)  // in sub_82168028 (reloc-equal), reloc-equal; game/hfr_diag.cpp
 SB_PAL_UK_ADDRESS(0x821B82E8, 0x821B82E8)  // in sub_821B82E8 (exact), exact; game/language.h
 SB_PAL_UK_ADDRESS(0x821B8628, 0x821B8628)  // in sub_821B8628 (reloc-equal), exact; game/language.h
+SB_PAL_UK_ADDRESS(0x821C6EB8, 0x821C6EB8)  // between neighbours of the same delta (+0x0), reloc-equal in the Spanish build; game/speech_record.cpp
 SB_PAL_UK_ADDRESS(0x82202968, 0x82202968)  // in sub_82202968 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82203438, 0x82203438)  // in sub_82203438 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x8221F118, 0x8221F118)  // in sub_8221F118 (reloc-equal), reloc-equal; game/mods.cpp
 SB_PAL_UK_ADDRESS(0x822206C0, 0x822206C0)  // in sub_822206C0 (reloc-equal), reloc-equal; game/hfr_diag.cpp
-SB_PAL_UK_ADDRESS(0x82223220, 0x82223220)  // in sub_82223220 (reloc-equal), reloc-equal; game/hfr_diag.cpp
+SB_PAL_UK_ADDRESS(0x82223220, 0x82223220)  // in sub_82223220 (reloc-equal), reloc-equal; game/eye_adaptation.cpp
 SB_PAL_UK_ADDRESS(0x82223308, 0x82223308)  // outside .pdata, neighbour delta +0x0, exact; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x822234F0, 0x822234F0)  // in sub_822234F0 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x822251C8, 0x822251C8)  // in sub_822251C8 (reloc-equal), reloc-equal; game/glare.cpp
@@ -39,6 +41,7 @@ SB_PAL_UK_ADDRESS(0x82234A68, 0x82234A68)  // in sub_82234A68 (exact), exact; ga
 SB_PAL_UK_ADDRESS(0x82237498, 0x82237498)  // in sub_82237498 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x8223F708, 0x8223F708)  // in sub_8223F708 (reloc-equal), reloc-equal; game/controller_remap.cpp
 SB_PAL_UK_ADDRESS(0x8223FC18, 0x8223FC18)  // outside .pdata, neighbour delta +0x0, exact; game/controller_remap.cpp
+SB_PAL_UK_ADDRESS(0x82251B20, 0x82251B20)  // between neighbours of the same delta (+0x0), reloc-equal in the Spanish build; game/map_police.cpp
 SB_PAL_UK_ADDRESS(0x8225340C, 0x8225340C)  // in sub_82253248 (reloc-equal), exact; game/map_cursor.h
 SB_PAL_UK_ADDRESS(0x822534F0, 0x822534F0)  // in sub_822534F0 (reloc-equal), exact; game/map_cursor.cpp
 SB_PAL_UK_ADDRESS(0x8227FD58, 0x8227FD80)  // in sub_8227FD58 (reloc-equal), exact; game/mods.cpp
@@ -50,12 +53,20 @@ SB_PAL_UK_ADDRESS(0x82282F00, 0x82282F28)  // in sub_82282E80 (reloc-equal), exa
 SB_PAL_UK_ADDRESS(0x82282F18, 0x82282F40)  // in sub_82282F18 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82282FAC, 0x82282FD4)  // in sub_82282F18 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82282FD0, 0x82282FF8)  // in sub_82282F18 (reloc-equal), exact; game/fixes.cpp
+SB_PAL_UK_ADDRESS(0x82284040, 0x82284068)  // in sub_82284040 (reloc-equal), exact; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
+SB_PAL_UK_ADDRESS(0x822840D0, 0x822840F8)  // in sub_822840D0 (reloc-equal), exact; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82284698, 0x822846C0)  // in sub_82284698 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82284800, 0x82284828)  // in sub_82284800 (reloc-equal), exact; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82284910, 0x82284938)  // in sub_82284910 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82285B90, 0x82285BB8)  // outside .pdata, neighbour delta +0x18, exact; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82285D50, 0x82285D78)  // in sub_82285D50 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
 SB_PAL_UK_ADDRESS(0x822862A0, 0x822862C8)  // in sub_822862A0 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x8229AD70, 0x8229AD98)  // between neighbours of the same delta (+0x28), reloc-equal in the Spanish build; game/mini_map.cpp
 SB_PAL_UK_ADDRESS(0x822A6BF0, 0x822A6C18)  // in sub_822A6BF0 (reloc-equal), reloc-equal; game/mods.cpp
 SB_PAL_UK_ADDRESS(0x822A9798, 0x822A97C0)  // in sub_822A9798 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x822AA780, 0x822AA7A8)  // in sub_822AA780 (exact), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x822AA818, 0x822AA840)  // in sub_822AA818 (exact), exact; game/fixes.cpp
+SB_PAL_UK_ADDRESS(0x822B1B58, 0x822B1B80)  // in sub_822B1B58 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +16 from the UK piece)
 SB_PAL_UK_ADDRESS(0x822B8458, 0x822B8490)  // in sub_822B8458 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x822B8988, 0x822B89A0)  // in sub_822B8988 (reloc-equal), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x822B9980, 0x822B9998)  // in sub_822B9980 (exact), exact; game/fixes.cpp
@@ -78,12 +89,16 @@ SB_PAL_UK_ADDRESS(0x822E4958, 0x822E4970)  // in sub_822E4958 (reloc-equal), exa
 SB_PAL_UK_ADDRESS(0x822E49A8, 0x822E49C0)  // in sub_822E49A8 (reloc-equal), exact; game/quick_race_cops.cpp
 SB_PAL_UK_ADDRESS(0x822E49F0, 0x822E4A08)  // outside .pdata, neighbour delta +0x18, exact; game/quick_race_cops.cpp
 SB_PAL_UK_ADDRESS(0x822E4A00, 0x822E4A18)  // outside .pdata, neighbour delta +0x18, exact; game/quick_race_cops.cpp
+SB_PAL_UK_ADDRESS(0x823492F0, 0x823492D8)  // in sub_823492F0 (exact), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x8239D8F0, 0x8239D8D8)  // in sub_8239D8F0 (reloc-equal), reloc-equal; game/controller_remap.cpp
 SB_PAL_UK_ADDRESS(0x8239DB08, 0x8239DAF0)  // in sub_8239DB08 (reloc-equal), reloc-equal; game/controller_remap.cpp
+SB_PAL_UK_ADDRESS(0x823A0288, 0x823A0270)  // in sub_823A0288 (reloc-equal), reloc-equal; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x823AFC68, 0x823AFDF0)  // in sub_823AFC68 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x823B48E0, 0x823B4A68)  // in sub_823B4740 (reloc-equal), exact; game/language.h
+SB_PAL_UK_ADDRESS(0x823B5300, 0x823B5488)  // in sub_823B5300 (reloc-equal), exact; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x823BCA60, 0x823BCBF0)  // in sub_823BCA60 (exact), exact; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x8243B0B0, 0x8243B240)  // outside .pdata, neighbour delta +0x190, exact; game/hfr_diag.cpp
+SB_PAL_UK_ADDRESS(0x8243E1F0, 0x8243E380)  // in sub_8243E1F0 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x8243EAC0, 0x8243EC50)  // in sub_8243EAC0 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x8243F1D8, 0x8243F368)  // in sub_8243F1D8 (reloc-equal), reloc-equal; game/mods.cpp
 SB_PAL_UK_ADDRESS(0x82441050, 0x824411E0)  // in sub_82441050 (reloc-equal), exact; game/hfr_diag.cpp
@@ -98,11 +113,25 @@ SB_PAL_UK_ADDRESS(0x82444178, 0x82444308)  // in sub_82444178 (reloc-equal), rel
 SB_PAL_UK_ADDRESS(0x82444520, 0x824446B0)  // in sub_82444520 (reloc-equal), reloc-equal; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x824454F8, 0x82445688)  // in sub_824454F8 (reloc-equal), reloc-equal; kernel/imports_sync.cpp
 SB_PAL_UK_ADDRESS(0x824457B0, 0x82445940)  // outside .pdata, neighbour delta +0x190, exact; game/cover_callers.cpp
+SB_PAL_UK_ADDRESS(0x824525C8, 0x82452758)  // in sub_824525C8 (exact), exact; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82452700, 0x82452890)  // in sub_82452700 (reloc-equal), reloc-equal; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x82454DC8, 0x82454F58)  // in sub_82454DC8 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82456030, 0x824561C0)  // in sub_82456030 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x82489E60, 0x82489FF0)  // in sub_82489E28 (the Spanish address + 0x28, as both neighbours: +0x190), exact in the Spanish build; game/speech_record.h
+SB_PAL_UK_ADDRESS(0x824D9680, 0x824D9810)  // in sub_824D9680 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824D9860, 0x824D99F0)  // in sub_824D9860 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824D9908, 0x824D9A98)  // in sub_824D9908 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x824E6220, 0x824E6400)  // in sub_824E6220 (reloc-equal), reloc-equal; game/hfr_diag.cpp
 SB_PAL_UK_ADDRESS(0x824E63D4, 0x824E65B4)  // in sub_824E6220 (reloc-equal), exact; game/light_trails.h
 SB_PAL_UK_ADDRESS(0x824E9C38, 0x824E9E18)  // in sub_824E9C38 (reloc-equal), reloc-equal; game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x824EB188, 0x824EB368)  // INFERRED from neighbours in this table (delta +0x1e0); game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x824EB340, 0x824EB520)  // INFERRED from neighbours in this table (delta +0x1e0); game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x824F91F0, 0x824F93D0)  // in sub_824F91F0 (reloc-equal), reloc-equal; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824F92C8, 0x824F94A8)  // in sub_824F92C8 (reloc-equal), reloc-equal; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824F9438, 0x824F9618)  // in sub_824F9438 (reloc-equal), exact; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824F9540, 0x824F9720)  // in sub_824F9540 (reloc-equal), exact; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824F9888, 0x824F9A68)  // in sub_824F9888 (reloc-equal), reloc-equal; game/hfr.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
+SB_PAL_UK_ADDRESS(0x824F9970, 0x824F9B50)  // in sub_824F9970 (reloc-equal), reloc-equal; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +40 from the UK piece)
 SB_PAL_UK_ADDRESS(0x825616E8, 0x82561928)  // in sub_825616E8 (exact), exact; game/quick_race_cops.cpp
 SB_PAL_UK_ADDRESS(0x825617E8, 0x82561A28)  // in sub_825617E8 (reloc-equal), exact; game/quick_race_cops.cpp
 SB_PAL_UK_ADDRESS(0x825618B8, 0x82561AF8)  // in sub_825618B8 (reloc-equal), exact; game/quick_race_cops.cpp
@@ -111,8 +140,10 @@ SB_PAL_UK_ADDRESS(0x825621A8, 0x825623E8)  // in sub_825621A8 (reloc-equal), exa
 SB_PAL_UK_ADDRESS(0x82562620, 0x82562860)  // in sub_82562620 (reloc-equal), exact; game/quick_race_cops.cpp
 SB_PAL_UK_ADDRESS(0x825629B8, 0x82562BF8)  // in sub_825629B8 (reloc-equal), exact; game/quick_race_cops.cpp
 SB_PAL_UK_ADDRESS(0x82562C48, 0x82562E88)  // in sub_82562C48 (reloc-equal), exact; game/quick_race_cops.cpp
-SB_PAL_UK_ADDRESS(0x82593A58, 0x82593C98)  // in sub_82593A58 (exact), exact; debug/timeline.cpp
+SB_PAL_UK_ADDRESS(0x8258D770, 0x8258D9B0)  // in sub_8258D770 (reloc-equal), exact; game/buffer_stamps.cpp
+SB_PAL_UK_ADDRESS(0x8258D868, 0x8258DAA8)  // in sub_8258D868 (exact), exact; game/buffer_stamps.cpp
 SB_PAL_UK_ADDRESS(0x82596A20, 0x82596C60)  // in sub_82596A20 (exact), exact; gpu/command_processor.cpp
+SB_PAL_UK_ADDRESS(0x82597070, 0x825972B0)  // in sub_82597070 (exact), exact; game/hfr.cpp; INFERRED from pal-es layout (delta +72 from the UK piece)
 SB_PAL_UK_ADDRESS(0x82597498, 0x825976D8)  // in sub_82597498 (exact), exact; debug/timeline.cpp
 SB_PAL_UK_ADDRESS(0x82597FF0, 0x82598230)  // in sub_82597FF0 (reloc-equal), exact; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x825985A0, 0x825987E0)  // in sub_825985A0 (exact), exact; game/movie_pacing.cpp
@@ -122,6 +153,7 @@ SB_PAL_UK_ADDRESS(0x825A5B20, 0x825A5D60)  // in sub_825A5B20 (reloc-equal), exa
 SB_PAL_UK_ADDRESS(0x825CFEB0, 0x825D00F0)  // outside .pdata, neighbour delta +0x240, exact; apu/ea_cpu_budget.h
 SB_PAL_UK_ADDRESS(0x825D04B8, 0x825D06F8)  // in sub_825D04B8 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_UK_ADDRESS(0x825E3C30, 0x825E3E70)  // in sub_825E3C30 (exact), exact; apu/ea_cpu_budget.h, apu/ea_mixer.cpp, apu/ea_mixer.h
+SB_PAL_UK_ADDRESS(0x825E4160, 0x825E43A0)  // outside .pdata, neighbour delta +0x240, reloc-equal; apu/ea_mixer.cpp
 SB_PAL_UK_ADDRESS(0x82601528, 0x82601768)  // in sub_82601528 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_UK_ADDRESS(0x826016B8, 0x826018F8)  // in sub_826016B8 (reloc-equal), exact; apu/ea_cpu_budget.h
 SB_PAL_UK_ADDRESS(0x82601788, 0x826019C8)  // in sub_82601788 (exact), exact; apu/ea_cpu_budget.cpp, apu/ea_cpu_budget.h
@@ -132,23 +164,30 @@ SB_PAL_UK_ADDRESS(0x8262BE68, 0x8262C0A8)  // between neighbours of the same del
 SB_PAL_UK_ADDRESS(0x8262D790, 0x8262D9D0)  // outside .pdata, neighbour delta +0x240, exact; kernel/imports_sync.cpp
 SB_PAL_UK_ADDRESS(0x8262DC20, 0x8262DE60)  // in sub_8262DC20 (exact), exact; kernel/imports_sync.cpp
 SB_PAL_UK_ADDRESS(0x826B87F8, 0x826B8A38)  // in sub_826B87F8 (exact), exact; game/fixes.cpp
+SB_PAL_UK_ADDRESS(0x826BE420, 0x826BE660)  // outside .pdata, between neighbours of the same delta (+0x240); game/memory_fill.cpp
 SB_PAL_UK_ADDRESS(0x826E8CF8, 0x826E8F38)  // in sub_826E8CF8 (reloc-equal), exact; game/movie_pacing.cpp
+SB_PAL_UK_ADDRESS(0x82852FF8, 0x82853238)  // in sub_82852FF8 (exact), exact; apu/ea_mixer.cpp
+SB_PAL_UK_ADDRESS(0x828F4FFF, 0x828F4FFF)  // .data (same layout), same bytes; game/eye_adaptation.h
 SB_PAL_UK_ADDRESS(0x828F9E88, 0x828F9E88)  // .data (same layout), same bytes; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x828FBB50, 0x828FBB50)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x828FD86C, 0x828FD86C)  // .data (same layout), same bytes; game/hfr_diag.cpp
 SB_PAL_UK_ADDRESS(0x828FFBB0, 0x828FFBB0)  // .data (same layout), same bytes; game/controller_remap.cpp
 SB_PAL_UK_ADDRESS(0x82900CCC, 0x82900CCC)  // .data (same layout), same bytes; game/fixes.cpp
-SB_PAL_UK_ADDRESS(0x82908AB8, 0x82908AB8)  // .data (same layout), same bytes; game/hfr.cpp, game/hfr_diag.cpp
-SB_PAL_UK_ADDRESS(0x82908ABC, 0x82908ABC)  // .data (same layout), same bytes; game/hfr_diag.cpp
+SB_PAL_UK_ADDRESS(0x82908AB8, 0x82908AB8)  // .data (same layout), same bytes; game/eye_adaptation.h, game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x82908ABC, 0x82908ABC)  // .data (same layout), same bytes; game/eye_adaptation.h
 SB_PAL_UK_ADDRESS(0x82909650, 0x82909650)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82909654, 0x82909654)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82909658, 0x82909658)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x8290965C, 0x8290965C)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82909730, 0x82909730)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82909770, 0x82909770)  // .data (same layout), same bytes; game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x8297CDA0, 0x8297CDA0)  // .data (same layout), same bytes; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
+SB_PAL_UK_ADDRESS(0x829AFA60, 0x829AFA60)  // .data (same layout), same bytes; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
+SB_PAL_UK_ADDRESS(0x829AFA64, 0x829AFA64)  // .data (same layout), same bytes; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
 SB_PAL_UK_ADDRESS(0x82A153B8, 0x82A153B8)  // .data (same layout), same bytes; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82A2C480, 0x82A2C480)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82A2C518, 0x82A2C518)  // .data (same layout), same bytes; game/controller_remap.cpp
+SB_PAL_UK_ADDRESS(0x82A2C5CC, 0x82A2C5CC)  // .data (same layout), same bytes; game/hfr.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
 SB_PAL_UK_ADDRESS(0x82A2C684, 0x82A2C684)  // .data (same layout), same bytes; game/controller_remap.cpp, game/fixes.cpp, game/quick_race_cops.h, game/split_screen.h
 SB_PAL_UK_ADDRESS(0x82A2CB18, 0x82A2CB18)  // .data (same layout), same bytes; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82A2CB6C, 0x82A2CB6C)  // .data (same layout), same bytes; game/hfr.cpp, game/hfr_diag.cpp, hid/input.cpp
@@ -156,6 +195,9 @@ SB_PAL_UK_ADDRESS(0x82A2CC08, 0x82A2CC08)  // .data (same layout), same bytes; g
 SB_PAL_UK_ADDRESS(0x82A2CE00, 0x82A2CE00)  // .data (same layout), same bytes; game/fixes.cpp
 SB_PAL_UK_ADDRESS(0x82A2CE06, 0x82A2CE06)  // .data (same layout), same bytes; game/black_edition.h
 SB_PAL_UK_ADDRESS(0x82A2CF40, 0x82A2CF40)  // .data (same layout), same bytes; game/hfr.cpp
+SB_PAL_UK_ADDRESS(0x82A2CF60, 0x82A2CF60)  // .data (same layout), same bytes; game/hfr.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82A2CFB5, 0x82A2CFB5)  // .data (same layout), same bytes; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
+SB_PAL_UK_ADDRESS(0x82A2D14C, 0x82A2D14C)  // .data (same layout), same bytes; game/skeletal_motion.cpp; INFERRED from pal-es layout (delta +0 from the UK piece)
 SB_PAL_UK_ADDRESS(0x82A2D190, 0x82A2D190)  // .data (same layout), same bytes; game/front_end_matrix.h
 SB_PAL_UK_ADDRESS(0x82A2D5E0, 0x82A2D5E0)  // .data (same layout), same bytes; game/hfr.cpp
 SB_PAL_UK_ADDRESS(0x82A2D848, 0x82A2D848)  // .data (same layout), same bytes; game/fixes.cpp

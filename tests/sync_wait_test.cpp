@@ -10,9 +10,12 @@
 //     out (counted missed), the give-up bound, and no completion lost in 2,000 store/complete rounds;
 //   - HandOverMet: the game's own tests on its big-endian flag (the worker waits while 0, the main thread while 1);
 //   - kernel/imports_sync.cpp, read as text: the game's three waits for a file request wait here before their own code,
-//     and its signal wakes them (without either, a race can freeze as it loads: about one in 2,500 did).
+//     and its signal wakes them (without either, a race can freeze as it loads: about one in 2,500 did);
+//   - gpu/command_processor.cpp, read as text: both kinds of the GPU's interrupts wake the waits on memory their handlers
+//     write (the vblank's alone left a late picture's wait asleep until the next vblank: menus at 42.6 instead of 44.7
+//     fps on an Intel laptop, single pictures 35 instead of 26 ms).
 // From the repo root:
-//   clang++ -std=c++20 -O2 -Iruntime tests/sync_wait_test.cpp -o build/sync_wait_test && build/sync_wait_test runtime/kernel/imports_sync.cpp
+//   clang++ -std=c++20 -O2 -Iruntime tests/sync_wait_test.cpp -o build/sync_wait_test && build/sync_wait_test runtime/kernel/imports_sync.cpp runtime/gpu/command_processor.cpp
 #include <cpu/sync_wait.h>
 
 #include <atomic>
@@ -289,6 +292,36 @@ static void FileRequests(const char* path)
         "WaitForRequest: until the status at +4 isn't 0");
 }
 
+// What is wrong with the command processor's text: "" if every interrupt's handler wakes the waits on what it writes.
+static std::string InterruptsWrong(const std::string& s)
+{
+    auto count = [&](const char* what) { size_t n = 0; for (size_t at = 0; (at = s.find(what, at)) != std::string::npos; at++) n++; return n; };
+    if (count("DispatchInterrupt(") != 3)
+        return "an interrupt raised somewhere new, or not at all";
+    const size_t picture = s.find("DispatchInterrupt(*guest, 1, n);"), vblank = s.find("DispatchInterrupt(thread.ppcContext, 0, 2);");
+    if (picture == std::string::npos || s.substr(picture, 80).find("NoteInterruptRan();") == std::string::npos)
+        return "the interrupt a finished picture raises";
+    if (vblank == std::string::npos || s.substr(vblank, 600).find("NoteInterruptRan();") == std::string::npos)
+        return "the vblank's interrupt";
+    const size_t seen = s.find("uint64_t interruptRun = vblankSync ? s_interruptRuns.Count() : 0;"), look = s.find("LoadSwapped(poll) : s_regs[poll % REGISTER_COUNT];", seen);
+    const size_t wait = s.find("s_interruptRuns.WaitFor(interruptRun, kVblankBlock);", look);
+    return seen == std::string::npos || look == std::string::npos || wait == std::string::npos ? "the wait must take the count before it looks" : "";
+}
+
+static void Interrupts(const char* path)
+{
+    std::ifstream in(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.size() > 10000, "can't read %s", path);
+    const std::string wrong = InterruptsWrong(text);
+    CHECK(wrong.empty(), "%s: %s", path, wrong.c_str());
+    // As it was: only the vblank's.
+    std::string was = text;
+    if (const size_t at = was.find("NoteInterruptRan();", was.find("DispatchInterrupt(*guest, 1, n);")); at != std::string::npos)
+        was.erase(at, std::string("NoteInterruptRan();").size());
+    CHECK(!InterruptsWrong(was).empty(), "a finished picture's interrupt that wakes nobody isn't noticed");
+}
+
 int main(int argc, char** argv)
 {
 #ifdef _WIN32
@@ -305,6 +338,8 @@ int main(int argc, char** argv)
     HandOver();
     if (argc > 1)
         FileRequests(argv[1]);
+    if (argc > 2)
+        Interrupts(argv[2]);
 #ifdef _WIN32
     timeEndPeriod(1);
 #endif

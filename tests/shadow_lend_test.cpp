@@ -121,20 +121,17 @@ static void TestSwizzle()
 }
 
 // A scaled map's resolve, deferred with its guest memory owed: only where the
-// deferral is on and every texel is sampled in place; below 1x unless
-// NFSMW_SHADOW_DEFER_SCALED says otherwise.
+// deferral is on and every texel is sampled in place, unless
+// NFSMW_SHADOW_DEFER_SCALED=0.
 static void TestScaledGuestOnly()
 {
-    CHECK(ScaledGuestOnly(true, true, true, -1), "below 1x: deferred");
-    CHECK(!ScaledGuestOnly(true, true, false, -1), "above 1x: as before");
-    CHECK(ScaledGuestOnly(true, true, false, 1) && ScaledGuestOnly(true, true, true, 1), "=1: at every scale");
-    CHECK(!ScaledGuestOnly(true, true, true, 0) && !ScaledGuestOnly(true, true, false, 0), "=0: at none");
+    CHECK(ScaledGuestOnly(true, true, -1) && ScaledGuestOnly(true, true, 1), "deferred");
+    CHECK(!ScaledGuestOnly(true, true, 0), "=0: never");
     for (const int setting : { -1, 0, 1 })
-        for (const bool below : { false, true })
-        {
-            CHECK(!ScaledGuestOnly(false, true, below, setting), "deferral off (a GPU that can't sample depth, NFSMW_SHADOW_DEFER=0)");
-            CHECK(!ScaledGuestOnly(true, false, below, setting), "not sampled in place: its texture needs the resolve");
-        }
+    {
+        CHECK(!ScaledGuestOnly(false, true, setting), "deferral off (a GPU that can't sample depth, NFSMW_SHADOW_DEFER=0)");
+        CHECK(!ScaledGuestOnly(true, false, setting), "not sampled in place: its texture needs the resolve");
+    }
 }
 
 // ---- The model ------------------------------------------------------------
@@ -293,7 +290,7 @@ struct Model
         cpuHalf[m] = -1;
         if (scaled)
         {
-            if (ScaledGuestOnly(deferOn, true, true, -1))
+            if (ScaledGuestOnly(deferOn, true, -1))
             {
                 if (!forgetOwed)
                     lends.push_back({ img, m, false, true, false });
@@ -521,8 +518,10 @@ static void TestRenderer(const char* path)
         return text.find(line);
     };
     // Which maps, and what else isn't written then.
-    once("put off by the map's own scale", "gpu::shadow_lend::ScaledGuestOnly(ShadowDeferOn() && !s_shadowVerify, directShadowResolve && wholeBlocks,\n"
-        "                        source->scale.BelowOne(), s_shadowDeferScaled);");
+    once("a scaled map put off", "gpu::shadow_lend::ScaledGuestOnly(ShadowDeferOn(true) && !s_shadowVerify, directShadowResolve && wholeBlocks,\n"
+        "                        s_shadowDeferScaled);");
+    once("on every device, unless set by hand", "const int on = scaled && !byHand ? 1 : s_shadowDefer;");
+    once("a 1x map by the device's default", "if (fused && ShadowDeferOn())");
     once("no scaled memory for it", "const bool shadowFallbackWanted = directShadowResolve && !deferScaled && !s_renderScale.IsOne();");
     once("recorded as owed", "bool defer = deferScaled;");
     once("owed until it runs", "bool guestOwed = true;");
@@ -536,13 +535,16 @@ static void TestRenderer(const char* path)
     // A CPU store after the resolve: its pages are watched from there on
     // (nothing else does it: no texture was loaded from them, no GPU write
     // guards them), and it wins.
-    const size_t written = once("the resolve's place among the writes", "uint64_t written = writewatch::MarkWritten(rangeBase, rangeBytes, writewatch::Writer::kResolve, rc.destBase);"),
+    // (Put off, no byte has changed: the copy of guest memory on a graphics card
+    // stays current, or 10 MB a map would be copied each frame for nothing.)
+    const size_t written = once("the resolve's place among the writes", "uint64_t written = (defer && !s_shadowVerify ? writewatch::MarkPutOff : writewatch::MarkWritten)(rangeBase, rangeBytes,\n"
+                                                                         "                        writewatch::Writer::kResolve, rc.destBase);"),
         watched = once("a put-off map's memory is watched", "if (scaledWrite || deferScaled)\n                        writewatch::Watch(rangeBase, rangeBytes);");
     CHECK(written < watched, "watched before the resolve's own write");
     once("the store wins", "if (guest && writewatch::WrittenSince(L.rangeBase, L.rangeBytes, L.written))");
     once("the memory isn't the GPU's before it is written", "if (!defer || s_shadowVerify)\n                    {\n                        GuardGpu(rangeBase, rangeBytes, true, \"resolve\");");
     // The owed part, as the resolve would have run it at that scale.
-    once("its scale's pipeline", "vkCmdBindPipeline(s_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ResolvePipeline(false, L.scale));");
+    once("its scale's pipeline", "const ResolveForm form = ResolveFormFor(false, L.scale, rc);");
     once("all of its constants", "L.scale.IsOne() ? s_resolvePush : uint32_t(sizeof(ResolveConstants)), &rc);");
     // A new scale: no map is sampled at the old one.
     once("a new shadow resolution", "s_shadowScale = WantedShadowScale(setting);\n            s_shadowTargetsByResolve.clear();");

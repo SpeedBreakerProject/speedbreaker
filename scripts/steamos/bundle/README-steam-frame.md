@@ -45,9 +45,10 @@ installed game are kept (they're elsewhere, below), so no disc image is
 needed. Over v0.1.0, which kept the program at the top of this folder, the
 first start removes that old copy. It also deletes the libraries in `lib/`
 that the newer release doesn't have (`SHA256SUMS` lists what it has), and
-nothing else. Settings menu > Advanced > **Check for Updates** says whether a
-newer one is out, with a QR code of the download page for your phone. Nothing
-is checked online unless you press Check for Updates.
+nothing else. The game says when a newer one is out, once as it starts, with
+a QR code of the download page for your phone: Settings > Advanced > **Check
+for Updates at Startup** turns that off, and **Check for Updates** asks by
+hand. Only the question goes out.
 
 ## 3. Add it to Steam
 

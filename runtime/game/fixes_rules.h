@@ -10,6 +10,49 @@
 
 namespace fixes::rules
 {
+    // Fix Timebug: one of the game's float clocks, counted in double. `now`
+    // is what the game has just made of it, its last value plus `step` in
+    // float; the answer is what it should read instead. Not our last value
+    // plus the step: the game set the clock (a world's start), count on from
+    // there.
+    struct ExactClock
+    {
+        double exact = 0.0;
+        float written = 0.0f;
+
+        float Stepped(float now, double step)
+        {
+            exact = now == written + float(step) ? exact + step : double(now);
+            written = float(exact);
+            return written;
+        }
+    };
+
+    // Fix Speed Camera Signs: two of the 39 signs over the milestones' speed
+    // cameras hang where nobody sees them, by the game's own data. x, y and
+    // was are the sign's place in its record (y is the world's -x), road the
+    // height the game's own ground query finds there (the only one), plus the
+    // 0.1 m the signs beside them stand above theirs. Anything else stays.
+    struct LostSign
+    {
+        float x, y, was, road;
+    };
+    constexpr uint32_t kSpeedCameraSign = 13;  // the record's type
+    constexpr LostSign kLostSigns[] = {
+        { 1890.6f, 1913.6f, 142.4f, 149.7f },  // Blacklist 7: 7 m under the street by Diggy's Donuts
+        { 3635.9f, 703.2f, -2.3f, -10.8f },    // Blacklist 8: 9 m over the road, above a tunnel's ceiling
+    };
+
+    constexpr float SignHeight(uint32_t type, float x, float y, float height)
+    {
+        const auto within = [](float a, float b) { return a - b < 0.5f && b - a < 0.5f; };
+        if (type == kSpeedCameraSign)
+            for (const LostSign& s : kLostSigns)
+                if (within(x, s.x) && within(y, s.y) && within(height, s.was))
+                    return s.road;
+        return height;
+    }
+
     // Mirror in Chase Cams: the player's camera setting is 0 (bumper), 1
     // (hood), 2 or 3 (the two chase cameras). Hidden takes the rear-view
     // mirror out of the chase cameras only.

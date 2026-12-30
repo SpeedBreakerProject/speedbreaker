@@ -16,8 +16,9 @@ Without the images (the default; no game data needed):
   - every hook is an SB_HOOK (a plain PPC_FUNC(sub_...) override would leave
     the PAL code unhooked) and every SB_ORIGINAL names a hooked function;
   - every code or .rdata constant the runtime's .cpp files use is used through
-    region::Addr (its PAL address can differ; .data, .bss and addresses outside
-    the image are the same in both, which the table records);
+    region::Addr or in SB_CALLER_REGISTER (its PAL address can differ; .data,
+    .bss and addresses outside the image are the same in both, which the table
+    records);
   - no address is in one of the 19 functions the PAL build changed;
   - config/<region>/ is config/ translated: the same settings and hooks, only
     their addresses moved (a hook added to config/nfsmw.toml since the region's
@@ -174,7 +175,8 @@ def main():
                         if re.search(r'\b' + name + r'\b', l) and not re.search(r'\b' + name + r'\s*=\s*0x', l)]
                 if uses and not any(re.search(r'region::Addr\((?:[\w:]*::)?' + name + r'\)', l) for _, l in uses):
                     fails.append(f'{ref}: {name} ({how}) is used in {uses[0][0].relative_to(rt)} without region::Addr')
-            elif not re.search(r'region::Addr\(0x' + f'{addr:08X}', line, re.I):
+            # (SB_CALLER_REGISTER's address is translated by scripts/local_registers.py when the region's code is built.)
+            elif not re.search(r'(?:region::Addr|\bSB_CALLER_REGISTER)\(0x' + f'{addr:08X}', line, re.I):
                 fails.append(f'{ref}: {addr:#010x} ({how}) used without region::Addr')
 
     if len(args) == 4 and region == 'pal-uk' and args[1] == '-':

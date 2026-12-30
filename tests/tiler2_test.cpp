@@ -260,7 +260,7 @@ int main(int argc, char** argv)
         CHECK(renderer.find("#include \"tiler2.h\"") != std::string::npos, "renderer.cpp includes it");
         // The idle loop's submit is held only where SubmitIfDue's age rule
         // would have sent it, and the ring's fill is its only other use.
-        CHECK(renderer.find("gpu::tiler2::HoldsDue(") != std::string::npos && renderer.find("if (offset + size > s_ringSlotFill)") != std::string::npos,
+        CHECK(renderer.find("gpu::tiler2::HoldsDue(") != std::string::npos && renderer.find("const bool full = offset + size > s_ringSlotFill;") != std::string::npos,
             "the two uses");
     }
     else

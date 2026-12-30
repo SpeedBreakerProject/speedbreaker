@@ -9,6 +9,7 @@
 // NFSMW_LIGHT_TRAILS=0 leaves the ring as the game writes it (an A/B switch:
 // trails half the 360's length at 60 fps).
 #include <stdafx.h>
+#include <cpu/caller_register.h>
 #include <region/region.h>
 #include "light_trails.h"
 #include "frame_time.h"
@@ -64,7 +65,7 @@ namespace
 
     void RingWrite(PPCContext& ctx, uint8_t* base)
     {
-        const uint32_t info = ctx.r30.u32;
+        const uint32_t info = SB_CALLER_REGISTER(0x824E63D4, r30).u32;  // the call at kRingWriteReturn
         const int32_t newest = int32_t(PPC_LOAD_U32(info + kNewestIndex));
         // The game's code as read (sub_824E6220): anything else, leave it be.
         if (newest < 0 || newest > 2 || ctx.r3.u32 != info + kMatrices + uint32_t(newest) * kMatrixBytes)

@@ -117,4 +117,19 @@ namespace video
     {
         return budget == 1 && (system == System::Windows || system == System::Linux);
     }
+
+    // Whether a step of Internal Resolution, num / den host pixels for each
+    // guest one, is that scale both ways whatever the picture's shape
+    // (renderer.cpp WantedRenderScale): 1x and 0.75x on Android. Everywhere
+    // else, and above 1x there too, a step gives a picture wider or taller
+    // than 16:9 its own columns or rows (video::NativeShape). On a wide phone
+    // in Fill Screen that made 1x 1.219x1, a scaled picture with all that
+    // belongs to one (its own resolves, memory and untiles): on a Pixel 7 Pro
+    // 51 % more GPU time in the menu, 108 % in the title and 150 % in the
+    // films than Auto, which is 1x1 there. Whoever picks 1x or 0.75x on a
+    // phone wants less work than Auto, not more.
+    constexpr bool StepIsSquare(uint32_t num, uint32_t den, System system)
+    {
+        return system == System::Android && num <= den;
+    }
 }

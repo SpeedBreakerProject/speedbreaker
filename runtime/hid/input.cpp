@@ -6,8 +6,10 @@
 #include "input_sources.h"
 #include "key_map.h"
 #include "last_pad.h"
+#include "mac_pads.h"
 #include "player_slots.h"
 #include "rumble_note.h"
+#include "rumble_strength.h"
 #include "wheel.h"
 #include <cpu/guest_time.h>
 #include <game/split_screen.h>
@@ -48,15 +50,17 @@ namespace
     };
 
     std::mutex s_mutex;
-    Pad s_pad;                      // latest sample (devices only)
-    hid::Sources s_sources;         // ...which of it the keyboard or a wheel holds
-    // The sources of the state this thread last read for player 1
-    // (XamInputGetState, user 0): hid::PlayerOneSources.
+    Pad s_pad;                 // latest sample (devices only, without keyboard)
+    hid::Sources s_sources;    // base pad + held keyboard scancodes
+    // The calling thread's last read of player 1's state (XamInputGetState, 0).
     thread_local hid::Sources t_readSources;
+    hid::KeyMask s_latchedKeys;
     bool s_deviceConnected = false; // a gamepad, or the keyboard of our window
     uint32_t s_packet = 0;
     uint16_t s_rumbleLow = 0, s_rumbleHigh = 0;
     bool s_rumbleDirty = false;
+    // Test Vibration's pulse runs until then (SDL ticks, ms; main thread).
+    uint64_t s_testUntil = 0;
 
     SDL_Gamepad* s_gamepad = nullptr;
     std::atomic<bool> s_blocked{ false };
@@ -362,7 +366,7 @@ namespace
     }
 
     // Apply the scripted inputs active now on top of the device state; the
-    // buttons it pressed (the controller's, for hid::PlayerOneSources).
+    // buttons it pressed (for hid::PlayerOneSources).
     uint16_t ApplyScript(Pad& p)
     {
         if (s_script.empty())
@@ -743,6 +747,7 @@ namespace
     // the rumble the game asks for, the rumble note judged for it.
     void BecomePlayerOne(SDL_Gamepad* g, const char* why)
     {
+        s_testUntil = 0;  // A test belongs to the pad that started it.
         s_gamepad = g;
         // What it can do: a pad without motors takes rumble and ignores it.
         SDL_PropertiesID props = SDL_GetGamepadProperties(g);
@@ -1070,7 +1075,7 @@ namespace
     // game's own predicate, hid/player_slots.h), the other controllers as
     // XInput users 1-3, and their rumble. Outside split screen nothing is
     // open and this returns at once: single player is v0.1.7's.
-    void UpdateOtherPlayers(bool blocked, bool menuClosed, float deadzone, float triggerDeadzone, bool vibration,
+    void UpdateOtherPlayers(bool blocked, bool menuClosed, float deadzone, float triggerDeadzone, bool vibration, int strength,
         bool vibrationChanged, const std::string padTaken[hid::PlayerSlots::kUsers])
     {
         constexpr int kUsers = hid::PlayerSlots::kUsers;
@@ -1218,7 +1223,8 @@ namespace
         for (OtherPad& o : s_others)
             if (o.user && dirty[o.user])
             {
-                const uint16_t l = vibration ? low[o.user] : 0, h = vibration ? high[o.user] : 0;
+                const uint16_t l = vibration ? ::hid::rumble::Scale(low[o.user], strength) : 0;
+                const uint16_t h = vibration ? ::hid::rumble::Scale(high[o.user], strength) : 0;
                 if (s_virtualOnly)
                 {
                     static uint64_t logged[kUsers] = { ~0ull, ~0ull, ~0ull, ~0ull };
@@ -1239,6 +1245,11 @@ namespace hid
 {
     void Initialize()
     {
+#if defined(__APPLE__) && !TARGET_OS_IOS
+        // Before SDL's controllers start. A player's own environment variables of these names go first (SDL's rule).
+        SDL_SetHint(SDL_HINT_HIDAPI_IGNORE_DEVICES, mac_pads::IgnoreList().c_str());
+        SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG, mac_pads::Layouts().c_str());
+#endif
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
             fprintf(stderr, "[input] SDL gamepad init failed: %s\n", SDL_GetError());
         fprintf(stderr, "[input] stick deadzone %.2f, trigger deadzone %.2f\n", settings::GetFloat(settings::Id::StickDeadzone),
@@ -1284,6 +1295,7 @@ namespace hid
         {
             SDL_CloseGamepad(s_gamepad);
             s_gamepad = nullptr;
+            s_testUntil = 0;
             s_lastPad.Remove(e.gdevice.which);
             fprintf(stderr, "[input] gamepad removed\n");
             OpenFirstGamepad();  // (another one pressed last, if there is one: player 1's now)
@@ -1355,6 +1367,23 @@ namespace hid
             ou.rumbleDirty = true;
     }
 
+    bool TestingVibration()
+    {
+        return SDL_GetTicks() < s_testUntil;
+    }
+
+    bool TestVibration()
+    {
+        // An active pulse already has a deadline on the controller. A
+        // second press must not extend only the menu's countdown.
+        if (!s_gamepad || !settings::GetBool(settings::Id::Vibration) || TestingVibration())
+            return false;
+        s_testUntil = SDL_GetTicks() + ::hid::rumble::kTestMs;
+        fprintf(stderr, "[input] Test Vibration: %s at %d%%\n", SDL_GetGamepadName(s_gamepad),
+            int(settings::GetValue(settings::Id::VibrationStrength)));
+        return true;
+    }
+
     double SecondsSinceInput()
     {
         if (!s_inputSeen)
@@ -1424,57 +1453,31 @@ namespace hid
             ApplyDeadzone(rx, ry, deadzone);
         }
         const float rawLt = lt, rawRt = rt;
-        // Which of it is whose (hid::PlayerOneSources): the wheel's whole
-        // state, or the controller's buttons; the keyboard's below.
-        hid::Sources sources;
-        sources.wheel = onWheel;
-        sources.padButtons = onWheel ? 0 : p.buttons;
 
-        // Keyboard (digital; replaces the controller's value for what it
-        // touches): each control's key is Settings > Controls (the Key
-        // options), resolved by key_map.h. A key is a scancode SDL's state
-        // array is indexed by; an out-of-range value (a hand edit beat
-        // Load's checks) counts as not held.
+        // Keyboard (digital): sample every bound Type::Key scancode generically
+        // (game/controller_remap.cpp resolves them per map and Control Type so
+        // hid/ stays free of game-specific action lists).
+        hid::KeyMask rawKeys;
+        bool anyKey = false;
         if (const bool* k = SDL_GetKeyboardState(nullptr))
         {
-            bool pressed[keymap::kControls] = {};
-            auto down = [&](settings::Id id) {
-                int code = settings::GetInt(id);  // 0: no key
-                return code > 0 && code < SDL_SCANCODE_COUNT && (k[code] || ScriptKeyDown(code));
-            };
-            for (size_t i = 0; i < keymap::kControls; i++)
-                pressed[i] = down(keymap::kEntries[i].id) || down(keymap::kEntries[i].id2);
-            keymap::Resolved r = keymap::Resolve(pressed);
-            if (!s_keyScript.empty())
+            static const std::vector<settings::Id> s_keyIds = [] {
+                std::vector<settings::Id> ids;
+                for (const settings::Option& o : settings::Options())
+                    if (o.type == settings::Type::Key)
+                        ids.push_back(o.id);
+                return ids;
+            }();
+            for (settings::Id id : s_keyIds)
             {
-                // NFSMW_KEY_SCRIPT: what its keys press, when that changes.
-                static keymap::Resolved said;
-                bool axesSame = true;
-                for (size_t a = 0; a < size_t(keymap::Axis::Count); a++)
-                    axesSame &= r.axisSet[a] == said.axisSet[a] && r.axis[a] == said.axis[a];
-                if (r.buttons != said.buttons || r.leftTrigger != said.leftTrigger || r.rightTrigger != said.rightTrigger || !axesSame)
-                    fprintf(stderr, "[input] key script at %.2f s: the keyboard holds buttons %04X%s%s, axes %s%s%s%s\n",
-                        SecondsSinceLaunch(), unsigned(r.buttons), r.leftTrigger ? ", LT" : "", r.rightTrigger ? ", RT" : "",
-                        r.axisSet[0] ? "LX " : "", r.axisSet[1] ? "LY " : "", r.axisSet[2] ? "RX " : "", r.axisSet[3] ? "RY" : "");
-                said = r;
+                const int code = settings::GetInt(id);  // 0: no key
+                if (code > 0 && code < SDL_SCANCODE_COUNT && code < int(hid::KeyMask::kMaxScancodes) &&
+                    (k[code] || ScriptKeyDown(code)))
+                {
+                    rawKeys.Set(uint16_t(code));
+                    anyKey = true;
+                }
             }
-            sources.keyButtons = r.buttons;
-            sources.keyLeftTrigger = r.leftTrigger;
-            sources.keyRightTrigger = r.rightTrigger;
-            for (size_t a = 0; a < size_t(keymap::Axis::Count); a++)
-                if (r.axisSet[a])
-                    sources.keyAxes |= uint8_t(1u << a);
-            p.buttons |= r.buttons;
-            if (r.rightTrigger)
-                rt = 1.0f;
-            if (r.leftTrigger)
-                lt = 1.0f;
-            float* axes[size_t(keymap::Axis::Count)] = { &lx, &ly, &rx, &ry };  // Axis order: LX, LY, RX, RY
-            for (size_t a = 0; a < size_t(keymap::Axis::Count); a++)
-                if (r.axisSet[a])
-                    *axes[a] = r.axis[a];
-            if (r.axisSet[size_t(keymap::Axis::LX)])
-                lxFromWheel = false;
         }
         p.lx = ToShort(lx);
         p.ly = ToShort(ly);
@@ -1502,8 +1505,8 @@ namespace hid
             const bool wheelTurned = onWheel && s_wheelStill.Turned(wheelRead.steer);
             if (lxFromWheel && !wheelTurned && scripted.lx == p.lx)
                 scripted.lx = 0;
-            if (scripted.buttons || scripted.leftTrigger || scripted.rightTrigger || scripted.lx || scripted.ly || scripted.rx ||
-                scripted.ry || !s_inputSeen)
+            if (anyKey || scripted.buttons || scripted.leftTrigger || scripted.rightTrigger || scripted.lx || scripted.ly ||
+                scripted.rx || scripted.ry || !s_inputSeen)
             {
                 s_lastInput = std::chrono::steady_clock::now();
                 s_inputSeen = true;
@@ -1515,8 +1518,11 @@ namespace hid
         // press that closed the menu (B, Start, Esc) doesn't reach the game.
         bool blocked = s_blocked.load(std::memory_order_relaxed);
         const bool menuClosed = s_wasBlocked && !blocked;
-        if (s_wasBlocked && !blocked)
+        if (menuClosed)
+        {
             s_latchedButtons = p.buttons;
+            s_latchedKeys = rawKeys;
+        }
         // A Back pressed in the menu (or the one that closed it) is never replayed.
         if ((blocked || s_wasBlocked) && padBack)
             s_backState = BackState::Swallow;
@@ -1524,13 +1530,36 @@ namespace hid
             wheel::NoteMenu(blocked);  // a wheel's state in the log at every menu (nothing without one)
         s_wasBlocked = blocked;
         s_latchedButtons &= p.buttons;
+        for (size_t w = 0; w < std::size(s_latchedKeys.words); w++)
+            s_latchedKeys.words[w] &= rawKeys.words[w];
+        hid::Sources sources;
         if (blocked)
-        {
             p = Pad{};
-            sources = {};
-        }
         else
+        {
             p.buttons &= ~s_latchedButtons;
+            for (size_t w = 0; w < std::size(sources.keys.words); w++)
+                sources.keys.words[w] = rawKeys.words[w] & ~s_latchedKeys.words[w];
+            sources.rawKeys = rawKeys;
+            sources.anyKey = rawKeys.Any();
+        }
+        sources.wheel = !blocked && onWheel;
+        sources.base.buttons = p.buttons;
+        sources.base.lt = float(p.leftTrigger) / 255.0f;
+        sources.base.rt = float(p.rightTrigger) / 255.0f;
+        sources.base.axes[size_t(keymap::Axis::LX)] = std::clamp(float(p.lx) / 32767.0f, -1.0f, 1.0f);
+        sources.base.axes[size_t(keymap::Axis::LY)] = std::clamp(float(p.ly) / 32767.0f, -1.0f, 1.0f);
+        sources.base.axes[size_t(keymap::Axis::RX)] = std::clamp(float(p.rx) / 32767.0f, -1.0f, 1.0f);
+        sources.base.axes[size_t(keymap::Axis::RY)] = std::clamp(float(p.ry) / 32767.0f, -1.0f, 1.0f);
+        if (sources.anyKey && !s_keyScript.empty())
+        {
+            static uint64_t saidWords[std::size(sources.keys.words)] = {};
+            if (memcmp(sources.keys.words, saidWords, sizeof(saidWords)) != 0)
+            {
+                memcpy(saidWords, sources.keys.words, sizeof(saidWords));
+                fprintf(stderr, "[input] key script at %.2f s: active key mask updated\n", SecondsSinceLaunch());
+            }
+        }
 
         uint16_t low, high;
         bool rumble;
@@ -1545,13 +1574,28 @@ namespace hid
             high = s_rumbleHigh;
         }
         static bool vibration = true;
+        static int strength = 100;
         bool vibrationChanged = false;
         if (bool on = settings::GetBool(settings::Id::Vibration); on != vibration)
         {
             vibration = on;
+            if (!on)
+                s_testUntil = 0;
             rumble = true;  // stop (or restart) a rumble under way
             vibrationChanged = true;
         }
+        // Vibration Strength: a rumble under way takes the new share now.
+        if (int percent = int(settings::GetValue(settings::Id::VibrationStrength)); percent != strength)
+        {
+            strength = percent;
+            rumble = true;
+            vibrationChanged = true;
+        }
+        // Test Vibration: its pulse, then the game's request back.
+        static uint64_t activeUntil = 0;
+        const uint64_t ticks = SDL_GetTicks();
+        if (::hid::rumble::UpdateTest(ticks, s_testUntil, activeUntil))
+            rumble = true;
         if (rumble && s_vpads[0].joystick)
         {
             // What the game asked for and what the controller gets, on
@@ -1559,18 +1603,26 @@ namespace hid
             // changes its request every frame, which would be a line a frame
             // in a player's last-run.log (speedbreaker.sh sets NFSMW_INPUT_LOG).
             static uint64_t logged = ~0ull;
-            uint64_t now = uint64_t(low) << 17 | uint64_t(high) << 1 | (vibration ? 1u : 0u);
+            uint64_t now = uint64_t(low) << 17 | uint64_t(high) << 1 | (vibration ? 1u : 0u) | uint64_t(strength) << 34;
             if (now != logged)
             {
                 logged = now;
-                fprintf(stderr, "[input] rumble: game low %u, high %u; Vibration %s%s\n", unsigned(low), unsigned(high),
-                    vibration ? "on" : "off (the controller gets 0)", s_gamepad ? "" : "; no controller");
+                fprintf(stderr, "[input] rumble: game low %u, high %u; Vibration %s, strength %d%%%s\n", unsigned(low), unsigned(high),
+                    vibration ? "on" : "off (the controller gets 0)", strength, s_gamepad ? "" : "; no controller");
             }
         }
         MaybeRumbleNote(vibration);
         if (!vibration)
             low = high = 0;
-        if (rumble && s_gamepad && !SDL_RumbleGamepad(s_gamepad, low, high, low || high ? 5000 : 0))
+        uint16_t padLow = ::hid::rumble::Scale(low, strength), padHigh = ::hid::rumble::Scale(high, strength);
+        uint32_t duration = padLow || padHigh ? 5000 : 0;
+        if (activeUntil && vibration)
+        {
+            padLow = ::hid::rumble::Scale(::hid::rumble::kTestLow, strength);
+            padHigh = ::hid::rumble::Scale(::hid::rumble::kTestHigh, strength);
+            duration = uint32_t(activeUntil - ticks);
+        }
+        if (rumble && s_gamepad && !SDL_RumbleGamepad(s_gamepad, padLow, padHigh, duration))
         {
             // A pad that says it has motors but refuses them: once per session, with SDL's reason.
             static bool told = false;
@@ -1586,10 +1638,10 @@ namespace hid
         wheel::Rumble(low, high, vibration);
         wheel::Update();
 
-        UpdateOtherPlayers(blocked, menuClosed, deadzone, triggerDeadzone, vibration, vibrationChanged, padTaken);
+        UpdateOtherPlayers(blocked, menuClosed, deadzone, triggerDeadzone, vibration, strength, vibrationChanged, padTaken);
     }
 
-    Sources PlayerOneSources()
+    hid::Sources PlayerOneSources()
     {
         return t_readSources;
     }
@@ -1598,13 +1650,16 @@ namespace hid
 namespace
 {
     // The pad as the game sees it: devices plus scripted taps. Caller holds
-    // s_mutex. `taps`: the buttons the script pressed.
-    Pad CurrentPadLocked(uint16_t* taps = nullptr)
+    // s_mutex. `outSources`: receives the snapshot with scripted taps applied.
+    Pad CurrentPadLocked(hid::Sources* outSources = nullptr)
     {
         Pad p = s_pad;
         const uint16_t pressed = s_scriptSuppressed ? 0 : ApplyScript(p);
-        if (taps)
-            *taps = pressed;
+        if (outSources)
+        {
+            *outSources = s_sources;
+            outSources->base.buttons |= pressed;
+        }
         return p;
     }
 
@@ -1758,14 +1813,7 @@ uint32_t XamInputGetState(uint32_t userIndex, uint32_t flags, XAMINPUT_STATE* st
         std::lock_guard lock(s_mutex);
         if ((userIndex != 0 && userIndex != 0xFF) || !(s_deviceConnected || !s_script.empty()))
             return ERROR_DEVICE_NOT_CONNECTED;
-        uint16_t taps = 0;
-        p = CurrentPadLocked(&taps);
-        // Which of this state is the keyboard's or a wheel's, as of this
-        // read (the game reads a map's values from it on this thread:
-        // game/controller_split.h); the script's taps are the controller's.
-        t_readSources = s_sources;
-        if (!t_readSources.wheel)
-            t_readSources.padButtons |= taps;
+        p = CurrentPadLocked(&t_readSources);
         static Pad last;
         if (memcmp(&p, &last, sizeof(p)) != 0)
         {

@@ -35,6 +35,8 @@ namespace efficiency
         {
 #if defined(__APPLE__)
             return Machine::Apple;
+#elif defined(_WIN32)
+            return Machine::Windows;
 #elif defined(__linux__) && !defined(__ANDROID__)
             if (video::ThisSteamDevice() == video::SteamDevice::Deck)
                 return Machine::SteamDeck;
@@ -100,10 +102,10 @@ namespace efficiency
 
     std::string Describe()
     {
-        const bool gpuWaitBackOff = backoff::Enabled(backoff::kGpuWait);
+        const bool gpuWaitsSpin = backoff::SwitchedOff(backoff::kGpuWait);
         std::string text;
         for (int c = 0; c < kChanges; c++)
-            text += std::string(c ? ", " : "") + kNames[c] + StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitBackOff);
+            text += std::string(c ? ", " : "") + kNames[c] + StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitsSpin);
         return text;
     }
 }

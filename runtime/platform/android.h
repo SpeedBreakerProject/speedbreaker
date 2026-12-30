@@ -45,6 +45,18 @@ namespace platform::android
     // adds " (1)" to a name that's taken), else false with why not.
     bool SaveToDownloads(const std::string& name, const char* mimeType, const std::vector<uint8_t>& data, std::string& savedName,
         std::string& error);
+
+    // What Android's own log holds from this app, whole lines, the newest
+    // `maxBytes` of them. The graphics driver says there why it refused a
+    // shader (tag AdrenoVK-0 on Qualcomm's), which Vulkan only calls "failed".
+    // Without a permission an app reads its own lines, earlier starts' too
+    // while the phone still has them, and nobody else's. Our own output (tag
+    // "SpeedBreaker") is left out: the session logs have it. `problemsOnly`:
+    // this start's warnings and errors, without their times. Runs `logcat`
+    // and waits for it, 3 s at most; empty when it can't. Any thread, but not
+    // from a signal handler.
+    std::string SystemLog(bool problemsOnly, size_t maxBytes);
+
     // Android's file picker (the Storage Access Framework, which SDL's
     // SDL_ShowOpenFileDialog opens) answers with a content:// URI, not a
     // path: the file may be in Downloads, on an SD card or a USB drive, or

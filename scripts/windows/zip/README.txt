@@ -1,11 +1,11 @@
-SPEEDBREAKER v0.2.10 FOR WINDOWS: BETA 13
+SPEEDBREAKER v0.2.11 FOR WINDOWS: BETA 14
 =========================================
 
 SpeedBreaker is an unofficial, native port of the Xbox 360 version of
 Need for Speed: Most Wanted (2005) for Windows. It's a static
 recompilation, not an emulator. SpeedBreaker is made by project(u).
 
-THIS IS A BETA. It's the same v0.2.10 as the Mac and SteamOS downloads,
+THIS IS A BETA. It's the same v0.2.11 as the Mac and SteamOS downloads,
 but the Windows version has been tested here on one laptop with Intel
 UHD Graphics and a 60 Hz screen, and players have reported it on NVIDIA
 and AMD graphics cards. 120 and 144 Hz monitors and recent Intel Arc
@@ -80,24 +80,26 @@ time. The game's own button prompts show Xbox buttons. On a PlayStation
 pad, Cross is A, Circle is B, Square is X and Triangle is Y. Two
 controllers: Quick Race > Split Screen.
 
-Keyboard:  A / D steer       W gas            S brake
-           Space = A         Backspace = B    Left Shift = X
-           Left Ctrl = Y     Q / E = LB / RB  Arrow keys = D-pad
-           Enter = Start     Esc = Back       C = right stick click
-           O / L, K / ; = right stick         Z = left stick click
+Driving:   A / D steer       W gas            S brake, reverse
+           Space e-brake     Backspace nitrous
+           Left Shift speedbreaker            Left Ctrl or Q look back
+           O / L gears       E camera         Esc reset the car
+           Enter pause       Z next song      Space skips a scene
+           Up enter a shop or start an event  Left World Map
+           Right SMS         Down Blacklist
            (The Left and Right arrows steer too.)
-Settings > Controls changes any of them.
+In menus:  Arrow keys move   Space = A        Backspace or Esc = B
+           Left Shift = X    Left Ctrl = Y    Q / E = LB / RB
+           S / W = LT / RT   Enter = Start    O / L, K / ; = right stick
 
-Settings > Controls > Controller, under the keyboard's rows, changes
-the controller's buttons: it has a row for each driving action. Press A
-on a row, then the button you want for it: any button, a trigger, a
-stick click, a push of the right stick or the D-pad. The action that
-had that button takes the row's old one. Start cancels, X puts a row
-back, and Reset to Default puts them all back to the game's own
-controls. A change applies at once, even in a race, and the game's own
-controls pictures, on the loading screens and in Options > Controls,
-show your buttons. Steering stays on the left stick, the menus keep A
-and B, and the keyboard keeps its own keys.
+Settings > Controls changes any key and any controller button, by what it
+does: every action has a row with two buttons and two keys. Press A or
+Enter on a place, then the button or key you want. Start keeps the old
+button, Shift+Esc the old key. X or 1 puts the default back, Y or 2
+clears a key or a second button, and Reset page restores them all. A
+change applies at once, even in a race, and the game's own controls
+pictures, on the loading screens and in Options > Controls, show your
+buttons.
 
 Settings (the game pauses while they're open): F1 on the keyboard (Fn +
 F1 on some keyboards), or Back + Start together on a controller (View +
@@ -144,7 +146,7 @@ makes the game keep all of that in data and cache folders beside it
 instead, so the folder can move to a USB drive or another PC. It starts
 from scratch there: the game needs installing again into that folder.
 
-To update (from beta 12, for example), extract the new zip into a new
+To update (from beta 13, for example), extract the new zip into a new
 folder and run it from there: the installed game, your saves and your
 settings in %LOCALAPPDATA%\SpeedBreaker carry over. Then delete the old
 folder. (The game says when a new beta or release is out, once as it
@@ -158,8 +160,8 @@ there. That deletes your saves too.
 
 REPORTING A BUG
 1. Open the settings, go to the Advanced page and choose Save Bug Report
-   (the last row: press A or Enter on it, or click it).
-2. A zip file whose name starts with speedbreaker-bug-report-v0.2.10
+   (press A or Enter on it, or click it).
+2. A zip file whose name starts with speedbreaker-bug-report-v0.2.11
    appears on your Desktop, and a notice says where it went.
 3. Open an issue on the project's GitHub page,
    https://github.com/SpeedBreakerProject/speedbreaker/issues

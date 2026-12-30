@@ -510,6 +510,15 @@ static void Tags()
     CHECK(FormatReleaseTag(Tag("v0.2.3-windows-beta.6")) == "v0.2.3-windows-beta.6" && FormatReleaseTag(Tag("v0.2.4")) == "v0.2.4", "format");
     CHECK(ReleaseLabel(Tag("v0.2.3-windows-beta.6")) == "v0.2.3 beta 6" && ReleaseLabel(Tag("v0.2.5")) == "v0.2.5",
         "labels: '%s'", ReleaseLabel(Tag("v0.2.3-windows-beta.6")).c_str());
+    // Settings > Advanced names the running build so too ("This version: v0.2.3
+    // beta 6"), by its tag; an untagged build by its version.
+    Running run;
+    run.version = "0.2.3";
+    CHECK(RunningLabel(run) == "v0.2.3", "an untagged build: '%s'", RunningLabel(run).c_str());
+    run.tag = "v0.2.3-windows-beta.6";
+    CHECK(RunningLabel(run) == "v0.2.3 beta 6", "a Windows beta: '%s'", RunningLabel(run).c_str());
+    run.tag = "v0.2.3";
+    CHECK(RunningLabel(run) == "v0.2.3", "a release: '%s'", RunningLabel(run).c_str());
     // Odd tags are never releases: the one that once existed, and its kin.
     for (const char* odd : { "v0.2.0-test-issue67", "0.2.4", "V0.2.4", "vv0.2.4", "v0.2", "v0.2.4.1", "v0.2.4-rc.1", "v0.2.4+5",
              "v0.2.4-windows-beta", "v0.2.4-windows-beta.", "v0.2.4-windows-beta.0", "v0.2.4-windows-beta.07", "v0.2.4-windows-beta.1.2",

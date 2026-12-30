@@ -13,7 +13,7 @@ namespace timeline
     enum Kind : uint8_t
     {
         GameWaitBegin, GameWaitEnd,     // D3D wait for GPU progress (arg: target)
-        GamePresentBegin, GamePresentEnd,
+        GameSwap,                       // the game hands a picture over (D3D's swap; arg: 1 for an in-between one)
         BatchBegin, BatchEnd,           // command processor ring batch (arg: dwords)
         Submit,                         // arg: slot | writes << 8
         Complete,                       // arg: slot
@@ -28,9 +28,11 @@ namespace timeline
     extern bool g_enabled;
     inline thread_local bool t_waitTargetMarked = true;
     // Always counted, for the command processor's hitch reports: time the
-    // game spent in D3D's GPU waits and in Present, and its longest frame
-    // (Present to Present) since the report last took it.
-    inline std::atomic<uint64_t> g_gameWaitNs{ 0 }, g_gamePresentNs{ 0 }, g_gameLongestFrameNs{ 0 };
+    // game spent in D3D's GPU waits, and its longest frame (swap to swap)
+    // since the report last took it.
+    inline std::atomic<uint64_t> g_gameWaitNs{ 0 }, g_gameLongestFrameNs{ 0 };
+    // Called once a swap of the game's (its hook: game/hfr.cpp, sub_82598670).
+    void GameSwapped(bool inBetween);
     void Record(Kind kind, uint32_t arg = 0);
     inline void Mark(Kind kind, uint32_t arg = 0)
     {

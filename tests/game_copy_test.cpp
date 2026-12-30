@@ -69,6 +69,9 @@ static void Texts()
     c.wrongSize = { { "NFS/C.BIN", 1, 2 } };
     s = DescribeIncompleteCopy(c, "~/g", true);
     CHECK(Has(s, "is incomplete: 2 of the disc's 49 files are missing and 1 is the wrong size."), "missing and wrong: %s", s.c_str());
+    c.missing.pop_back();
+    s = DescribeIncompleteCopy(c, "~/g", true);
+    CHECK(Has(s, "is incomplete: 1 of the disc's 49 files is missing and 1 is the wrong size."), "one missing and one wrong: %s", s.c_str());
     c.missing.clear();
     s = DescribeIncompleteCopy(c, "~/g", true);
     CHECK(Has(s, "is damaged: 1 of the disc's 49 files is the wrong size."), "wrong size only: damaged: %s", s.c_str());

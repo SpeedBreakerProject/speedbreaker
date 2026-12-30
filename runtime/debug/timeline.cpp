@@ -12,7 +12,7 @@ namespace timeline
         struct Event { int64_t ns; uint32_t arg; uint8_t kind; uint8_t thread; };
         constexpr uint32_t kMax = 1 << 20;
         constexpr int64_t kWindowNs = 200'000'000;
-        const char* kNames[Count] = { "wait+", "wait-", "present+", "present-", "batch+", "batch-",
+        const char* kNames[Count] = { "wait+", "wait-", "gameswap", "batch+", "batch-",
             "submit", "complete", "write/ev", "write/done", "swap", "regmem+", "regmem-", "interrupt", "submit+", "waittarget" };
 
         std::chrono::steady_clock::time_point s_launch = std::chrono::steady_clock::now();
@@ -82,7 +82,7 @@ namespace timeline
     }
 }
 
-// The game's D3D wait for GPU progress, and its Present. Timed in guest
+// The game's D3D wait for GPU progress, and its swaps. Timed in guest
 // time (the host's on desktop), which stands still while the game is
 // suspended: a wait or a frame across a suspension counts only the time the
 // game ran, as the command processor's frame times do.
@@ -91,6 +91,19 @@ namespace
     int64_t NowNs()
     {
         return guesttime::NowNs();
+    }
+}
+
+void timeline::GameSwapped(bool inBetween)
+{
+    Mark(GameSwap, inBetween);
+    static std::atomic<int64_t> last{ 0 };
+    const int64_t now = NowNs();
+    if (const int64_t previous = last.exchange(now))
+    {
+        const uint64_t frame = uint64_t(now - previous);
+        uint64_t longest = g_gameLongestFrameNs.load(std::memory_order_relaxed);
+        while (frame > longest && !g_gameLongestFrameNs.compare_exchange_weak(longest, frame)) {}
     }
 }
 
@@ -105,18 +118,7 @@ SB_HOOK(sub_82597498)
     timeline::Mark(timeline::GameWaitEnd);
 }
 
-extern "C" PPC_FUNC(__imp__sub_82593A58);
-SB_HOOK(sub_82593A58)
-{
-    timeline::Mark(timeline::GamePresentBegin);
-    static std::atomic<int64_t> lastPresent{ 0 };
-    int64_t start = NowNs();
-    if (int64_t previous = lastPresent.exchange(start))
-    {
-        uint64_t frame = uint64_t(start - previous), longest = timeline::g_gameLongestFrameNs.load(std::memory_order_relaxed);
-        while (frame > longest && !timeline::g_gameLongestFrameNs.compare_exchange_weak(longest, frame)) {}
-    }
-    SB_ORIGINAL(sub_82593A58)(ctx, base);
-    timeline::g_gamePresentNs.fetch_add(uint64_t(NowNs() - start), std::memory_order_relaxed);
-    timeline::Mark(timeline::GamePresentEnd);
-}
+// (Until 2026-12-29 sub_82593A58 was hooked here as "Present" and timed at both
+// ends. It is Direct3D's indexed draw: 3,500 calls a picture, 4 to 5% of the
+// main thread's cycles for the clock, and a "longest frame" that was the
+// longest time between two draws.)

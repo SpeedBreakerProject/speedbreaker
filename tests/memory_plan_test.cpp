@@ -212,6 +212,14 @@ static void NoRebar()
         Expect("NVIDIA 512 MB BAR, guest memory", g, false, "import,copy-system:2,copy-cached:3,copy-vram:4!");
         Expect("NVIDIA 512 MB BAR, ring (imported)", PlanRing(m, ~0u, kNoType), true, "ring-vram:4,ring-cached:3,ring-system:2");
     }
+    // The ring with the geometry kept behind it (gpu/still_store.h: 32 MB more).
+    {
+        Memory m = NvidiaNoRebar();
+        m.heaps[2] = 400 * MB;  // half: 200 MB
+        Expect("NVIDIA 400 MB BAR, ring", PlanRing(m, ~0u, kNoType), true, "ring-vram:4,ring-cached:3,ring-system:2");
+        Expect("NVIDIA 400 MB BAR, ring of 224 MB", PlanRing(m, ~0u, kNoType, Place::kImport, 224 * MB), true,
+            "ring-cached:3,ring-system:2,ring-vram:4!", "too small for the 224 MB ring");
+    }
     // Both in one heap: the copy fits, the ring beside it doesn't.
     {
         Memory m = SteamMachine();

@@ -3,7 +3,8 @@
 // A one-time notice panel over the game (the refresh-rate one,
 // video/refresh_notice.h): a title, a paragraph and OK, drawn like the
 // "What's new" note. The game pauses while it shows, as for the settings
-// menu (the 360's Guide), and goes on when it closes.
+// menu (the 360's Guide), and goes on when it closes. Opening the settings
+// closes it too: the hint for just that (ui/menu_hint.h) is one of these.
 #include <stdafx.h>
 #include "ui.h"
 
@@ -88,7 +89,7 @@ namespace ui
         notice->text = std::move(text);
         notice->closed = std::move(closed);
         fprintf(stderr, "[ui] notice \"%s\": %s\n", notice->title.c_str(), notice->text.c_str());
-        SetModal([notice] { Draw(*notice); });
+        SetModal([notice] { Draw(*notice); }, [notice] { Close(*notice, "the settings opened"); });
         // As the settings menu: the game pauses under it.
         XamNotifySystemUi(true);
         return true;

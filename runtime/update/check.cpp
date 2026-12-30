@@ -1415,6 +1415,12 @@ namespace update
         return "v" + FormatSemver(v);
     }
 
+    std::string RunningLabel(const Running& running)
+    {
+        ReleaseTag tag;
+        return ParseReleaseTag(running.tag, tag) ? ReleaseLabel(tag) : "v" + running.version;
+    }
+
     bool ParseReleases(std::string_view json, std::vector<Release>& out, std::string& error)
     {
         JsonReader reader;

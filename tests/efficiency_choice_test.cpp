@@ -2,13 +2,14 @@
 // with. Without NFSMW_EFFICIENCY: all four on Apple, and PR #93's four there too; cpspin and lateguard on a Steam Deck (the DMI names
 // video/steam_device.h reads), gpuwait and sleep0 off there; cpspin, sleep0 and lateguard on the Steam Machine (Valve
 // "Fremont"), gpuwait off there; none on the Steam Frame, other Linux and the rest; PR #93's four (cpsync, d3dsync,
-// regmemsync, yieldsync) off everywhere but Apple. Android's own row (cpu/efficiency_android.h, added on top of Other's
+// regmemsync, yieldsync) on Apple and, alone, on Windows, off everywhere else. Android's own row (cpu/efficiency_android.h, added on top of Other's
 // Choose on Android only): kAndroidDefaults (d3dsync, regmemsync, yieldsync) when NFSMW_EFFICIENCY is unset or starts
 // with "+". With it: exactly what it names, on any machine ("0" none, "1"/"all" all, "sync" PR #93's four), or with a
 // leading "+" the machine's defaults and what it names. The [efficiency] line's states
-// (StateText): d3dsync says it has no effect where the GPU-wait back-off is off. Then cpu/efficiency.cpp (the path in argv[1]) is read to check it takes its
+// (StateText): d3dsync says it has no effect with NFSMW_GPU_WAIT_BACKOFF=0, on any system. Then cpu/efficiency.cpp (the path in argv[1]) is read to check it takes its
 // start state from Choose, the Deck from ThisSteamDevice and the Steam Machine from its DMI names, Android's row under
-// __ANDROID__ only, and its line's states from StateText. From the repo root:
+// __ANDROID__ only, and its line's states from StateText; and debug/d3d_waits.cpp and cpu/backoff.cpp beside it, that the
+// block on an event doesn't hang on the back-off's short sleeps, which Windows has none of. From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime tests/efficiency_choice_test.cpp -o build/efficiency_choice_test
 //   build/efficiency_choice_test runtime/cpu/efficiency.cpp
 #include <cpu/efficiency_choice.h>
@@ -68,6 +69,7 @@ static void Defaults()
     CHECK(Chosen(nullptr, Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "%s", Chosen(nullptr, Machine::Apple).c_str());
     CHECK(Chosen(nullptr, Machine::SteamDeck) == "cpspin+lateguard", "%s", Chosen(nullptr, Machine::SteamDeck).c_str());
     CHECK(Chosen(nullptr, Machine::SteamMachine) == "cpspin+sleep0+lateguard", "%s", Chosen(nullptr, Machine::SteamMachine).c_str());
+    CHECK(Chosen(nullptr, Machine::Windows) == "cpsync+d3dsync+regmemsync+yieldsync", "%s", Chosen(nullptr, Machine::Windows).c_str());
     CHECK(Chosen(nullptr, Machine::Other) == "none", "%s", Chosen(nullptr, Machine::Other).c_str());
     // Android: its row, kAndroidDefaults read as NFSMW_EFFICIENCY would be: PR #93's waits without cpsync.
     CHECK(ChosenAndroid(nullptr) == "d3dsync+regmemsync+yieldsync", "Android: %s", ChosenAndroid(nullptr).c_str());
@@ -87,7 +89,7 @@ static void Defaults()
 
 static void Overrides()
 {
-    const Machine all[] = { Machine::Apple, Machine::SteamDeck, Machine::SteamMachine, Machine::Other };
+    const Machine all[] = { Machine::Apple, Machine::SteamDeck, Machine::SteamMachine, Machine::Windows, Machine::Other };
     for (Machine m : all)
     {
         CHECK(Chosen("0", m) == "none", "0 on machine %d: %s", int(m), Chosen("0", m).c_str());
@@ -125,22 +127,23 @@ static void Additions()
     CHECK(Chosen("+", Machine::SteamMachine) == "cpspin+sleep0+lateguard", "+ alone: the defaults");
     CHECK(Chosen("+0", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "+0 adds nothing");
     CHECK(Chosen("cpspin,gpuwait,sleep0,lateguard", Machine::Apple) == "cpspin+gpuwait+sleep0+lateguard", "Apple without PR #93's four: name #71's");
+    CHECK(Chosen("+cpspin", Machine::Windows) == "cpspin+cpsync+d3dsync+regmemsync+yieldsync", "+cpspin on Windows");
     CHECK(Chosen("+all", Machine::Other) == "cpspin+gpuwait+sleep0+lateguard+cpsync+d3dsync+regmemsync+yieldsync", "+all");
 }
 
-// The [efficiency] line's states: d3dsync names its lack of effect where the GPU-wait back-off is off (Windows, or
-// NFSMW_GPU_WAIT_BACKOFF=0); every other state, and d3dsync where the back-off is on (Apple's default), as before.
+// The [efficiency] line's states: d3dsync names its lack of effect where D3D's GPU waits spin throughout
+// (NFSMW_GPU_WAIT_BACKOFF=0); every other state, and d3dsync elsewhere, is plain.
 static void States()
 {
     for (int c = 0; c < kChoiceCount; c++)
-        for (bool backOff : { false, true })
+        for (bool spin : { false, true })
         {
-            CHECK(std::string(StateText(c, false, backOff)) == " off", "%s off (back-off %d)", kChoiceNames[c], backOff);
-            const std::string on = StateText(c, true, backOff);
-            if (std::string(kChoiceNames[c]) == "d3dsync" && !backOff)
-                CHECK(on == " on (no effect: the GPU-wait back-off is off here)", "d3dsync without the back-off: '%s'", on.c_str());
+            CHECK(std::string(StateText(c, false, spin)) == " off", "%s off (spin %d)", kChoiceNames[c], spin);
+            const std::string on = StateText(c, true, spin);
+            if (std::string(kChoiceNames[c]) == "d3dsync" && spin)
+                CHECK(on == " on (no effect: NFSMW_GPU_WAIT_BACKOFF=0)", "d3dsync where the waits spin: '%s'", on.c_str());
             else
-                CHECK(on == " on", "%s on (back-off %d): '%s'", kChoiceNames[c], backOff, on.c_str());
+                CHECK(on == " on", "%s on (spin %d): '%s'", kChoiceNames[c], spin, on.c_str());
         }
 }
 
@@ -158,15 +161,40 @@ static void Source(const char* path)
                  "                ? Machine::SteamMachine : Machine::Other;") != std::string::npos,
         "the Steam Machine by its DMI names");
     CHECK(s.find("#if defined(__APPLE__)\n            return Machine::Apple;") != std::string::npos, "Apple first");
+    CHECK(s.find("#elif defined(_WIN32)\n            return Machine::Windows;") != std::string::npos, "Windows its own");
     CHECK(s.find("#elif defined(__linux__) && !defined(__ANDROID__)") != std::string::npos, "Linux but not Android");
     CHECK(s.find("Choose(std::getenv(\"NFSMW_EFFICIENCY\"), ThisMachine(), on);\n#if defined(__ANDROID__)\n"
                  "                AddAndroidDefaults(std::getenv(\"NFSMW_EFFICIENCY\"), on);") != std::string::npos,
         "Android's row added after Choose, on Android only");
     CHECK(s.find("#if defined(__ANDROID__)\n#include \"efficiency_android.h\"\n#endif") != std::string::npos,
         "efficiency_android.h included on Android only");
-    CHECK(s.find("const bool gpuWaitBackOff = backoff::Enabled(backoff::kGpuWait);") != std::string::npos
-            && s.find("+ StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitBackOff);") != std::string::npos,
-        "Describe gives each state by StateText, with the GPU-wait back-off's switch");
+    CHECK(s.find("const bool gpuWaitsSpin = backoff::SwitchedOff(backoff::kGpuWait);") != std::string::npos
+            && s.find("+ StateText(c, detail::g_on[c].load(std::memory_order_relaxed), gpuWaitsSpin);") != std::string::npos,
+        "Describe gives each state by StateText, with the GPU wait's switch");
+}
+
+static std::string Read(const std::string& path)
+{
+    std::ifstream f(path);
+    std::stringstream ss;
+    ss << f.rdbuf();
+    CHECK(!ss.str().empty(), "could not read %s", path.c_str());
+    return ss.str();
+}
+
+// D3D's GPU waits (debug/d3d_waits.cpp) block on an event wherever d3dsync is on and their switch doesn't say spin: the
+// back-off's short sleeps (backoff::Enabled) are asked only without it. The switch is read on every system.
+static void Waits(const std::string& runtime)
+{
+    const std::string w = Read(runtime + "/debug/d3d_waits.cpp"), b = Read(runtime + "/cpu/backoff.cpp");
+    const size_t choice = w.find("const bool onEvent = efficiency::On(efficiency::kD3dSync) && !backoff::SwitchedOff(backoff::kGpuWait);\n"
+                                 "        if (!onEvent && !backoff::Enabled(backoff::kGpuWait))\n            return;");
+    CHECK(choice != std::string::npos, "the event before the back-off");
+    const size_t block = w.find("if (onEvent)\n"), sleep = w.find("backoff::GpuWaitPoll(");
+    CHECK(choice < block && block < w.find("d3dwaits::Block()") && w.find("d3dwaits::Block()") < sleep, "blocks on the event, else backs off");
+    const size_t off = b.find("bool SwitchedOff(Kind kind)\n"), enabled = b.find("bool Enabled(Kind kind)\n");
+    CHECK(off != std::string::npos && enabled != std::string::npos && off < enabled, "both there");
+    CHECK(b.substr(off, enabled - off).find("#if") == std::string::npos, "the switch is read on every system");
 }
 
 int main(int argc, char** argv)
@@ -176,7 +204,14 @@ int main(int argc, char** argv)
     Additions();
     States();
     if (argc > 1)
+    {
         Source(argv[1]);
+        const std::string path = argv[1];
+        const size_t cpu = path.rfind("/cpu/efficiency.cpp");
+        CHECK(cpu != std::string::npos, "the path ends in cpu/efficiency.cpp");
+        if (cpu != std::string::npos)
+            Waits(path.substr(0, cpu));
+    }
     else
     {
         g_failures++;

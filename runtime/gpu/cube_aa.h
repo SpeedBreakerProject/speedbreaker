@@ -57,7 +57,12 @@ namespace gpu::cube_aa
     //   frames, the command processor and heat unchanged. The faces aren't
     //   bit-exact (msaa shades once a pixel, as the console: reflected leaves
     //   a little harder-edged); in the frame on screen nothing a player sees.
-    // Other platforms weren't measured and keep ss.
+    // Other platforms keep ss. On an Intel integrated GPU (a UHD 620 at
+    // 1280x720, 2026-12-28) msaa gave 3 to 4% more frames at a race's start
+    // line, but Intel's Windows driver crashes as the first race opens, every
+    // time (a read at 0x298 in igvk64.dll, Vulkan 1.3.215), in the pass that
+    // clears the new 4-sample target (CreateTarget), unless another mode ran
+    // before it, as in the measurement (alt).
     constexpr Mode DefaultMode(bool android)
     {
         return android ? Mode::Msaa : Mode::Supersample;

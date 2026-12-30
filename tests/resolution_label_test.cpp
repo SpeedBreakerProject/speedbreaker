@@ -19,6 +19,7 @@
 // Ratio 16:9 (1280x800 there), the label's old "(720p)" kept beside the size,
 // the menu's value column measured with FormatValue (the table's text).
 #include <video/picture_fit.h>
+#include <video/scale_budget.h>
 
 #include <cstdio>
 #include <fstream>
@@ -71,20 +72,24 @@ static void ReadEntries(const std::string& src)
 
 // The menu's text for entry `setting` on a screenW x screenH screen, Fill
 // Screen (Aspect Ratio Auto) or 16:9, Auto within `budget`.
-static std::string Label(int setting, uint32_t screenW, uint32_t screenH, bool fill, uint32_t budget)
+static std::string Label(int setting, uint32_t screenW, uint32_t screenH, bool fill, uint32_t budget, video::System system)
 {
     const video::PictureFit fit = video::FitPicture(screenW, screenH, 1280.0f, 720.0f, fill, fill);
     const uint32_t w = uint32_t(fit.width), h = uint32_t(fit.height);
-    const RenderScale scale = setting > 0 ? video::NativeShape(gpu::AxisFromSetting(setting), w, h) : video::AutoNativeScale(w, h, budget);
+    const gpu::AxisScale step = setting > 0 ? gpu::AxisFromSetting(setting) : gpu::AxisScale{};
+    const RenderScale scale = setting <= 0 ? video::AutoNativeScale(w, h, budget)
+        : video::StepIsSquare(step.num, step.den, system) ? RenderScale{ step, step }
+                                                          : video::NativeShape(step, w, h);
     return video::ResolutionLabel(s_entries[setting].label, scale);
 }
 
-static void Expect(const char* screen, uint32_t screenW, uint32_t screenH, bool fill, uint32_t budget, std::vector<std::pair<int, const char*>> want)
+static void Expect(const char* screen, uint32_t screenW, uint32_t screenH, bool fill, uint32_t budget, std::vector<std::pair<int, const char*>> want,
+    video::System system = video::System::Linux)
 {
     printf("%s (%ux%u, %s, Auto budget %u):", screen, screenW, screenH, fill ? "Fill Screen" : "Aspect 16:9", budget);
     for (const auto& [setting, text] : want)
     {
-        const std::string got = Label(setting, screenW, screenH, fill, budget);
+        const std::string got = Label(setting, screenW, screenH, fill, budget, system);
         printf("  \"%s\"", got.c_str());
         CHECK(got == text, "%s, entry %d: \"%s\", want \"%s\"", screen, setting, got.c_str(), text);
     }
@@ -123,8 +128,10 @@ int main(int argc, char** argv)
     // 21:9 (Hor+): its own columns.
     Expect("21:9", 3440, 1440, true, 6,
         { { 1, "0.75x (1290x540)" }, { 2, "1x (1720x720)" }, { 3, "1.5x (2580x1080)" }, { 4, "2x (3440x1440)" }, { 6, "3x (5160x2160)" }, { 0, "Auto (3440x1440)" } });
-    // A 19.5:9 phone (a Pixel 7 Pro at its 1080p setting), Auto within a phone's budget of 1.
-    Expect("19.5:9 (a phone)", 2340, 1080, true, 1, { { 1, "0.75x (1170x540)" }, { 2, "1x (1560x720)" }, { 0, "Auto (1280x720)" } });
+    // A 19.5:9 phone, Auto within a phone's budget of 1: an iPhone's steps have its own columns, Android's 1x and 0.75x (a Pixel 7 Pro at its 1080p setting) don't (video::StepIsSquare).
+    Expect("19.5:9 (an iPhone)", 2340, 1080, true, 1, { { 1, "0.75x (1170x540)" }, { 2, "1x (1560x720)" }, { 0, "Auto (1280x720)" } }, video::System::IOS);
+    Expect("19.5:9 (an Android phone)", 2340, 1080, true, 1,
+        { { 1, "0.75x (960x540)" }, { 2, "1x (1280x720)" }, { 3, "1.5x (2340x1080)" }, { 4, "2x (3120x1440)" }, { 0, "Auto (1280x720)" } }, video::System::Android);
     // 21:9 with Aspect Ratio 16:9: its 16:9 box (2560x1440).
     Expect("21:9 Aspect 16:9", 3440, 1440, false, 6, { { 2, "1x (1280x720)" }, { 0, "Auto (2560x1440)" } });
 

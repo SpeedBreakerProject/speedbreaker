@@ -238,7 +238,7 @@ static void TestRenderer(const char* path)
     size_t begin = pass == std::string::npos ? pass : all.find("s_vk->cmdBeginRendering(s_cmd, &ri);", pass);
     CHECK(pass != std::string::npos && begin != std::string::npos && begin - pass < 400, "the pass's step before cmdBeginRendering");
     // Each barrier that waits for what came before marks the done step.
-    for (const char* fn : { "void FullBarrier()", "void NarrowBarrier(", "void ComputeBarrier()" })
+    for (const char* fn : { "void FullBarrier(", "void NarrowBarrier(", "void ComputeBarrier()" })
     {
         size_t at = all.find(fn);
         size_t end = at == std::string::npos ? at : all.find("\n        }\n", at);

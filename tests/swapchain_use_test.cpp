@@ -134,6 +134,9 @@ namespace
     // new swapchain mostly gets the old one's handle (slot) again.
     // `v015Order`: the reports read after the wait's use, with the present's
     // handle, as v0.1.4 and v0.1.5 did.
+    // At least `cycles` recreations, and on a busy machine, where the waiter
+    // hardly gets a turn, more until it has done enough (at most 20 s).
+    constexpr uint64_t kEnoughUses = 1000;
     StressCounts RunStress(bool v015Order, int cycles)
     {
         FakeSwapchain pool[3];
@@ -171,7 +174,9 @@ namespace
             }
         });
         FakeSwapchain* current = nullptr;
-        for (int i = 0; i < cycles; i++)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        const auto enough = [&] { return v015Order ? unsound > 0 : used > kEnoughUses && refused > 0; };
+        for (int i = 0; i < cycles || (!enough() && std::chrono::steady_clock::now() < until); i++)
         {
             // DestroySwapchain: retire, then destroy.
             use.Retire();
@@ -207,21 +212,15 @@ namespace
         const StressCounts c = RunStress(false, kCycles);
         CHECK(c.unsound == 0, "%llu uses reached a destroyed swapchain, or another than their present's", (unsigned long long)c.unsound);
         CHECK(c.destroyedInUse == 0, "%llu swapchains destroyed while in use", (unsigned long long)c.destroyedInUse);
-        CHECK(c.used > 1000 && c.refused > 0, "the waiter both used swapchains (%llu) and was refused stale ones (%llu)",
+        CHECK(c.used > kEnoughUses && c.refused > 0, "the waiter both used swapchains (%llu) and was refused stale ones (%llu)",
             (unsigned long long)c.used, (unsigned long long)c.refused);
-        printf("  %d recreations: %llu uses, %llu refused, %llu unsound\n", kCycles, (unsigned long long)c.used,
+        printf("  %d recreations or more: %llu uses, %llu refused, %llu unsound\n", kCycles, (unsigned long long)c.used,
             (unsigned long long)c.refused, (unsigned long long)c.unsound);
-        // The same with v0.1.5's order must reach destroyed swapchains (it
-        // is a race: up to 5 tries), or the canary proves nothing.
-        uint64_t old = 0;
-        int tries = 0;
-        while (old == 0 && tries < 5)
-        {
-            old += RunStress(true, kCycles).unsound;
-            tries++;
-        }
-        CHECK(old > 0, "v0.1.5's order (the reports read after the wait's lock) never reached a destroyed swapchain in %d tries", tries);
-        printf("  v0.1.5's order: %llu unsound uses (%d tr%s)\n", (unsigned long long)old, tries, tries == 1 ? "y" : "ies");
+        // The same with v0.1.5's order must reach destroyed swapchains (it is
+        // a race: it goes on until it does), or the canary proves nothing.
+        const uint64_t old = RunStress(true, kCycles).unsound;
+        CHECK(old > 0, "v0.1.5's order (the reports read after the wait's lock) never reached a destroyed swapchain in 20 s");
+        printf("  v0.1.5's order: %llu unsound uses\n", (unsigned long long)old);
     }
 
     // The orders v0.1.5 had, step by step: Touch() catches each, so the

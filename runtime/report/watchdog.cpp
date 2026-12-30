@@ -30,6 +30,7 @@
 #include <cpu/guest_thread.h>
 #include <cpu/guest_time.h>
 #include <gpu/command_processor.h>
+#include <gpu/gpu_clock.h>
 #include <ui/ui.h>
 #include <video/presenter.h>
 
@@ -461,6 +462,12 @@ namespace report
                 lastEpoch = epoch;
                 bool paused = ui::CapturingInput() || !visible || suspended;
                 uint64_t frames = gpu::FrameCount();
+                // The GPU's clock and power for the [perf] line; not in the
+                // background, where reading them could keep the GPU awake, and
+                // only while pictures come: whatever a driver does with such a
+                // read while its GPU hangs, the hang report doesn't wait for it.
+                if (!paused && frames != lastFrames)
+                    gpu::clock::Sample();
                 if (frames != lastFrames)
                 {
                     double gap = seconds(now - lastFrameAt);

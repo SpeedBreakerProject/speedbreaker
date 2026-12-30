@@ -22,7 +22,8 @@
 // NFSMW_MENU_HINT=0 never shows it; =1 shows it on every launch, recorded or
 // not, scripted or not (tests).
 // While it shows the game pauses, as for the other notices; A, B, Start, Esc
-// or OK closes it, and it is recorded then.
+// or OK closes it, and so does opening the settings, which works over it (a
+// player does at once what it says). It is recorded then.
 //
 // The words follow what ui.cpp accepts on each platform: F1 everywhere there
 // is a keyboard, Cmd+, on a Mac too, Back + Start together on any controller

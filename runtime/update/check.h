@@ -264,6 +264,9 @@ namespace update
         bool devBuild = true;  // untagged or dirty: never installs an update, only shows the link
         Device device;
     };
+    // As the player reads the running build: "v0.2.4", a Windows beta's
+    // "v0.2.4 beta 7" (its tag has the number; an untagged build has none).
+    std::string RunningLabel(const Running& running);
     // `now`: Unix seconds (a rate limit's reset). On Windows (device) the
     // answer is the list of releases (kListPath), elsewhere the latest one.
     Result Evaluate(const Fetched& fetched, const Running& running, int64_t now);

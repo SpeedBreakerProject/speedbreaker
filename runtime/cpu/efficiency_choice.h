@@ -22,12 +22,20 @@
 //     heaviest city scenes (#71).
 //   - Android: Other here; its own row is cpu/efficiency_android.h's,
 //     added on Android only.
-//   - Anything else (the Steam Frame, other Linux, Windows): none, the
-//     v0.2.5 waits, until measured there.
-//   - PR #93's four (cpsync, d3dsync, regmemsync, yieldsync): on Apple; off
-//     on every other machine until measured there;
-//     NFSMW_EFFICIENCY names them (a list without them, such as
-//     "cpspin,gpuwait,sleep0,lateguard", runs without them).
+//   - Windows: PR #93's four. Its sleeps end on a 1 ms timer at the earliest,
+//     so nothing backs off to short ones there (cpu/backoff.h), and two of
+//     the game's threads polled flat out all the time; what blocks on an
+//     event needs no timer (an Intel UHD 620 laptop, 2026-12-29: 36 fps in a
+//     race as before with 17 instead of 41% of the processor, steadier).
+//     #71's four sleep (or only shorten a spin that cpsync ends): off.
+//   - Anything else (the Steam Frame, other Linux): none, the v0.2.5 waits,
+//     until measured there.
+//   - PR #93's four (cpsync, d3dsync, regmemsync, yieldsync): on Apple and
+//     Windows; off on every other machine until they gain something there
+//     (the Steam Machine, 2026-12-29: 1 to 3% less processor work, inside
+//     the runs' spread, the same 60 fps). NFSMW_EFFICIENCY names them (a list
+//     without them, such as "cpspin,gpuwait,sleep0,lateguard", runs without
+//     them).
 #pragma once
 #include <string_view>
 
@@ -45,6 +53,7 @@ namespace efficiency
         Apple,
         SteamDeck,
         SteamMachine,
+        Windows,
         Other,
     };
 
@@ -75,23 +84,21 @@ namespace efficiency
         for (int c = 0; c < kChoiceCount; c++)
         {
             const std::string_view name = kChoiceNames[c];
-            out[c] = m == Machine::Apple ||
+            out[c] = m == Machine::Apple || (m == Machine::Windows && c >= kFirstSync) ||
                      (c < kFirstSync && ((m == Machine::SteamDeck && (name == "cpspin" || name == "lateguard")) ||
                                          (m == Machine::SteamMachine && (name == "cpspin" || name == "sleep0" || name == "lateguard"))));
         }
     }
 
-    // A change's state as the [efficiency] line gives it. d3dsync blocks
-    // inside the GPU-wait back-off (debug/d3d_waits.cpp's BackOff, behind
-    // backoff::Enabled(kGpuWait): Linux and Apple only, and off with
-    // NFSMW_GPU_WAIT_BACKOFF=0), so where that is off it does nothing, and
-    // the line says so.
-    inline const char* StateText(int c, bool on, bool gpuWaitBackOff)
+    // A change's state as the [efficiency] line gives it. With
+    // NFSMW_GPU_WAIT_BACKOFF=0 D3D's GPU waits spin throughout
+    // (debug/d3d_waits.cpp's BackOff): d3dsync does nothing then, and the
+    // line says so.
+    inline const char* StateText(int c, bool on, bool gpuWaitsSpin)
     {
         if (!on)
             return " off";
-        return std::string_view(kChoiceNames[c]) == "d3dsync" && !gpuWaitBackOff ? " on (no effect: the GPU-wait back-off is off here)"
-                                                                                : " on";
+        return std::string_view(kChoiceNames[c]) == "d3dsync" && gpuWaitsSpin ? " on (no effect: NFSMW_GPU_WAIT_BACKOFF=0)" : " on";
     }
 
     // What a run starts with: `setting` is NFSMW_EFFICIENCY (nullptr when unset;

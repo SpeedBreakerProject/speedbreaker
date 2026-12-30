@@ -312,8 +312,8 @@ namespace install
         if (!check.manifest)
             what = "default.xex is missing";
         else if (missing && wrong)
-            what = std::format("{} of the disc's {} files are missing and {} {} the wrong size", missing, check.listed, wrong,
-                wrong == 1 ? "is" : "are");
+            what = std::format("{} of the disc's {} files {} missing and {} {} the wrong size", missing, check.listed,
+                missing == 1 ? "is" : "are", wrong, wrong == 1 ? "is" : "are");
         else if (missing)
             what = std::format("{} of the disc's {} files {} missing", missing, check.listed, missing == 1 ? "is" : "are");
         else

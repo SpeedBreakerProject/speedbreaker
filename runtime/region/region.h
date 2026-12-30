@@ -134,9 +134,11 @@ namespace region
         PPC_FUNC(SB_PAL_ES_IMP(name)); \
         PPC_FUNC(SB_PAL_ES_SUB(name)) { ::name(ctx, base); } \
     }
+#define SB_PAL_ES_AHEAD(name) namespace pal_es { PPC_FUNC(SB_PAL_ES_IMP(name)); }
 #define SB_PAL_ES_ORIGINAL(name) ::region::IsPalEs() ? pal_es::SB_PAL_ES_IMP(name) :
 #else
 #define SB_PAL_ES_FORWARD(name)
+#define SB_PAL_ES_AHEAD(name)
 #define SB_PAL_ES_ORIGINAL(name)
 #endif
 
@@ -150,9 +152,11 @@ namespace region
         PPC_FUNC(SB_PAL_DE_IMP(name)); \
         PPC_FUNC(SB_PAL_DE_SUB(name)) { ::name(ctx, base); } \
     }
+#define SB_PAL_DE_AHEAD(name) namespace pal_de { PPC_FUNC(SB_PAL_DE_IMP(name)); }
 #define SB_PAL_DE_ORIGINAL(name) ::region::IsPalDe() ? pal_de::SB_PAL_DE_IMP(name) :
 #else
 #define SB_PAL_DE_FORWARD(name)
+#define SB_PAL_DE_AHEAD(name)
 #define SB_PAL_DE_ORIGINAL(name)
 #endif
 
@@ -166,9 +170,11 @@ namespace region
         PPC_FUNC(SB_PAL_UK_IMP(name)); \
         PPC_FUNC(SB_PAL_UK_SUB(name)) { ::name(ctx, base); } \
     }
+#define SB_PAL_UK_AHEAD(name) namespace pal_uk { PPC_FUNC(SB_PAL_UK_IMP(name)); }
 #define SB_PAL_UK_ORIGINAL(name) ::region::IsPalUk() ? pal_uk::SB_PAL_UK_IMP(name) :
 #else
 #define SB_PAL_UK_FORWARD(name)
+#define SB_PAL_UK_AHEAD(name)
 #define SB_PAL_UK_ORIGINAL(name)
 #endif
 
@@ -192,3 +198,11 @@ namespace region
     PPC_FUNC(name)
 #define SB_ORIGINAL(name) __imp__##name
 #endif
+
+// Declares the original of a function for helpers that call SB_ORIGINAL(name)
+// above its hook in the file.
+#define SB_ORIGINAL_AHEAD(name) \
+    extern "C" PPC_FUNC(__imp__##name); \
+    SB_PAL_ES_AHEAD(name) \
+    SB_PAL_DE_AHEAD(name) \
+    SB_PAL_UK_AHEAD(name)

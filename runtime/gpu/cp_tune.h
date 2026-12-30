@@ -7,16 +7,18 @@
 // Each change has its own switch, with "alt" for an A/B in one run (on in
 // odd 120-frame windows, as gpu/tiler_passes.h's switches; the [cpstats]
 // line of NFSMW_CP_STATS says which window ran which):
-//   NFSMW_CP_NEON_INDICES  the draw's 16-bit indices searched for 0xFFFF (the
-//                          16-bit choice) and converted into the ring eight
-//                          or sixteen at a time with NEON, instead of one at
-//                          a time: the same values (ConvertIndicesRef is the
-//                          rule, and NFSMW_CP_OPT_VERIFY=1 compares every
-//                          index with the guest's on the phone).
+//   NFSMW_CP_NEON_INDICES  the draw's 16-bit indices converted into the ring
+//                          eight or sixteen at a time with NEON, instead of
+//                          one at a time: the same values (ConvertIndicesRef
+//                          is the rule, and NFSMW_CP_OPT_VERIFY=1 compares
+//                          every index with the guest's on the phone). (The
+//                          search for 0xFFFF before it is every platform's
+//                          now: gpu/index_scan.h.)
 //   NFSMW_CP_TEXTURE_BITS  the draw's texture slots visited by their mask's
 //                          set bits (lowest first) instead of all 96 slot
 //                          numbers with a test each: the same slots, in the
-//                          same order, so the same descriptors.
+//                          same order, so the same descriptors. (On the other
+//                          platforms on too; there 0 turns it off, no "alt".)
 //   NFSMW_CP_NEON_REGISTERS a run of register writes (mostly shader
 //                          constants: ~600k registers in a heavy frame) turned
 //                          from the guest's big-endian dwords into the
@@ -52,6 +54,8 @@
 //                          indices' offset for every draw: the same indices
 //                          read (the offset is 256-aligned, so a whole number
 //                          of indices), one Vulkan call a draw fewer.
+//                          (On the other platforms on too, gpu/index_binding.h;
+//                          there 0 turns it off, no "alt".)
 //   NFSMW_CP_NARROW_COPIES a small vertex range (up to 64 KB, copied into the
 //                          ring for every draw) that the vertex shader fetches
 //                          by vertex index is copied as the draw's vertices
@@ -78,6 +82,8 @@
 //                          copy with guest memory at the draw, and counts.
 #pragma once
 
+#include <gpu/index_scan.h>
+#include <gpu/slot_bits.h>
 #include <gpu/tiler_passes.h>
 
 #include <algorithm>
@@ -215,17 +221,6 @@ namespace gpu::cptune
         static const Switch s = gpu::tiler::SwitchFromEnv("NFSMW_CP_INDEX_BASE", kIndexBaseDefault);
         return s;
     }
-    // NFSMW_CP_INDEX_BASE: the index buffer bound in the command buffer
-    // (renderer.cpp's state epoch, which a new command buffer and compute work
-    // move on) and its index type.
-    struct IndexBinding
-    {
-        uint64_t epoch = 0;
-        int type = -1;
-    };
-    inline IndexBinding g_indexBinding;
-    // The draw's firstIndex for indices at `offset` bytes into the bound buffer.
-    constexpr uint32_t FirstIndex(uint64_t offset, bool indices16) { return uint32_t(offset / (indices16 ? 2u : 4u)); }
 
     inline constexpr Switch kNarrowCopiesDefault{ 1, false };
     inline const Switch& NarrowCopies()
@@ -320,28 +315,8 @@ namespace gpu::cptune
     // ---------------------------------------------------------------------
     // Indices.
 
-    // Any of the n 16-bit values equal to v.
-    inline bool HasU16(const uint16_t* p, uint32_t n, uint16_t v)
-    {
-        uint32_t i = 0;
-#if defined(__aarch64__)
-        const uint16x8_t key = vdupq_n_u16(v);
-        for (; i + 32 <= n; i += 32)
-        {
-            const uint16x8_t a = vceqq_u16(vld1q_u16(p + i), key), b = vceqq_u16(vld1q_u16(p + i + 8), key);
-            const uint16x8_t c = vceqq_u16(vld1q_u16(p + i + 16), key), d = vceqq_u16(vld1q_u16(p + i + 24), key);
-            if (vmaxvq_u16(vorrq_u16(vorrq_u16(a, b), vorrq_u16(c, d))))
-                return true;
-        }
-        for (; i + 8 <= n; i += 8)
-            if (vmaxvq_u16(vceqq_u16(vld1q_u16(p + i), key)))
-                return true;
-#endif
-        for (; i < n; i++)
-            if (p[i] == v)
-                return true;
-        return false;
-    }
+    // Any of the n 16-bit values equal to v (gpu/index_scan.h: every platform's).
+    using gpu::indexscan::HasU16;
 
     // The guest's 32-bit word in the order an endian mode gives (renderer.cpp's
     // GpuSwap): 0 none, 1 8in16, 2 8in32, 3 16in32.
@@ -463,15 +438,8 @@ namespace gpu::cptune
     }
 
     // ---------------------------------------------------------------------
-    // Texture slots: f(d, n) for each set bit n of masks[d], d = 0..2, n
-    // lowest first (the order of the 96-slot loop it replaces).
-    template<typename F>
-    inline void ForEachSlot(const uint32_t (&masks)[3], F&& f)
-    {
-        for (uint32_t d = 0; d < 3; d++)
-            for (uint32_t bits = masks[d]; bits; bits &= bits - 1)
-                f(d, uint32_t(__builtin_ctz(bits)));
-    }
+    // Texture slots by their masks' set bits (gpu/slot_bits.h: every platform's).
+    using gpu::slots::ForEachSlot;
 
     // The switches' levels for the frame being recorded, read once a frame
     // (OnFrame, from renderer.cpp's OnSwap) instead of at every use.

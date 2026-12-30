@@ -22,8 +22,9 @@ namespace
 
 namespace platform
 {
-    uint8_t* MapGuestSpace()
+    uint8_t* MapGuestSpace(uint8_t** unwatched)
     {
+        *unwatched = nullptr;
         HMODULE kernelBase = GetModuleHandleW(L"kernelbase.dll");
         auto virtualAlloc2 = kernelBase ? reinterpret_cast<VirtualAlloc2Fn>(GetProcAddress(kernelBase, "VirtualAlloc2")) : nullptr;
         auto mapViewOfFile3 = kernelBase ? reinterpret_cast<MapViewOfFile3Fn>(GetProcAddress(kernelBase, "MapViewOfFile3")) : nullptr;
@@ -74,6 +75,12 @@ namespace platform
                 viewsOk = false;
                 break;
             }
+        }
+        if (viewsOk)
+        {
+            *unwatched = static_cast<uint8_t*>(MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, SIZE_T(kPhysicalSize)));
+            if (!*unwatched)
+                fprintf(stderr, "[memory] no unwatched view of physical memory: error %lu\n", GetLastError());
         }
         CloseHandle(section);
         if (!viewsOk)

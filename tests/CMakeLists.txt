@@ -31,11 +31,20 @@ else()
 endif()
 
 sb_test(block_ranges_test)
+sb_test(motion_camera_test ARGS ${RT}/gpu/renderer.cpp ${RT}/game/hfr.cpp)  # renderer.cpp's Draw and hfr.cpp's Publish are read
 sb_test(shader_patch_test SOURCES ${RT}/gpu/shader_translator.cpp ${RT}/gpu/xenos/ucode.cpp)
+# The Xbox 360 achievements' data (game/achievements_data.h, header only): the SPA
+# (XDBF) parser, the XEX resource lookup, the Blacklist sync and achievements.txt.
+# NFSMW_SPA_FILE=<the SPA cut from your own default.xex> checks the real one too.
+sb_test(achievements_test)
 # Where guest memory and the upload ring go (gpu/memory_plan.h, header only).
 sb_test(memory_plan_test)
 # A discrete GPU's PCIe link for the logs (gpu/pcie_link.h, header only; issue #40).
 sb_test(pcie_link_test)
+# The GPU's clock and power on the [perf] line (gpu/gpu_sensors.h), the power line and the
+# memory modules of the system summary (report/linux_hardware.h): header only; issue #121.
+sb_test(gpu_sensors_test)
+sb_test(linux_hardware_test)
 # Linux's /proc/<pid>/task/<tid>/stat as the [cpu] line reads it (report/proc_stat.h,
 # header only; NFSMW_CPU_LOG on SteamOS, item #71): sample texts, and on Linux this
 # test's own thread.
@@ -49,9 +58,10 @@ sb_test(efficiency_choice_test ARGS ${RT}/cpu/efficiency.cpp)
 # PR #93's blocking waits (cpu/sync_wait.h, header only): the event count they
 # block on (no lost wake-up in 20,000 hand-overs), the vblank addresses, the
 # command processor's park deadline, the write watch's stall while it parks
-# (one ask, no completion lost), the frame hand-over's tests; and that the waits
-# for a file request use it (the freeze as a race loads).
-sb_test(sync_wait_test ARGS ${RT}/kernel/imports_sync.cpp)
+# (one ask, no completion lost), the frame hand-over's tests; that the waits
+# for a file request use it (the freeze as a race loads); and that every
+# interrupt of the GPU's wakes the waits on what its handler writes.
+sb_test(sync_wait_test ARGS ${RT}/kernel/imports_sync.cpp ${RT}/gpu/command_processor.cpp)
 if(WIN32)
     target_link_libraries(sync_wait_test PRIVATE winmm)  # timeBeginPeriod
 endif()
@@ -83,14 +93,24 @@ sb_test(depth24_pack_test ARGS ${RT}/gpu/renderer.cpp)
 # its GLSL run on this machine's Vulkan device against a CPU decoder,
 # bit for bit (CPU checks only where there's no device); renderer.cpp is
 # read to check the untile splices it. Needs glslang and a Vulkan loader.
+# The same for the resolves' own pipelines (gpu/resolve_case.h): on this
+# machine's Vulkan device each stores, word for word, what the resolve shader
+# in renderer.cpp stores for its kind.
 find_package(glslang CONFIG QUIET)
 find_package(Vulkan QUIET)
 if(TARGET glslang::glslang AND TARGET Vulkan::Vulkan)
-    sb_test(bc_decode_test ARGS ${RT}/gpu/renderer.cpp)
-    target_link_libraries(bc_decode_test PRIVATE glslang::glslang glslang::glslang-default-resource-limits Vulkan::Vulkan)
-    if(TARGET glslang::SPIRV)
-        target_link_libraries(bc_decode_test PRIVATE glslang::SPIRV)
-    endif()
+    foreach(gpu_test bc_decode_test resolve_case_test)
+        sb_test(${gpu_test} ARGS ${RT}/gpu/renderer.cpp)
+        target_link_libraries(${gpu_test} PRIVATE glslang::glslang glslang::glslang-default-resource-limits Vulkan::Vulkan)
+        if(TARGET glslang::SPIRV)
+            target_link_libraries(${gpu_test} PRIVATE glslang::SPIRV)
+        endif()
+    endforeach()
+    # The render targets' images in the layouts for their use
+    # (gpu/target_layouts.h): which ones, their moves through passes and
+    # copies, and renderer.cpp's use of the rules. (Vulkan's headers only.)
+    sb_test(target_layouts_test ARGS ${RT}/gpu/renderer.cpp)
+    target_link_libraries(target_layouts_test PRIVATE Vulkan::Vulkan)
 endif()
 # Depth-only draws run no pixel shader (gpu/depth_only.h, header only): the
 # sun's shadow pass as the game draws it, and renderer.cpp's Draw using the
@@ -140,6 +160,34 @@ sb_test(tiler_passes_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp)
 # slot sizes; renderer.cpp and presenter.cpp are read to check every use is
 # Android only.
 sb_test(tiler2_test ARGS ${RT}/gpu/renderer.cpp ${RT}/video/presenter.cpp ${RT}/ui/ui.cpp)
+# Which submits may cut a pass the guest is still drawing (gpu/pass_cut.h,
+# header only; GitHub #57); renderer.cpp is read to check that they ask.
+sb_test(pass_cut_test ARGS ${RT}/gpu/renderer.cpp)
+# What a shader's descriptor of the upload ring binds: the whole ring, or its
+# data's slot where a GPU can't bind that much (gpu/ring_slots.h, header only);
+# renderer.cpp is read to check that every shader's view goes through it.
+sb_test(ring_slots_test ARGS ${RT}/gpu/renderer.cpp)
+# A draw's texture slots by the set bits of their masks (gpu/slot_bits.h,
+# header only); renderer.cpp is read to check that both of a draw's walks go
+# through it.
+sb_test(slot_bits_test ARGS ${RT}/gpu/renderer.cpp)
+# A draw's 16-bit indices searched for 0xFFFF many at a time (header only),
+# as one at a time finds it; the renderer's text says it does.
+sb_test(index_scan_test ARGS ${RT}/gpu/renderer.cpp)
+# Runs of plain GPU registers out of a command buffer (gpu/register_runs.h):
+# word for word; no register that the command processor treats specially, or
+# that the game's code reads back, is one.
+sb_test(register_runs_test ARGS ${RT}/gpu/command_processor.cpp ${RT}/video/display_gamma.h ${ROOT}/ppc)
+# (Both of them with the instructions the x86 runtime is built for.)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    target_compile_options(register_runs_test PRIVATE -mavx2)
+    target_compile_options(index_scan_test PRIVATE -mavx2)
+endif()
+# The copies kept of vertices and index lists that don't change
+# (gpu/still_store.h), against a memory and a write watch of its own; how
+# renderer.cpp uses them.
+sb_test(still_store_test ARGS ${RT}/gpu/renderer.cpp)
+sb_test(draw_scratch_test ARGS ${RT}/gpu/renderer.cpp)
 # Android's cheaper command processor work a draw (gpu/cp_tune.h, header
 # only) and its NFSMW_CP_STATS diagnostic (gpu/cp_stats.h): the NEON index
 # search and conversion against the one-at-a-time rule, the texture slots'
@@ -165,6 +213,9 @@ sb_test(last_pad_test ARGS ${RT}/hid/input.cpp)
 # (hid/android_pads.h, header only; GitHub #154); input.cpp is read to check
 # it looks at each device as it comes.
 sb_test(android_pads_test ARGS ${RT}/hid/input.cpp)
+# Controllers left to macOS on a Mac, with a layout of our own (hid/mac_pads.h,
+# header only; GitHub #123); input.cpp is read to check SDL gets both in time.
+sb_test(mac_pads_test ARGS ${RT}/hid/input.cpp)
 # The police vid-cam's side bars, the intro's black frames, the results
 # screen's backdrop and what fills the screen round them (gpu/edge_bars.h,
 # header only), and the menu graffiti's raise at every screen shape (GitHub
@@ -193,6 +244,9 @@ sb_test(save_import_test ARGS ${CMAKE_CURRENT_BINARY_DIR}/save_import_scratch)
 # A saved pipeline cache from another GPU, driver or OS version, and the log
 # line that says so (gpu/pipeline_cache_header.h, header only).
 sb_test(pipeline_cache_header_test)
+# A store with a hole in it, one that two starts in a row did not survive, and
+# a stored shader cut short (gpu/shader_store.h, header only).
+sb_test(shader_store_test)
 sb_test(picture_fit_test SOURCES ${RT}/video/picture_fit.cpp)
 # GitHub #34's native rows and columns (video::NativeShape, AutoNativeScale):
 # a Steam Deck's 1280x800 at 1x renders 1280x800, 16:9 pictures keep their
@@ -321,6 +375,8 @@ sb_test(repeats_test)
 sb_test(refresh_notice_test SOURCES ${RT}/video/refresh_fit.cpp ${SB_SETTINGS_SOURCES}
     ARGS ${CMAKE_CURRENT_BINARY_DIR}/refresh_notice_scratch)
 target_link_libraries(refresh_notice_test PRIVATE ${SB_SETTINGS_LIBS})
+# Settings > Input > Vibration Strength (hid/rumble_strength.h): the motors' share.
+sb_test(rumble_strength_test)
 # The one-time note that an Xbox controller by USB on a Mac takes no rumble
 # (hid/rumble_note.h): a wired Xbox pad on a Mac gets it once, a DualSense
 # wired, an Xbox pad over Bluetooth and other platforms never; the dismissal
@@ -332,9 +388,10 @@ target_link_libraries(rumble_note_test PRIVATE ${SB_SETTINGS_LIBS})
 # (a calm moment, not recorded, not a scripted run), its words on each
 # platform, and the record in settings.toml ([app] menu_hint, which opening
 # the settings sets too), in a scratch folder (user/settings.cpp); Android's
-# Back opens them (ui/ui.cpp, the app's manifest).
+# Back opens them (ui/ui.cpp, the app's manifest); what the hint says works
+# while it is still up (ui/ui.cpp, ui/notice.cpp).
 sb_test(menu_hint_test SOURCES ${SB_SETTINGS_SOURCES}
-    ARGS ${CMAKE_CURRENT_BINARY_DIR}/menu_hint_scratch ${RT}/ui/ui.cpp ${RT}/../scripts/android/app/AndroidManifest.xml)
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/menu_hint_scratch ${RT}/ui/ui.cpp ${RT}/../scripts/android/app/AndroidManifest.xml ${RT}/ui/notice.cpp)
 target_link_libraries(menu_hint_test PRIVATE ${SB_SETTINGS_LIBS})
 # How late the guest vblank's thread wakes on this machine, alone and with
 # every core busy (video/vblank_timer.cpp; checked on macOS, where its
@@ -371,6 +428,10 @@ sb_test(ea_cpu_budget_test ARGS ${ROOT}/ppc)
 # callbacks and the output device as a model, with late blocks and a mixer that
 # stops, and the generated code (ppc/) read to check what it relies on.
 sb_test(ea_mixer_test ARGS ${ROOT}/ppc)
+# Direct3D's stamps on vertex and index buffers, stored past the write watch
+# (game/buffer_stamps.h, header only): the rules, and the game's two functions
+# in the generated code (ppc/), instruction by instruction.
+sb_test(buffer_stamps_test ARGS ${ROOT}/ppc)
 # The present waiter uses a swapchain only while it is the current one, and
 # none is destroyed under such a use (video/swapchain_use.h, header only):
 # fake swapchains destroyed and made again under a waiting thread; presenter.cpp
@@ -411,10 +472,20 @@ sb_test(light_trails_test)
 # The World Map cursor's step at the 360's 30 fps speed (game/map_cursor.h,
 # header only; GitHub issue #14).
 sb_test(map_cursor_test)
+# The World Map's police cars flash at the 360's 30 fps pace
+# (game/map_police.h, header only).
+sb_test(map_police_test)
+# The picture's exposure follows the light at the 360's 30 fps pace
+# (game/eye_adaptation.h, header only).
+sb_test(eye_adaptation_test)
 # The mini-map's road tiles meet at their joins (game/mini_map.h; GitHub issue
 # #145): a map of four tiles as the game draws it, with the fix and without,
 # and the hook's order in game/mini_map.cpp.
 sb_test(mini_map_test ARGS ${RT}/game/mini_map.cpp)
+# A spoken event the game has no record of (game/speech_record.h; GitHub issue
+# #46: a read through an empty pointer): the generated code (ppc/) read to
+# check the one unchecked question and what it reads, and the hook.
+sb_test(speech_record_test ARGS ${ROOT}/ppc ${RT}/game/speech_record.cpp)
 # SPIKE (the 120 fps study): the in-between picture's pose blending (game/hfr_blend.h, header only).
 sb_test(hfr_blend_test)
 sb_test(hfr_schedule_test)
@@ -432,6 +503,8 @@ sb_test(cursor_idle_test ARGS ${RT}/ui/ui.cpp)
 sb_test(report_zip_test SOURCES ${RT}/report/zip.cpp ARGS ${CMAKE_CURRENT_BINARY_DIR}/report_zip_out)
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+    # What the downloads' read-mes say about going online fits the setting's default.
+    add_test(NAME readme_update_check COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/readme_update_check.py ${ROOT})
     # What report_zip_test wrote, read back with independent code.
     add_test(NAME report_zip_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/report_zip_check.py
         ${CMAKE_CURRENT_BINARY_DIR}/report_zip_out)
@@ -635,6 +708,13 @@ if(Python3_Interpreter_FOUND)
     # wrapper form; Linux's and clang-cl's alias form, with LF or CRLF): the
     # same namespaced files from each.
     add_test(NAME region_ppc_test COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/region_ppc_test.py ${ROOT}/scripts/region_ppc.py)
+    # scripts/local_registers.py on the same forms (what it hands over and what it
+    # leaves alone), and the runtime names every register of a caller it reads.
+    add_test(NAME local_registers_test COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/local_registers_test.py ${ROOT})
+    # Functions of the game that XenonRecomp cut off too early (its memset lost
+    # its last two bytes): the runtime replaces each one, and a new ppc/ can't
+    # bring another unnoticed.
+    add_test(NAME cut_functions_check COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/cut_functions_check.py ${ROOT} ${ROOT}/ppc mw)
 endif()
 # The SteamOS launcher's hybrid-graphics part (NVIDIA PRIME render offload,
 # scripts/steamos/bundle/speedbreaker.sh) on made-up /sys, /proc and Vulkan
@@ -698,9 +778,9 @@ if(ANDROID)
         target_link_libraries(${t} PRIVATE SDL3::SDL3 log)
     endforeach()
 endif()
-# The Key options (Settings > Controls): the table, the [keys] names in the
-# file, and what Set accepts (user/settings.cpp and the toml++ XenonRecomp
-# vendors; no SDL).
+# Settings > Controls options (user/settings.h): all 76 operation Key
+# options in [keys], v0.2.8 defaults, and one-time legacy [keys] migration
+# (user/settings.cpp, platform/file_io, and XenonRecomp's vendored toml++; no SDL).
 sb_test(settings_keys_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(settings_keys_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(settings_keys_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
@@ -721,17 +801,20 @@ target_include_directories(fixes_rows_test SYSTEM PRIVATE ${ROOT}/tools/XenonRec
 sb_test(language_test SOURCES ${SB_SETTINGS_SOURCES})
 target_link_libraries(language_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(language_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
-# Settings > Controls > Controller (GitHub #27): the game's attrib keys, a
-# layout's rules (game/controller_layout.h, header only) and its [controller]
-# options (user/settings.cpp): defaults, swaps, the settings.toml round trip.
-sb_test(controller_layout_test SOURCES ${SB_SETTINGS_SOURCES} ARGS ${CMAKE_CURRENT_BINARY_DIR}/controller_layout_scratch)
+# Settings > Controls > Controller (game/controller_layout.h, header only, and
+# settings.cpp): every default button, swaps without leaving an action unbound
+# or two on the same control, every alias and every ControlType/Normalize round
+# trip. Uses a scratch directory inside build/tests/.
+sb_test(controller_layout_test SOURCES ${SB_SETTINGS_SOURCES}
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/controller_layout_scratch)
 target_link_libraries(controller_layout_test PRIVATE ${SB_SETTINGS_LIBS})
 target_include_directories(controller_layout_test SYSTEM PRIVATE ${ROOT}/tools/XenonRecomp/thirdparty/tomlplusplus/include)
-# ...the keyboard and a wheel keeping the game's own bindings while a layout
-# is in use (game/controller_split.h), and the Controls page's legend on the
-# Controller rows (ui/controls_legend.h); header only.
+# ...per-map context routing, keyboard/wheel split & merge (game/controller_split.h,
+# game/controller_keys.h), and the Controls page's footer legend (ui/controls_legend.h);
+# header only.
 sb_test(controller_split_test)
-# The keyboard's controls and how held keys become a pad (hid/key_map.h), header only.
+# Xbox 360 control primitives (hid/key_map.h) and NFSMW operation mapping across
+# all 10 Control Types (game/controller_keys.h); header only.
 sb_test(key_map_test)
 # A USB steering wheel as the pad (hid/wheel_map.h, header only): which
 # joystick is a wheel, which of its axes is the wheel and which are its
@@ -799,7 +882,8 @@ sb_test(switch_tables_test ARGS ${ROOT}/config/switch_tables.toml ${ROOT}/config
 # The write watch around CPU write faults, on physical memory mapped as the
 # runtime maps it (three windows of one shared object), with kCpSync off and on
 # (the "park storm": a store waiting for submitted work wakes the parked
-# command processor once, not at every poll).
+# command processor once, not at every poll), and the stores past the watch
+# (Memory::unwatched).
 sb_test(write_watch_test SOURCES ${RT}/kernel/write_watch.cpp ${RT}/cpu/guest_time.cpp)
 target_include_directories(write_watch_test PRIVATE ${RT}/kernel ${RT}/thirdparty/o1heap ${ROOT}/ppc
     ${ROOT}/tools/XenonRecomp/XenonUtils ${ROOT}/tools/XenonRecomp/thirdparty/simde)

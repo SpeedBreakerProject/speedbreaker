@@ -11,6 +11,7 @@
 //   build/cp_tune_test runtime/gpu/renderer.cpp runtime/gpu/command_processor.cpp
 #include <gpu/cp_stats.h>
 #include <gpu/cp_tune.h>
+#include <gpu/index_binding.h>
 
 #include <algorithm>
 #include <chrono>
@@ -211,8 +212,8 @@ static void TestFirstIndex()
     // Indices at a 256-aligned ring offset: a whole number of them past the ring's start.
     for (uint64_t off : { 0ull, 256ull, 4096ull * 3 + 512, 16ull * 1024 * 1024 * 11 + 256, 224ull * 1024 * 1024 - 256 })
     {
-        CHECK(uint64_t(FirstIndex(off, true)) * 2 == off, "16-bit at %llu", (unsigned long long)off);
-        CHECK(uint64_t(FirstIndex(off, false)) * 4 == off, "32-bit at %llu", (unsigned long long)off);
+        CHECK(uint64_t(gpu::indices::First(off, true)) * 2 == off, "16-bit at %llu", (unsigned long long)off);
+        CHECK(uint64_t(gpu::indices::First(off, false)) * 4 == off, "32-bit at %llu", (unsigned long long)off);
     }
 }
 
@@ -387,12 +388,13 @@ int main(int argc, char** argv)
     {
         const std::string renderer = ReadFile(argv[1]), cp = ReadFile(argv[2]);
         CHECK(!renderer.empty() && !cp.empty(), "the sources");
-        const auto names = { "cp_tune.h", "cp_stats.h", "gpu::cptune", "gpu::cpstats", "cptune::", "cpstats::", "CpStatsLine", "textureBits",
-            "slotMasks", "NFSMW_CP_NEON_INDICES", "NFSMW_CP_TEXTURE_BITS", "NFSMW_CP_STATS", "batchStart", "submitStart", "idleSubmitStart",
+        // (The texture slots by their set bits, and the index buffer bound once, are every platform's: tests/slot_bits_test.cpp, gpu/index_binding.h.)
+        const auto names = { "cp_tune.h", "cp_stats.h", "gpu::cptune", "gpu::cpstats", "cptune::", "cpstats::", "CpStatsLine",
+            "NFSMW_CP_NEON_INDICES", "NFSMW_CP_STATS", "batchStart", "submitStart", "idleSubmitStart",
             "NFSMW_CP_COPY_REUSE", "copyReuse", "reuseAt", "reusedCount", "reuseSubmission", "redirectReused", "lastCopies", "NFSMW_CP_NEON_REGISTERS", "NeonRegisters", "SwapWords",
             "NFSMW_CP_CONST_REUSE", "ConstReuse", "constReuse", "ConstImage", "constImageBuilt", "s_constImage", "s_constCur", "g_constReused",
             "g_constCompared", "lastConstReused", "NFSMW_CP_STATIC_VERTICES", "StaticVertices", "staticVertices", "g_static", "StaticEntry",
-            "s_shadowCopyHost", "lastGuarded", "NFSMW_CP_INDEX_BASE", "IndexBase", "g_indexBinding", "firstIndex", "g_on.", "OnFrame", "NFSMW_CP_NARROW_COPIES", "narrowCopy", "copyMin", "MinMaxU16", "g_narrowed", "kNarrowCopyMin" };
+            "s_shadowCopyHost", "lastGuarded", "g_on.", "OnFrame", "NFSMW_CP_NARROW_COPIES", "narrowCopy", "copyMin", "MinMaxU16", "g_narrowed", "kNarrowCopyMin" };
         CHECK(OffAndroidUses(renderer, names, "renderer.cpp") == 0, "renderer.cpp: every use on Android only");
         CHECK(OffAndroidUses(cp, names, "command_processor.cpp") == 0, "command_processor.cpp: every use on Android only");
         CHECK(renderer.find("#include \"cp_tune.h\"") != std::string::npos && cp.find("#include \"cp_stats.h\"") != std::string::npos,

@@ -5,6 +5,7 @@
 #include <stdafx.h>
 #include "dispatcher.h"
 #include "function.h"
+#include <cpu/caller_register.h>
 #include <cpu/guest_thread.h>
 #include <cpu/guest_time.h>
 #include <cpu/backoff.h>
@@ -391,13 +392,13 @@ SB_HOOK(sub_8262D790)
         {
             guesttime::WaitWhileSuspended();  // as KeDelayExecutionThread's polls
             HandOverChanged();                // back at its wait: it cleared the word
-            HandOverBlock(base, ctx.r27.u32 - 12480, syncwait::HandOverSide::Worker);
+            HandOverBlock(base, SB_CALLER_REGISTER(0x82441BBC, r27).u32 - 12480, syncwait::HandOverSide::Worker);
             return;
         }
         if (ctx.lr == gameWait)  // the game thread, waiting for the frame before to be played
         {
             guesttime::WaitWhileSuspended();
-            HandOverBlock(base, ctx.r31.u32 - 12480, syncwait::HandOverSide::Main);
+            HandOverBlock(base, SB_CALLER_REGISTER(0x82441E4C, r31).u32 - 12480, syncwait::HandOverSide::Main);
             return;
         }
     }

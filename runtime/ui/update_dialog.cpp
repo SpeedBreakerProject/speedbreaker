@@ -349,11 +349,11 @@ namespace ui
         if (status.phase == update::Phase::Checking)
             ImGui::TextDisabled("Checking...");
         else if (!status.result)
-            ImGui::TextDisabled("This version: v%s", update::RunningVersion().c_str());
+            ImGui::TextDisabled("This version: %s", update::RunningLabel(update::RunningBuild()).c_str());
         else if (status.result->outcome == update::Outcome::Available)
         {
             PushAccentText();
-            ImGui::Text("%s (you have v%s)", status.result->headline.c_str(), status.result->current.c_str());
+            ImGui::Text("%s (you have %s)", status.result->headline.c_str(), update::RunningLabel(update::RunningBuild()).c_str());
             PopAccentText();
         }
         else if (status.result->outcome == update::Outcome::UpToDate)

@@ -2,8 +2,10 @@
 #pragma once
 #include <xbox.h>
 
-#define MSGID(Area, Number) (uint32_t)((uint16_t)(Area) << 16 | (uint16_t)(Number))
-#define MSG_AREA(msgid)     (((msgid) >> 16) & 0xFFFF)
+// Notification ids (XN_*): the area in bits 25-30, the number in the low 16.
+// A listener's areas are a mask of 1 << area: 0 system, 1 Live, 5 XMP, ...
+#define MSGID(Area, Number) (uint32_t)((uint32_t)(Area) << 25 | (uint16_t)(Number))
+#define MSG_AREA(msgid)     (((msgid) >> 25) & 0x3F)
 #define MSG_NUMBER(msgid)   ((msgid) & 0xFFFF)
 
 XCONTENT_DATA XamMakeContent(uint32_t type, const std::string_view& name);

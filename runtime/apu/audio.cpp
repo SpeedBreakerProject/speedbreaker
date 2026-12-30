@@ -39,6 +39,7 @@
 #include <stdafx.h>
 #include "audio.h"
 #include "audio_cadence.h"
+#include "chime.h"
 #include "ea_mixer.h"
 #include "speaker_layout.h"
 #include "stereo_downmix.h"
@@ -509,6 +510,7 @@ namespace apu
         auto ago = [now](int64_t t) { return t ? std::format("{:.1f} s ago", double(now - t) / 1e9) : std::string("never"); };
         std::string text = std::format("Render callbacks: {} (the last {}); frames from the game: {}; the game's mix last had sound {}.\n",
             s_rendered.load(), ago(s_lastRenderNs.load()), s_framesSubmitted.load(), ago(s_lastSoundNs.load()));
+        text += ea_mixer::Describe();
         if (!s_stream)
             return text + "Output device: none (muted by NFSMW_MUTE, or no device).\n";
         const int64_t stalled = s_deviceStalledNs.load();
@@ -678,6 +680,9 @@ uint32_t XAudioSubmitRenderDriverFrame(uint32_t driver, void* samples)
         s_dropped.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
+    // An achievement notification's sound, if one plays: part of the mix from
+    // here on (apu/chime_mix.h).
+    apu::AddAchievementChime(out, SAMPLES_PER_FRAME, apu::ChannelsOf(frameLayout));
     // A 1- or 2-channel device: mixed down to stereo here, then the limiter
     // (apu/stereo_downmix.h). Otherwise the frame as above, as before.
     const bool stereo = s_layout == apu::SpeakerLayout::Stereo;

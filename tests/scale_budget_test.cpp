@@ -243,6 +243,11 @@ int main(int argc, char** argv)
         }
         static_assert(video::AutoIsOneXEntry(video::DeviceScaleBudget(1, video::kIntelVendor, System::Linux), System::Linux));
         static_assert(!video::AutoIsOneXEntry(video::DeviceScaleBudget(1, 0x1002, System::Linux), System::Linux));
+        // Android's 1x and 0.75x are the scale both ways (a wide phone's 1x was 1.219x1); above 1x, and anywhere else, a step takes the picture's own shape.
+        static_assert(video::StepIsSquare(1, 1, System::Android) && video::StepIsSquare(3, 4, System::Android));
+        static_assert(!video::StepIsSquare(3, 2, System::Android) && !video::StepIsSquare(2, 1, System::Android) && !video::StepIsSquare(3, 1, System::Android));
+        for (const System other : { System::Windows, System::Linux, System::MacOS, System::IOS })
+            CHECK(!video::StepIsSquare(1, 1, other) && !video::StepIsSquare(3, 4, other), "only Android's steps are square");
     }
 
     printf("What Auto renders on a laptop's screen:\n");
@@ -346,6 +351,12 @@ int main(int argc, char** argv)
                   != std::string::npos,
             "presenter.cpp IntegratedGpuDefaults: integrated and 0x8086, as DeviceScaleBudget's Windows rows");
         CHECK(Count(presenter, "s_context.integratedGpuDefaults = integratedGpuDefaults;") == 1, "the flag set in one place");
+
+        // Android's 1x and 0.75x: the scale both ways, before the picture's own shape is asked for.
+        const size_t square = renderer.find("                if (video::StepIsSquare(a.num, a.den, video::System::Android))\n                    return gpu::RenderScale{ a, a };\n");
+        CHECK(square != std::string::npos && Count(renderer, "StepIsSquare(a") == 1 && ConditionBefore(renderer, square) == "#ifdef __ANDROID__" &&
+                  renderer.find("return s_nativeShape ? video::NativeShape(a, regionW, regionH) : gpu::RenderScale{ a, a };", square) != std::string::npos,
+            "WantedRenderScale: Android's 1x and 0.75x first, then the picture's own shape");
 
         // The 1x-entry rule: compiled for Windows and desktop Linux only, set
         // after the budget, taken by Auto after Smooth Motion's branch and by

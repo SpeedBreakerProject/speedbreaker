@@ -9,6 +9,7 @@
 #include <gpu/renderer.h>
 #include <kernel/xam.h>
 #include <report/report.h>
+#include <game/achievements.h>
 #include <update/updater.h>  // Tick: the startup check
 #include <user/settings.h>
 #include <video/swapchain_policy.h>
@@ -55,6 +56,7 @@ namespace ui
         bool s_frameBuilt = false;
         bool s_settingsOpen = false;
         std::function<void()> s_modal;
+        std::function<void()> s_modalGivesWay;  // clears s_modal for the settings; null: they stay shut under it
         std::atomic<bool> s_capturing{ false };
         int s_shots = 0;  // NFSMW_UI_KEYS captures not yet taken (main thread)
 
@@ -134,6 +136,21 @@ namespace ui
         bool s_displayFromSwapchain = false;  // the layout follows the swapchain, not the window (FitUiDisplay)
         ImGuiStyle s_baseStyle;
 
+        // Whether the ways to open and close the settings may act: not under
+        // a page over the game, unless it gives way to them (the notice that
+        // says how to open them, while it is up).
+        bool SettingsMayToggle()
+        {
+            return !s_modal || s_modalGivesWay;
+        }
+
+        void FlipSettings()
+        {
+            if (auto clear = std::exchange(s_modalGivesWay, nullptr))
+                clear();
+            s_settingsOpen ? CloseSettings() : OpenSettings();
+        }
+
         // Back + Start on one controller toggles the settings menu; both must
         // be released before the chord can fire again.
         struct Chord
@@ -155,12 +172,12 @@ namespace ui
                 chord.start = down;
             if (!chord.back && !chord.start)
                 chord.fired = false;
-            if (s_modal)
+            if (!SettingsMayToggle())
                 return false;
             if (chord.back && chord.start && !chord.fired)
             {
                 chord.fired = true;
-                s_settingsOpen ? CloseSettings() : OpenSettings();
+                FlipSettings();
                 return true;
             }
             // In the menu, Start or Back alone closes it (and counts as the
@@ -617,7 +634,8 @@ namespace ui
             info.Device = s_target.device;
             info.QueueFamily = s_target.queueFamily;
             info.Queue = s_target.queue;
-            info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 8;
+            // The font atlas, and the 15 achievement icons (ui/achievement_toast.cpp).
+            info.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE + 8 + 16;
             // Buffers and textures are recycled after ImageCount UI frames;
             // the presenter keeps 2 frames in flight.
             info.MinImageCount = 2;
@@ -801,6 +819,7 @@ namespace ui
         s_ready = false;
         s_rendererReady = false;
         s_modal = nullptr;
+        s_modalGivesWay = nullptr;
         s_heldPress.clear();
         UpdateCapture();
     }
@@ -845,7 +864,7 @@ namespace ui
 #ifdef __APPLE__
             toggle |= e.key.key == SDLK_COMMA && (e.key.mod & SDL_KMOD_GUI);
 #endif
-            if (toggle && !e.key.repeat && !s_modal)
+            if (toggle && !e.key.repeat && SettingsMayToggle())
             {
                 ToggleSettings();
                 return;
@@ -875,7 +894,7 @@ namespace ui
             if (e.gbutton.button != SDL_GAMEPAD_BUTTON_BACK && e.gbutton.button != SDL_GAMEPAD_BUTTON_START)
                 break;
             if (s_settingsOpen && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && SettingsMenuWaitsForPad())
-                break;  // a Controller row's: it reads the controller itself
+                break;  // a Controls > Controller cell reads the controller itself
             if (ChordButton(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK,
                     e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN))
                 return;
@@ -907,10 +926,10 @@ namespace ui
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
         case SDL_EVENT_FINGER_CANCELED:
-            if (TrackFinger(e.tfinger) && !s_modal)
+            if (TrackFinger(e.tfinger) && SettingsMayToggle())
             {
                 fprintf(stderr, "[ui] three-finger tap\n");
-                s_settingsOpen ? CloseSettings() : OpenSettings();
+                FlipSettings();
             }
             return;  // (ImGui's backend takes touch as the mouse SDL makes of it)
         case SDL_EVENT_MOUSE_MOTION:
@@ -967,11 +986,14 @@ namespace ui
         // and 40 points either side in turn, for the cursor's hiding:
         // SDL_WarpMouseInWindow moves the real pointer (SDL reports a warp as
         // a motion of no distance, which isn't the mouse moving), then the
-        // motion a mouse moving there makes is posted.
+        // motion a mouse moving there makes is posted. "Mouse 30 45" moves it to
+        // 30% of the window's width and 45% of its height; Click presses and
+        // releases the left button where it is.
         constexpr SDL_Keycode kFocusLost = SDLK_EXTENDED_MASK | 0x7F01, kFocusGained = SDLK_EXTENDED_MASK | 0x7F02,
-                              kShot = SDLK_EXTENDED_MASK | 0x7F03, kMouseMove = SDLK_EXTENDED_MASK | 0x7F04;
+                              kShot = SDLK_EXTENDED_MASK | 0x7F03, kMouseMove = SDLK_EXTENDED_MASK | 0x7F04,
+                              kMouseTo = SDLK_EXTENDED_MASK | 0x7F05, kClick = SDLK_EXTENDED_MASK | 0x7F06;
         enum class Press : uint8_t { Tap, Hold, Repeat, Release };
-        struct Key { double time; SDL_Keycode key; Press press = Press::Tap; };
+        struct Key { double time; SDL_Keycode key; Press press = Press::Tap; float x = 0.0f, y = 0.0f; };
         static const auto start = std::chrono::steady_clock::now();
         static std::vector<Key> keys = [] {
             std::vector<Key> parsed;
@@ -993,12 +1015,16 @@ namespace ui
                             press = kind;
                             name = name.substr(strlen(prefix));
                         }
+                    float x = 0.0f, y = 0.0f;  // (percent of the window)
+                    const bool mouseTo = std::sscanf(name.c_str(), "Mouse %f %f", &x, &y) == 2;
                     SDL_Keycode key = name == "FocusLost" ? kFocusLost : name == "FocusGained" ? kFocusGained
                         : name == "Shot"                                                         ? kShot
                         : name == "MouseMove"                                                    ? kMouseMove
+                        : name == "Click"                                                        ? kClick
+                        : mouseTo                                                                ? kMouseTo
                                                                                                  : SDL_GetKeyFromName(name.c_str());
                     if (key != SDLK_UNKNOWN)
-                        parsed.push_back({ std::atof(item.c_str()), key, press });
+                        parsed.push_back({ std::atof(item.c_str()), key, press, x / 100.0f, y / 100.0f });
                     else
                         fprintf(stderr, "[ui] NFSMW_UI_KEYS: unknown key %s\n", item.c_str() + colon + 1);
                 }
@@ -1033,12 +1059,17 @@ namespace ui
                 shotDue = keys[next++].time;
                 return;
             }
-            if (keys[next].key == kMouseMove)
+            static float mouseX = 0.0f, mouseY = 0.0f;  // where the last move went, for Click
+            if (keys[next].key == kMouseMove || keys[next].key == kMouseTo)
             {
                 static int moves = 0;
                 int w = 0, h = 0;
                 SDL_GetWindowSize(s_window, &w, &h);
-                const float x = float(w) * 0.5f + float((moves++ % 3) - 1) * 40.0f, y = float(h) * 0.5f;
+                const bool to = keys[next].key == kMouseTo;
+                const float x = to ? float(w) * keys[next].x : float(w) * 0.5f + float((moves++ % 3) - 1) * 40.0f,
+                            y = float(h) * (to ? keys[next].y : 0.5f);
+                mouseX = x;
+                mouseY = y;
                 float fromX = x, fromY = y;
                 SDL_GetMouseState(&fromX, &fromY);
                 SDL_WarpMouseInWindow(s_window, x, y);
@@ -1053,6 +1084,25 @@ namespace ui
                 e.motion.yrel = y - fromY;
                 SDL_PushEvent(&e);
                 fprintf(stderr, "[ui] NFSMW_UI_KEYS: mouse to %.0f,%.0f\n", x, y);
+                continue;
+            }
+            if (keys[next].key == kClick)
+            {
+                for (bool down : { true, false })
+                {
+                    SDL_Event e{};
+                    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                    e.button.timestamp = SDL_GetTicksNS();
+                    e.button.windowID = SDL_GetWindowID(s_window);
+                    e.button.which = 1;
+                    e.button.button = SDL_BUTTON_LEFT;
+                    e.button.down = down;
+                    e.button.clicks = 1;
+                    e.button.x = mouseX;
+                    e.button.y = mouseY;
+                    SDL_PushEvent(&e);
+                }
+                fprintf(stderr, "[ui] NFSMW_UI_KEYS: click at %.0f,%.0f\n", mouseX, mouseY);
                 continue;
             }
             if (keys[next].key == kFocusLost || keys[next].key == kFocusGained)
@@ -1139,6 +1189,8 @@ namespace ui
             return false;
         if (s_settingsOpen || s_modal)
             return true;
+        if (AchievementToastActive())
+            return true;
         std::lock_guard lock(s_toastMutex);
         return !s_toast.empty() || !s_toastQueue.empty();
     }
@@ -1162,6 +1214,7 @@ namespace ui
             NotATap();
         // The update check at startup: due yet? Its toast, once no panel is up.
         update::Tick();
+        achievements::RetryPendingSave();
         bool perf = settings::GetBool(settings::Id::PerformanceOverlay);
         std::string toastText;
         {
@@ -1169,7 +1222,8 @@ namespace ui
             toastText = CurrentToastLocked();
         }
         bool toast = !toastText.empty();
-        if (!s_modal && !s_settingsOpen && !perf && !toast)
+        const bool achievement = AchievementToastActive();
+        if (!s_modal && !s_settingsOpen && !perf && !toast && !achievement)
             return false;
         ImGui_ImplVulkan_NewFrame();
         FollowPlayerOne();
@@ -1238,6 +1292,8 @@ namespace ui
         }
         if (toast)
             DrawToast(toastText);
+        if (achievement)
+            DrawAchievementToast();
         ImGui::Render();
         ImDrawData* data = ImGui::GetDrawData();
         s_frameBuilt = data && data->CmdLists.Size > 0;  // (CmdListsCount is obsolete in 1.92)
@@ -1294,7 +1350,7 @@ namespace ui
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
     }
 
-    void SetModal(std::function<void()> draw)
+    void SetModal(std::function<void()> draw, std::function<void()> giveWay)
     {
         if (draw && !s_modal && s_ready)
         {
@@ -1302,6 +1358,7 @@ namespace ui
             ImGui::GetIO().ClearInputMouse();
         }
         s_modal = std::move(draw);
+        s_modalGivesWay = std::move(giveWay);
         if (s_modal && s_settingsOpen)
             CloseSettings();
         UpdateCapture();
@@ -1350,6 +1407,7 @@ namespace ui
         UpdateCapture();
         ForgetUpdateDialog();
         ForgetDownloadDialog();
+        ForgetAchievementsPanel();
         ForgetQuitPrompt();
         report::NoteMenuClosed();
         XamNotifySystemUi(false);
@@ -1364,9 +1422,9 @@ namespace ui
 
     void ToggleSettings()
     {
-        if (!s_ready || s_modal)
+        if (!s_ready || !SettingsMayToggle())
             return;
-        s_settingsOpen ? CloseSettings() : OpenSettings();
+        FlipSettings();
     }
 
     SDL_Window* GetWindow()

@@ -140,7 +140,7 @@ int main(int argc, char** argv)
     {
         const std::vector<Id> pinned = {
             Id::InternalResolution, Id::AntiAliasing, Id::Scaling, Id::Sharpening, Id::Anisotropy, Id::Mipmaps,
-            Id::ShadowResolution, Id::ShadowEdges, Id::SharpUi, Id::MovieUpscaling, Id::MotionBlur,
+            Id::ShadowResolution, Id::ShadowEdges, Id::SharpUi, Id::MovieUpscaling, Id::MotionBlur, Id::MotionBlurShutter,
         };
         const std::vector<Id> shown = Page(Category::Graphics, true, true);
         CHECK(shown == pinned, "Graphics: %s", Labels(shown).c_str());
@@ -191,7 +191,7 @@ int main(int argc, char** argv)
             "fullscreen", "vsync", "frame_rate", "smooth_motion", "present_scale", "anti_aliasing", "scaling", "aspect_ratio",
             "brightness", "xbox_display_gamma", "cooler_colors", "hdr", "hdr_format", "hdr_strength", "hdr_paper_white",
             "sharpening", "anisotropic_filtering", "mipmaps", "internal_resolution", "shadow_resolution", "shadow_edges",
-            "sharper_ui", "movie_upscaling", "motion_blur", "window_width", "window_height", "shadow_resolution_version",
+            "sharper_ui", "movie_upscaling", "motion_blur", "motion_blur_shutter", "window_width", "window_height", "shadow_resolution_version",
         };
         std::vector<std::string> got;
         for (const std::string& k : keys)

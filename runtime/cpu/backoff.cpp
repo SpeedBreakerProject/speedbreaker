@@ -91,15 +91,20 @@ namespace backoff
         }
     }
 
+    bool SwitchedOff(Kind kind)
+    {
+        static const bool off[kKinds] = {
+            [] { const char* v = std::getenv(kSwitches[kSleep0]); return v && v[0] == '0'; }(),
+            false,  // NtYieldExecution has no switch
+            [] { const char* v = std::getenv(kSwitches[kGpuWait]); return v && v[0] == '0'; }(),
+        };
+        return off[kind];
+    }
+
     bool Enabled(Kind kind)
     {
 #if defined(__linux__) || defined(__APPLE__)
-        static const bool enabled[kKinds] = {
-            [] { const char* v = std::getenv(kSwitches[kSleep0]); return !v || v[0] != '0'; }(),
-            false,  // NtYieldExecution: counted only
-            [] { const char* v = std::getenv(kSwitches[kGpuWait]); return !v || v[0] != '0'; }(),
-        };
-        return enabled[kind];
+        return kind != kYield && !SwitchedOff(kind);  // (NtYieldExecution: counted only)
 #else
         (void)kind;
         return false;

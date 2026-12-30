@@ -19,7 +19,9 @@ namespace platform
     // window is unshifted, as on Apple (Memory::eWindowShift 0). Page 0 is
     // left inaccessible (null guest pointers fault). About 3 GB of commit:
     // 2.5 GB private plus the 512 MB section. nullptr when it fails (logged).
-    uint8_t* MapGuestSpace();
+    // `unwatched`: a fourth view of the section, anywhere, for
+    // Memory::unwatched (nullptr if only that failed, logged too).
+    uint8_t* MapGuestSpace(uint8_t** unwatched);
 
     // Fresh zero-filled pages for [address, address + size) in the private
     // part (below 0xA0000000): decommitted, then committed again, which also

@@ -128,9 +128,9 @@ namespace
             "the description names what it adds");
         // [game] keeps its keys together, Language first (Save writes a table once).
         CHECK(size_t(Id::BlackEdition) == size_t(Id::GameLanguage) + 1, "after Language");
-        // Catch Up was added after it, so it holds the last row.
-        CHECK(size_t(Id::CatchUp) == size_t(Id::BlackEdition) + 1 && size_t(Id::CatchUp) + 1 == settings::kCount,
-            "after Black Edition, the last row");
+        // Catch Up was added after it: the last of [game]'s; [achievements] follows.
+        CHECK(size_t(Id::CatchUp) == size_t(Id::BlackEdition) + 1 && size_t(Id::CatchUp) + 1 == size_t(Id::AchievementNotifications),
+            "after Black Edition, the last of its table");
     }
 
     void TestFile(const std::filesystem::path& file)

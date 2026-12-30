@@ -301,6 +301,15 @@ namespace report
                         reports[kind]++;
                     }
                 }
+#ifdef __ANDROID__
+            // The next start after a crash saves this one, so it's where the
+            // driver's last words before the crash are found.
+            if (std::string phoneLog = platform::android::SystemLog(false, 512 * 1024); !phoneLog.empty())
+            {
+                items.push_back({ "phone-log.txt", std::move(phoneLog), now });
+                notes.push_back("phone-log.txt   what the phone's own log holds from SpeedBreaker, the graphics driver's messages too");
+            }
+#endif
             notes.push_back(reports[0] + reports[1]
                     ? std::format("reports/        what the game wrote when it crashed ({}) or hung ({})", reports[0], reports[1])
                     : "(no crash or hang reports)");

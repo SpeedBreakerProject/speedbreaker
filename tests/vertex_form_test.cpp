@@ -490,12 +490,14 @@ namespace
         CHECK(sets == 2, "%zu places set pc.indexInfo", sets);
         CHECK(Count(src, "(initiator.prim_type == xenos::PrimitiveType::kRectangleList || !plainVertices ? kPipelineRectangles : 0u)") == 1,
             "a rectangle list's draw takes the general form");
-        CHECK(Count(src, "key.pad = drawBits;") == 1, "the pipeline taken while a variant compiles keeps the draw's form");
+        CHECK(Count(src, "const uint32_t fallbackVariants = drawBits | (key.pad & kPipelineMotionMask);") == 1 &&
+                Count(src, "key.pad = fallbackVariants;") == 1,
+            "the pipeline taken while a variant compiles keeps the draw's form and the motion variant");
         CHECK(Count(src, "VertexModule(vs, (key.pad & kPipelineRectangles) != 0") == 1, "the pipeline's module is the key's form");
         CHECK(Count(src, "rectangles ? \"\" : \"#define PLAIN_VERTICES\\n\"") == 1, "the general form has no PLAIN_VERTICES");
         // The draw's copies in the ring: the shader looks at four, and one cut
         // to the draw's vertices holds the last one whole.
-        CHECK(Count(src, "r.size <= kSnapshotMax && copyCount < 4 &&") == 1, "a draw copies more ranges than the shader looks at");
+        CHECK(Count(src, "r.size <= kSnapshotMax && copyCount + stillCount < 4 &&") == 1, "a draw copies more ranges than the shader looks at");
         CHECK(Count(src, "uint64_t(vertexMax) * stride + std::max(stride, extent);") == 1 && Count(src, "uint64_t(copyMax) * stride + std::max(stride, extent);") == 1,
             "a range cut to the draw's vertices loses the end of the last one");
         // FixedConstantBase(): the shaders' own 0u and 256u.

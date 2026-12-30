@@ -19,6 +19,7 @@
 #include <video/presenter.h>
 #include <gpu/renderer.h>
 #include <game/hfr.h>
+#include <game/controller_remap.h>
 #include <hid/input.h>
 #include <cpu/guest_thread.h>
 #include <cpu/host_cpu.h>
@@ -40,6 +41,7 @@
 #include <game/fixes.h>
 #include <game/language.h>
 #include <game/black_edition.h>
+#include <game/achievements.h>
 
 #include <SDL3/SDL.h>
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -760,6 +762,18 @@ int main(int argc, char** argv)
     report::LogSystemSummary();
     // Black Edition (#100): the game's own flag, once, before any guest code runs.
     game::black_edition::ApplyAtLaunch();
+    // The 360's achievements (game/achievements.h): the SPA among the XEX's
+    // resources (optional header 0x000002FF), in the image just loaded.
+    {
+        std::span<const uint8_t> resources;
+        if (auto* info = static_cast<const uint8_t*>(getOptHeaderPtr(file.data(), 0x000002FF));
+            info && info >= file.data() && info + 4 <= file.data() + file.size())
+        {
+            const size_t size = size_t(info[0]) << 24 | size_t(info[1]) << 16 | size_t(info[2]) << 8 | info[3];
+            resources = { info, std::min<size_t>(size, size_t(file.data() + file.size() - info)) };
+        }
+        achievements::Load(resources);
+    }
 
     // Downloaded mod sets move in before the game indexes mods (mods/mods.h).
     mods::StartSession(GetUserPath());
@@ -794,6 +808,8 @@ int main(int argc, char** argv)
         {
             fprintf(stderr, "[runtime] %s: quitting\n", quitsignals::Name(sig));
             FrameSyncShutdown();  // PR #93's frame hand-over: no game thread left blocked
+            if (game::controller::ProfileControlTypeSeen())
+                settings::MigrateLegacyKeys();
             if (settings::Dirty())
                 settings::Save();
             gpu::renderer::Shutdown();
@@ -825,6 +841,8 @@ int main(int argc, char** argv)
     fprintf(stderr, "[runtime] window closed\n");
     FrameSyncShutdown();  // PR #93's frame hand-over: no game thread left blocked
     download::Shutdown();
+    if (game::controller::ProfileControlTypeSeen())
+        settings::MigrateLegacyKeys();
     if (settings::Dirty())
         settings::Save();
     gpu::renderer::Shutdown();

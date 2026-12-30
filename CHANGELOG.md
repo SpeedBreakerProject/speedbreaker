@@ -4,6 +4,64 @@ What changed in each SpeedBreaker release, newest first. Each release's notes on
 its entry here, and the game shows the entry once, the first time a new version starts (offline:
 it's built into the game).
 
+## v0.2.11
+
+### What's new
+
+- **Much less work for the processor**: the game's own code runs in a faster form, and scenery that
+  doesn't change stays on the graphics chip instead of being copied for every picture (not on
+  Android). On a Steam Machine a race takes about a quarter less processor work at the same 60 fps.
+  On a laptop with Intel UHD 620 graphics (Windows) the processor is 17% busy in a race instead of
+  42%, and at the title screen it runs about 35 degrees Celsius cooler.
+- **Faster on Intel's built-in graphics and at high resolutions**: on the same laptop a Quick Race
+  runs at about 36 fps at 1x instead of 33, and at 45 instead of 39 at 0.75x. On an M1 Pro Mac at 3x
+  it's 59 instead of 51.
+- **Faster on Android phones with an ARM Mali graphics chip**: on a warmed-up Pixel 7 Pro a race
+  runs at about 48 fps instead of 44.
+- **Achievements** (pull request #143 by Tormilet): the 15 of the Xbox 360 game, one for each
+  Blacklist rival, with the names and pictures from your own disc. The game awards them itself, as
+  on the console. Settings > Achievements lists them, and Sync from Career adds those for the rivals
+  you've already beaten.
+- **Keys and buttons by what they do** (pull request #146 by SOHAM4884): Settings > Controls has a
+  row for each action, such as Accelerate, Nitrous or World Map, with two keys and two controller
+  buttons, for driving and for the menus. Keys you changed before are carried over.
+- **Per-object motion blur** (pull request #128 by krittinen): an experimental third choice under
+  Settings > Graphics > Motion Blur. It blurs each car along its own movement, and Shutter Speed
+  sets how long the trails are. It costs a slow graphics chip about a seventh of its frames.
+  Original stays the default.
+- **Vibration Strength** and **Test Vibration** (pull request #147 by Tormilet), under Settings >
+  Input.
+- **Bug reports on Linux** say how fast the graphics chip runs and how much power it takes, which
+  power profile is set, and which memory modules are in the machine.
+
+### Fixed
+
+- **A freeze after the sound went silent** (GitHub issues #20 and #57, reported by Omega3komma3 and
+  Astrax2005): now and then the game's sound stopped for good, and minutes later the game froze, for
+  example at the start of a race. The cause is in the original game's own sound code: if it was held
+  up for a moment, it lost track of a piece of sound and waited for it forever. Every earlier
+  version could do this, on every system.
+- **Fix Timebug and the scenes** (GitHub issue #156, reported by SecularSteve): with this option on,
+  scripted scenes got out of step the longer you played without a loading screen. After half an
+  hour, Earl's car fell from the sky onto the start grid of his race.
+- **Fix Speed Camera Signs** (GitHub issue #159, reported by SecularSteve), under Settings > Fixes:
+  two of the milestones' speed camera signs can't be seen in the original game, one under a road and
+  one above a tunnel. With this on, both stand on the road.
+- **A rare crash while driving** (GitHub issue #46, reported by Petar132): the game looked up a
+  spoken line, such as the police radio's, that it has no record of.
+- **Light and dark**: the picture gets used to a brighter or darker place at the Xbox 360's pace
+  again, for example when you drive into a tunnel or out of one. At 60 fps it did so twice as fast.
+- The World Map: during a pursuit, the police cars' lights flash at the Xbox 360's pace again. At 60
+  fps they were twice as fast.
+- Mac: the wired Redgear Pro controller works (GitHub issue #123, reported by safwanchapz2025-hub).
+  It was listed, but nothing it sent arrived.
+- Android: Internal Resolution at 1x or 0.75x costs no more than Auto. On a phone's wide screen, 1x
+  took the graphics chip up to two and a half times as much work.
+- If the saved shaders are damaged, the game builds them again instead of loading them.
+- The settings open over the one-time hint that says how to open them. Its own key did nothing while
+  it showed.
+- Windows: Check for Updates (Settings > Advanced) says which beta you have.
+
 ## v0.2.10
 
 ### What's new

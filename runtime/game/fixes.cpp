@@ -32,6 +32,8 @@ namespace
     // Fix Timebug: the sim clock (Sim::GetTime), a float each step is added to.
     constexpr uint32_t kSimClock = 0x82A153B8;
     bool s_fixTimebug = false;
+    double s_simStep = 0.0;  // the step just added to it
+    fixes::rules::ExactClock s_simClock, s_eventClock;
 }
 
 // Fix Timebug: as the float sim clock grows, each 1/60 s step added to it
@@ -41,14 +43,50 @@ void SimClockStepped(PPCRegister& f1)
 {
     if (!s_fixTimebug)
         return;
-    static double exact = 0.0;
-    static float written = 0.0f;
     auto& clock = *static_cast<be<float>*>(g_memory.Translate(region::Addr(kSimClock)));
+    s_simStep = f1.f64;
+    clock = s_simClock.Stepped(clock, s_simStep);
+}
 
-    // Not our last value plus the step: the game reset the clock, count on from it.
-    exact = clock == written + float(f1.f64) ? exact + f1.f64 : double(clock);
-    written = float(exact);
-    clock = written;
+// The scripted events of a scene (a car let go, an effect, an object taken
+// away) run on a clock of their own: a second float, set to the first at a
+// world's start, that gets the same steps after it. A scene notes its start
+// on the first. With only the first counted exactly the two came apart, by
+// 1.4 s after 25 minutes without a loading screen and 3.3 s after 34, and
+// Earl's car fell from the sky at the start of his race (GitHub issue #156).
+// f1: the second clock plus this step; the original steps every running
+// scene up to it, then stores it.
+SB_HOOK(sub_823A0288)
+{
+    if (s_fixTimebug)
+        ctx.f1.f64 = s_eventClock.Stepped(float(ctx.f1.f64), s_simStep);
+    SB_ORIGINAL(sub_823A0288)(ctx, base);
+}
+
+// Fix Speed Camera Signs: a sign's piece of road has loaded, and the original
+// makes its model and glow at the place in its record (r3: u16 the type,
+// floats at +16 x, +20 y, +24 the height). The two signs the game's data puts
+// under a road and over a tunnel get the road's height first (issue #159).
+namespace
+{
+    bool s_fixCameraSigns = false;
+}
+
+SB_HOOK(sub_823492F0)
+{
+    if (s_fixCameraSigns)
+    {
+        const uint32_t type = PPC_LOAD_U16(ctx.r3.u32);
+        auto* place = static_cast<be<float>*>(g_memory.Translate(ctx.r3.u32 + 16));
+        const float was = place[2];
+        const float height = fixes::rules::SignHeight(type, place[0], place[1], was);
+        if (height != was)
+        {
+            fprintf(stderr, "[fixes] Speed camera sign: from %.1f to %.1f m\n", was, height);
+            place[2] = height;
+        }
+    }
+    SB_ORIGINAL(sub_823492F0)(ctx, base);
 }
 
 // Fix Stuck Weather: cutscene time-of-day events set an overcast override
@@ -650,6 +688,11 @@ namespace fixes
         {
             s_fixTimebug = true;
             fprintf(stderr, "[fixes] Timebug: on\n");
+        }
+        if (settings::GetBool(settings::Id::FixSpeedCameraSigns))
+        {
+            s_fixCameraSigns = true;
+            fprintf(stderr, "[fixes] Speed camera signs: on\n");
         }
         if (settings::GetBool(settings::Id::FixCopSpoilerDamage))
         {

@@ -112,37 +112,10 @@ void hfrdiag::AfterRenderEntry(uint8_t* base)
 
 HFR_COUNT(sub_82441050, RenderFrame)
 HFR_COUNT(sub_82168028, CamDirector)
-// NFSMW_HFR_EXPOSURE_LOG=<from s>,<count>: each eye adaptation (sub_82223220, on the render thread when it plays the
-// end-of-frame pass): adapted before and after, measured, and whether it was the in-between picture's.
-namespace
-{
-    std::atomic<int> s_exposureLeft = [] {
-        const char* v = std::getenv("NFSMW_HFR_EXPOSURE_LOG");
-        const char* c = v ? std::strchr(v, ',') : nullptr;
-        return v ? (c ? std::atoi(c + 1) : 120) : 0;
-    }();
-    const double s_exposureFrom = [] { const char* v = std::getenv("NFSMW_HFR_EXPOSURE_LOG"); return v ? std::atof(v) : 0.0; }();
-    const auto s_exposureT0 = std::chrono::steady_clock::now();
-    float LoadF(uint8_t* base, uint32_t a)
-    {
-        const uint32_t bits = PPC_LOAD_U32(a);
-        float f;
-        memcpy(&f, &bits, 4);
-        return f;
-    }
-}
-extern "C" PPC_FUNC(__imp__sub_82223220);
-SB_HOOK(sub_82223220)
+// The exposure's step (sub_82223220) is hooked in game/eye_adaptation.cpp, which logs it too (NFSMW_HFR_EXPOSURE_LOG).
+void hfrdiag::CountExposure()
 {
     Bump(Exposure);
-    const bool log = s_exposureLeft.load() > 0 &&
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - s_exposureT0).count() >= s_exposureFrom;
-    const float before = LoadF(base, 0x82908AB8), measured = LoadF(base, 0x82908ABC);
-    const bool between = hfr::InBetween();
-    SB_ORIGINAL(sub_82223220)(ctx, base);
-    if (log && s_exposureLeft.fetch_sub(1) > 0)
-        fprintf(stderr, "[hfrexpo] %s adapted %.6f -> %.6f measured %.6f\n", between ? "between" : "real", before,
-            LoadF(base, 0x82908AB8), measured);
 }
 HFR_COUNT(sub_825987E0, Present)
 HFR_COUNT(sub_824E6220, Flares)

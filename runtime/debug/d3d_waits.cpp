@@ -33,11 +33,15 @@ namespace
     // NFSMW_EFFICIENCY=0 it sleeps 50 us as before: see backoff.h, which
     // also covers macOS's stretched timers). NFSMW_GPU_WAIT_BACKOFF=0 spins
     // throughout. With kD3dSync (PR #93) the poll past the spin blocks until
-    // a store lands in the block D3D polls (d3d_waits.h), at most 20 ms.
+    // a store lands in the block D3D polls (d3d_waits.h), at most 20 ms. That
+    // ends with an event, not on a timer, so it serves Windows too, where the
+    // short sleeps would last 1 ms and more, and these polls spun: 20 million
+    // a second on a laptop, a whole core in every menu.
     void BackOff(uint32_t args, uint8_t* base)
     {
         backoff::CountGpuWaitPoll();
-        if (!backoff::Enabled(backoff::kGpuWait))
+        const bool onEvent = efficiency::On(efficiency::kD3dSync) && !backoff::SwitchedOff(backoff::kGpuWait);
+        if (!onEvent && !backoff::Enabled(backoff::kGpuWait))
             return;
         using Clock = std::chrono::steady_clock;
         thread_local Clock::time_point lastPoll{}, waitStart{};
@@ -47,7 +51,7 @@ namespace
         lastPoll = now;
         if (now - waitStart < std::chrono::microseconds(20))
             return;
-        if (efficiency::On(efficiency::kD3dSync))
+        if (onEvent)
         {
             const uint32_t device = PPC_LOAD_U32(args + 0);
             const uint32_t block = PPC_LOAD_U32(device + 10384);

@@ -2,8 +2,10 @@
 #include "settings.h"
 #include <user/paths.h>
 #include <user/version_check.h>  // MigrateShadowResolution: last_version against 0.2.4
+#include <game/controller_keys.h>    // Control-Type-aware legacy v0.2.8 [keys] migration
+#include <game/controller_layout.h>  // Settings > Controls > Controller (GitHub #27)
 #include <game/language.h>  // Settings > Game > Language: the languages
-#include <game/controller_layout.h>  // Controls > Controller: the pad inputs and the actions
+#include <hid/key_map.h>    // All 24 Xbox 360 hardware controls for non-#27 controller slots
 #include <ui/quit_game.h>  // Main Menu Quit: kOffered
 
 #include <algorithm>
@@ -188,7 +190,7 @@ namespace settings
             { int32_t(GamepadPrompts::Switch), "switch", "Nintendo Switch™" },
         };
 
-        // Controls > Controller: every pad input an action can be on
+        // Controls > Controller (GitHub #27): every pad input an action can be on
         // (game/controller_layout.h's Input, its token and label).
         constexpr auto kPadInputEntries = [] {
             std::array<EnumEntry, game::controller::kInputs> entries{};
@@ -200,13 +202,64 @@ namespace settings
             return entries;
         }();
 
-        // One action's row: hidden (the page draws its own rows), live.
+        // One action's row: hidden (the page draws its own cells), live.
         constexpr Option PadOption(Id id, const char* key, const char* label, const char* description, const char* env)
         {
             const auto& a = game::controller::kActionTable[size_t(id) - size_t(Id::PadGas)];
             return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
                      .table = "controller", .key = key, .label = label, .description = description, .env = env,
                      .defaultValue = double(int32_t(a.defaultInput)), .entries = kPadInputEntries };
+        }
+
+        constexpr auto kPadSecondaryInputEntries = [] {
+            std::array<EnumEntry, game::controller::kInputs + 1> entries{};
+            for (size_t i = 0; i < game::controller::kInputs; i++)
+                entries[i] = kPadInputEntries[i];
+            entries[game::controller::kInputs] = { int32_t(game::controller::Input::Count), "none", "none" };
+            return entries;
+        }();
+
+        constexpr Option PadSecondaryOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(game::controller::Input::Count)), .entries = kPadSecondaryInputEntries };
+        }
+
+        constexpr std::array<const char*, hid::keymap::kControls> kPadFullTokens = {
+            "rt", "lt",
+            "ls_left", "ls_right", "ls_up", "ls_down",
+            "a", "b", "x", "y", "lb", "rb",
+            "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+            "start", "back",
+            "rs_up", "rs_down", "rs_left", "rs_right",
+            "ls_click", "rs_click",
+        };
+
+        constexpr std::array<EnumEntry, hid::keymap::kControls + 1> MakePadFullEntries(const char* unsetToken, const char* unsetLabel)
+        {
+            std::array<EnumEntry, hid::keymap::kControls + 1> entries{};
+            for (size_t i = 0; i < hid::keymap::kControls; i++)
+                entries[i] = { int32_t(i), kPadFullTokens[i], hid::keymap::kControlTable[i].label };
+            entries[hid::keymap::kControls] = { int32_t(hid::keymap::Control::Count), unsetToken, unsetLabel };
+            return entries;
+        }
+
+        constexpr auto kPadFullPrimaryEntries = MakePadFullEntries("default", "Default");
+        constexpr auto kPadFullSecondaryEntries = MakePadFullEntries("none", "none");
+
+        constexpr Option PadFullPrimaryOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(hid::keymap::Control::Count)), .entries = kPadFullPrimaryEntries };
+        }
+
+        constexpr Option PadFullSecondaryOption(Id id, const char* key, const char* label, const char* description, const char* env)
+        {
+            return { .id = id, .category = Category::Controls, .type = Type::Enum, .apply = Apply::Live, .hidden = true,
+                     .table = "controller", .key = key, .label = label, .description = description, .env = env,
+                     .defaultValue = double(int32_t(hid::keymap::Control::Count)), .entries = kPadFullSecondaryEntries };
         }
 
         constexpr EnumEntry kSubtitlesEntries[] = {
@@ -252,6 +305,12 @@ namespace settings
         constexpr EnumEntry kMotionBlurEntries[] = {
             { kMotionBlurOriginal, "original", "Original" },
             { kMotionBlurOff, "off", "Off" },
+            { kMotionBlurPerObject, "per_object", "Per-object" },
+        };
+
+        constexpr EnumEntry kMotionBlurShutterEntries[] = {
+            { kMotionBlurShutterShort, "short", "Short" },
+            { kMotionBlurShutterLong, "long", "Long" },
         };
 
         constexpr EnumEntry kShadowEdgesEntries[] = {
@@ -322,9 +381,9 @@ namespace settings
         }
 
         // A Controls row's key: the key (user/key_names.h, by its name
-        // there) that drives one Xbox 360 control. Two per control, the
+        // there) that drives one operation. Two per operation, the
         // second named <key>_2 with the same label. No environment
-        // variable: 48 of them would clutter the file's comments for nobody.
+        // variable: 76 of them would clutter the file's comments for nobody.
         constexpr Option KeyOption(Id id, const char* key, const char* label, const char* description, const char* token)
         {
             return { .id = id, .category = Category::Controls, .type = Type::Key, .apply = Apply::Live,
@@ -334,7 +393,7 @@ namespace settings
 
         constexpr Option KeyOption2(Id id, const char* key, const char* label, const char* token)
         {
-            return KeyOption(id, key, label, "A second key for the same control, or none.", token);
+            return KeyOption(id, key, label, "A second key for the same operation, or none.", token);
         }
 
         // A stored or offered value as a key code: kUnknown unless it's a
@@ -456,8 +515,12 @@ namespace settings
               .env = "NFSMW_MOVIE_UPSCALE", .defaultValue = double(MovieUpscalingMode::Sharper), .entries = kMovieUpscalingEntries },
             { .id = Id::MotionBlur, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
               .table = "video", .key = "motion_blur", .label = "Motion Blur",
-              .description = "The game's screen-wide blur at speed and while boosting. Off removes it and keeps the rest of the picture.",
+              .description = "The game's screen-wide blur at speed and while boosting. Off removes it and keeps the rest of the picture. Per-object (experimental) blurs along each object's own motion, the camera's and the vehicles', instead.",
               .env = "NFSMW_MOTION_BLUR", .defaultValue = kMotionBlurOriginal, .entries = kMotionBlurEntries },
+            { .id = Id::MotionBlurShutter, .category = Category::Graphics, .type = Type::Enum, .apply = Apply::Live,
+              .table = "video", .key = "motion_blur_shutter", .label = "Shutter Speed",
+              .description = "Per-object blur only. Short uses 0.4 frames of motion (0.6 during nitrous), suited to 60 fps. Long uses 0.6 frames (1.0 during nitrous) for stronger trails at 30 fps. Exposure follows the frame interval; this does not change the frame rate. Original and Off are unchanged.",
+              .env = "NFSMW_MOTION_BLUR_SHUTTER", .defaultValue = kMotionBlurShutterShort, .entries = kMotionBlurShutterEntries },
             { .id = Id::WindowWidth, .category = Category::Display, .type = Type::Int, .apply = Apply::Restart, .hidden = true,
               .table = "video", .key = "window_width", .label = "Window Width",
               .description = "The window's width when the game starts.",
@@ -504,6 +567,10 @@ namespace settings
               .table = "input", .key = "vibration", .label = "Vibration",
               .description = "Controller rumble, and the knocks a steering wheel's force feedback passes on (Settings > Wheel).",
               .env = "NFSMW_VIBRATION", .defaultValue = 1 },
+            { .id = Id::VibrationStrength, .category = Category::Input, .type = Type::Int, .apply = Apply::Live,
+              .table = "input", .key = "vibration_strength", .label = "Vibration Strength",
+              .description = "How strongly the controller rumbles: both motors at this share of what the game asks for. Below about 30%, some controllers' motors don't start for the lightest effects. Test Vibration (below) tries it.",
+              .env = "NFSMW_VIBRATION_STRENGTH", .defaultValue = 100, .min = 10, .max = 100, .step = 10, .unit = "%" },
             // Wheel (Settings > Wheel; hid/wheel_map.h and hid/wheel.cpp
             // read them). The page shows only while a wheel is connected.
             { .id = Id::Wheel, .category = Category::Wheel, .type = Type::Bool, .apply = Apply::Live,
@@ -565,58 +632,88 @@ namespace settings
               .table = "wheel", .key = "settings_version", .label = "Wheel Settings Version",
               .description = "Which steering these Wheel settings were made with: 0 before the game's own deadzone was stepped over, 1 since.",
               .env = "NFSMW_WHEEL_SETTINGS_VERSION", .defaultValue = 0, .min = 0, .max = 1, .step = 1 },
-            // Controls (Settings > Controls; hid/key_map.h reads them). The
-            // defaults are v0.1.4's keys: the arrows steer as well as A
-            // and D, and are the D-pad; O/L/K/; are the right stick.
-            KeyOption(Id::KeyRightTrigger, "right_trigger", "Right Trigger", "Gas in the game's default layout.", "w"),
-            KeyOption2(Id::KeyRightTrigger2, "right_trigger_2", "Right Trigger", "none"),
-            KeyOption(Id::KeyLeftTrigger, "left_trigger", "Left Trigger", "Brake and reverse in the game's default layout.", "s"),
-            KeyOption2(Id::KeyLeftTrigger2, "left_trigger_2", "Left Trigger", "none"),
-            KeyOption(Id::KeyLeftStickLeft, "left_stick_left", "Left Stick Left", "Steer left.", "a"),
-            KeyOption2(Id::KeyLeftStickLeft2, "left_stick_left_2", "Left Stick Left", "left"),
-            KeyOption(Id::KeyLeftStickRight, "left_stick_right", "Left Stick Right", "Steer right.", "d"),
-            KeyOption2(Id::KeyLeftStickRight2, "left_stick_right_2", "Left Stick Right", "right"),
-            KeyOption(Id::KeyLeftStickUp, "left_stick_up", "Left Stick Up", "The left stick pushed up (menus).", "up"),
-            KeyOption2(Id::KeyLeftStickUp2, "left_stick_up_2", "Left Stick Up", "none"),
-            KeyOption(Id::KeyLeftStickDown, "left_stick_down", "Left Stick Down", "The left stick pulled down.", "down"),
-            KeyOption2(Id::KeyLeftStickDown2, "left_stick_down_2", "Left Stick Down", "none"),
-            KeyOption(Id::KeyA, "a", "A", "The A button.", "space"),
-            KeyOption2(Id::KeyA2, "a_2", "A", "none"),
-            KeyOption(Id::KeyB, "b", "B", "The B button.", "backspace"),
-            KeyOption2(Id::KeyB2, "b_2", "B", "none"),
-            KeyOption(Id::KeyX, "x", "X", "The X button.", "left_shift"),
-            KeyOption2(Id::KeyX2, "x_2", "X", "none"),
-            KeyOption(Id::KeyY, "y", "Y", "The Y button.", "left_ctrl"),
-            KeyOption2(Id::KeyY2, "y_2", "Y", "none"),
-            KeyOption(Id::KeyLB, "lb", "LB", "The left shoulder button.", "q"),
-            KeyOption2(Id::KeyLB2, "lb_2", "LB", "none"),
-            KeyOption(Id::KeyRB, "rb", "RB", "The right shoulder button.", "e"),
-            KeyOption2(Id::KeyRB2, "rb_2", "RB", "none"),
-            KeyOption(Id::KeyDpadUp, "dpad_up", "D-pad Up", "The D-pad, up.", "up"),
-            KeyOption2(Id::KeyDpadUp2, "dpad_up_2", "D-pad Up", "none"),
-            KeyOption(Id::KeyDpadDown, "dpad_down", "D-pad Down", "The D-pad, down.", "down"),
-            KeyOption2(Id::KeyDpadDown2, "dpad_down_2", "D-pad Down", "none"),
-            KeyOption(Id::KeyDpadLeft, "dpad_left", "D-pad Left", "The D-pad, left.", "left"),
-            KeyOption2(Id::KeyDpadLeft2, "dpad_left_2", "D-pad Left", "none"),
-            KeyOption(Id::KeyDpadRight, "dpad_right", "D-pad Right", "The D-pad, right.", "right"),
-            KeyOption2(Id::KeyDpadRight2, "dpad_right_2", "D-pad Right", "none"),
-            KeyOption(Id::KeyStart, "start", "Start", "Start: pause.", "return"),
-            KeyOption2(Id::KeyStart2, "start_2", "Start", "none"),
-            KeyOption(Id::KeyBack, "back", "Back", "Back.", "escape"),
-            KeyOption2(Id::KeyBack2, "back_2", "Back", "none"),
-            KeyOption(Id::KeyRightStickUp, "right_stick_up", "Right Stick Up", "The right stick pushed up.", "o"),
-            KeyOption2(Id::KeyRightStickUp2, "right_stick_up_2", "Right Stick Up", "none"),
-            KeyOption(Id::KeyRightStickDown, "right_stick_down", "Right Stick Down", "The right stick pulled down.", "l"),
-            KeyOption2(Id::KeyRightStickDown2, "right_stick_down_2", "Right Stick Down", "none"),
-            KeyOption(Id::KeyRightStickLeft, "right_stick_left", "Right Stick Left", "The right stick pushed left.", "k"),
-            KeyOption2(Id::KeyRightStickLeft2, "right_stick_left_2", "Right Stick Left", "none"),
-            KeyOption(Id::KeyRightStickRight, "right_stick_right", "Right Stick Right", "The right stick pushed right.", "semicolon"),
-            KeyOption2(Id::KeyRightStickRight2, "right_stick_right_2", "Right Stick Right", "none"),
-            KeyOption(Id::KeyLeftStickClick, "left_stick_click", "Left Stick Click", "Pressing the left stick in.", "z"),
-            KeyOption2(Id::KeyLeftStickClick2, "left_stick_click_2", "Left Stick Click", "none"),
-            KeyOption(Id::KeyRightStickClick, "right_stick_click", "Right Stick Click", "Pressing the right stick in.", "c"),
-            KeyOption2(Id::KeyRightStickClick2, "right_stick_click_2", "Right Stick Click", "none"),
-            // Controls > Controller (game/controller_layout.h; the page's rows).
+            // Controls (Settings > Controls; game/controller_keys.h reads them by
+            // Operation order). Defaults preserve v0.2.8's keys on Control Type 1.
+            // Driving operations
+            KeyOption(Id::KeyAccelerate, "accelerate", "Accelerate", "Throttle / gas pedal.", "w"),
+            KeyOption2(Id::KeyAccelerate2, "accelerate_2", "Accelerate", "none"),
+            KeyOption(Id::KeyBrake, "brake", "Brake / Reverse", "Brake, and reverse from a stop.", "s"),
+            KeyOption2(Id::KeyBrake2, "brake_2", "Brake / Reverse", "none"),
+            KeyOption(Id::KeySteerLeft, "steer_left", "Steer Left", "Turn left while driving.", "a"),
+            KeyOption2(Id::KeySteerLeft2, "steer_left_2", "Steer Left", "left"),
+            KeyOption(Id::KeySteerRight, "steer_right", "Steer Right", "Turn right while driving.", "d"),
+            KeyOption2(Id::KeySteerRight2, "steer_right_2", "Steer Right", "right"),
+            KeyOption(Id::KeyEbrake, "ebrake", "E-Brake", "The handbrake.", "space"),
+            KeyOption2(Id::KeyEbrake2, "ebrake_2", "E-Brake", "none"),
+            KeyOption(Id::KeyNitrous, "nitrous", "Nitrous", "Nitrous boost, while held.", "backspace"),
+            KeyOption2(Id::KeyNitrous2, "nitrous_2", "Nitrous", "none"),
+            KeyOption(Id::KeySpeedbreaker, "speedbreaker", "Speedbreaker", "Slows time briefly for tight handling.", "left_shift"),
+            KeyOption2(Id::KeySpeedbreaker2, "speedbreaker_2", "Speedbreaker", "none"),
+            KeyOption(Id::KeyShiftUp, "shift_up", "Shift Up", "A gear up (manual transmission).", "o"),
+            KeyOption2(Id::KeyShiftUp2, "shift_up_2", "Shift Up", "none"),
+            KeyOption(Id::KeyShiftDown, "shift_down", "Shift Down", "A gear down (manual transmission).", "l"),
+            KeyOption2(Id::KeyShiftDown2, "shift_down_2", "Shift Down", "none"),
+            KeyOption(Id::KeyCamera, "camera", "Change Camera", "The next camera view.", "e"),
+            KeyOption2(Id::KeyCamera2, "camera_2", "Change Camera", "none"),
+            KeyOption(Id::KeyLookBack, "look_back", "Look Back", "Looks behind the car while held.", "left_ctrl"),
+            KeyOption2(Id::KeyLookBack2, "look_back_2", "Look Back", "q"),
+            KeyOption(Id::KeyReset, "reset", "Reset Car", "Puts the car back on the road.", "escape"),
+            KeyOption2(Id::KeyReset2, "reset_2", "Reset Car", "none"),
+            // HUD operations
+            KeyOption(Id::KeyPause, "pause", "Pause Game", "Open the pause menu.", "return"),
+            KeyOption2(Id::KeyPause2, "pause_2", "Pause Game", "none"),
+            KeyOption(Id::KeyEngage, "engage", "Enter Shop / Engage Event", "Enters the shop or starts the event at hand; in a race, the standings.", "up"),
+            KeyOption2(Id::KeyEngage2, "engage_2", "Enter Shop / Engage Event", "none"),
+            KeyOption(Id::KeyWorldMap, "world_map", "World Map", "The world map.", "left"),
+            KeyOption2(Id::KeyWorldMap2, "world_map_2", "World Map", "none"),
+            KeyOption(Id::KeySms, "sms", "SMS System", "Your text messages.", "right"),
+            KeyOption2(Id::KeySms2, "sms_2", "SMS System", "none"),
+            KeyOption(Id::KeyBlacklist, "blacklist", "Blacklist", "The Blacklist.", "down"),
+            KeyOption2(Id::KeyBlacklist2, "blacklist_2", "Blacklist", "none"),
+            KeyOption(Id::KeyNextSong, "next_song", "Next Song", "Skip to the next EA Trax track.", "z"),
+            KeyOption2(Id::KeyNextSong2, "next_song_2", "Next Song", "none"),
+            KeyOption(Id::KeySkipCutscene, "skip_cutscene", "Skip Cutscene", "Skip in-game cutscenes and race intros.", "space"),
+            KeyOption2(Id::KeySkipCutscene2, "skip_cutscene_2", "Skip Cutscene", "none"),
+            // Menu operations
+            KeyOption(Id::KeyMenuUp, "menu_up", "Up", "Move selection up in menus.", "up"),
+            KeyOption2(Id::KeyMenuUp2, "menu_up_2", "Up", "none"),
+            KeyOption(Id::KeyMenuDown, "menu_down", "Down", "Move selection down in menus.", "down"),
+            KeyOption2(Id::KeyMenuDown2, "menu_down_2", "Down", "none"),
+            KeyOption(Id::KeyMenuLeft, "menu_left", "Left", "Move left, adjust slider, or switch World Map tabs (< >).", "left"),
+            KeyOption2(Id::KeyMenuLeft2, "menu_left_2", "Left", "a"),
+            KeyOption(Id::KeyMenuRight, "menu_right", "Right", "Move right, adjust slider, or switch World Map tabs (< >).", "right"),
+            KeyOption2(Id::KeyMenuRight2, "menu_right_2", "Right", "d"),
+            KeyOption(Id::KeyMenuAccept, "menu_accept", "Accept", "Confirm selection, add to cart, or activate GPS on World Map.", "space"),
+            KeyOption2(Id::KeyMenuAccept2, "menu_accept_2", "Accept", "none"),
+            KeyOption(Id::KeyMenuBack, "menu_back", "Back", "Go back or cancel in menus.", "backspace"),
+            KeyOption2(Id::KeyMenuBack2, "menu_back_2", "Back", "escape"),
+            KeyOption(Id::KeyMenuStart, "menu_start", "Start / Help", "Menu Start action (View Cart in shops, Help, or resume).", "return"),
+            KeyOption2(Id::KeyMenuStart2, "menu_start_2", "Start / Help", "none"),
+            KeyOption(Id::KeyMenuPrevTab, "menu_prev_tab", "Menu Action (LB)", "Left bumper in menus (screen-specific toggle/action).", "q"),
+            KeyOption2(Id::KeyMenuPrevTab2, "menu_prev_tab_2", "Menu Action (LB)", "none"),
+            KeyOption(Id::KeyMenuNextTab, "menu_next_tab", "Showcase / Menu (RB)", "Right bumper in menus (Showcase in shops & Car Lot, next/toggle in lists).", "e"),
+            KeyOption2(Id::KeyMenuNextTab2, "menu_next_tab_2", "Showcase / Menu (RB)", "none"),
+            KeyOption(Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "Context menu action (Challenge, Sort, Reset, Map Icons).", "left_shift"),
+            KeyOption2(Id::KeyMenuActionX2, "menu_action_x_2", "Menu Action (X)", "none"),
+            KeyOption(Id::KeyMenuOptionY, "menu_option_y", "Menu Option (Y)", "Secondary menu option (Visuals, Filter, Info, EA Messenger).", "left_ctrl"),
+            KeyOption2(Id::KeyMenuOptionY2, "menu_option_y_2", "Menu Option (Y)", "none"),
+            KeyOption(Id::KeyMenuZoomIn, "menu_zoom_in", "Next Tab / Zoom In", "Next category/tab in shops (RT prompt), or zoom in on World Map / vinyls.", "w"),
+            KeyOption2(Id::KeyMenuZoomIn2, "menu_zoom_in_2", "Next Tab / Zoom In", "none"),
+            KeyOption(Id::KeyMenuZoomOut, "menu_zoom_out", "Prev Tab / Zoom Out", "Previous category/tab in shops (LT prompt), or zoom out on World Map / vinyls.", "s"),
+            KeyOption2(Id::KeyMenuZoomOut2, "menu_zoom_out_2", "Prev Tab / Zoom Out", "none"),
+            KeyOption(Id::KeyMenuCamUp, "menu_cam_up", "Camera / Map Cursor Up", "Orbit car camera up in shops/garage, or move cursor up on World Map.", "o"),
+            KeyOption2(Id::KeyMenuCamUp2, "menu_cam_up_2", "Camera / Map Cursor Up", "none"),
+            KeyOption(Id::KeyMenuCamDown, "menu_cam_down", "Camera / Map Cursor Down", "Orbit car camera down in shops/garage, or move cursor down on World Map.", "l"),
+            KeyOption2(Id::KeyMenuCamDown2, "menu_cam_down_2", "Camera / Map Cursor Down", "none"),
+            KeyOption(Id::KeyMenuCamLeft, "menu_cam_left", "Camera / Map Cursor Left", "Orbit car camera left in shops/garage, or move cursor left on World Map.", "k"),
+            KeyOption2(Id::KeyMenuCamLeft2, "menu_cam_left_2", "Camera / Map Cursor Left", "none"),
+            KeyOption(Id::KeyMenuCamRight, "menu_cam_right", "Camera / Map Cursor Right", "Orbit car camera right in shops/garage, or move cursor right on World Map.", "semicolon"),
+            KeyOption2(Id::KeyMenuCamRight2, "menu_cam_right_2", "Camera / Map Cursor Right", "none"),
+            KeyOption(Id::KeyMenuTrax, "menu_trax", "EA Trax / L-Stick", "Skip track or Left Stick click in menus.", "z"),
+            KeyOption2(Id::KeyMenuTrax2, "menu_trax_2", "EA Trax / L-Stick", "none"),
+            KeyOption(Id::KeyMenuExtraRS, "menu_extra_rs", "R-Stick Click", "Right Stick click in menus.", "c"),
+            KeyOption2(Id::KeyMenuExtraRS2, "menu_extra_rs_2", "R-Stick Click", "none"),
+            // Controls > Controller (GitHub #27; game/controller_layout.h).
             PadOption(Id::PadGas, "accelerate", "Accelerate", "The gas. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_ACCELERATE"),
             PadOption(Id::PadBrake, "brake", "Brake / Reverse", "Brake, and reverse from a stop. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_BRAKE"),
             PadOption(Id::PadEbrake, "ebrake", "E-Brake", "The handbrake.", "NFSMW_PAD_EBRAKE"),
@@ -632,6 +729,67 @@ namespace settings
             PadOption(Id::PadWorldMap, "world_map", "World Map", "The world map.", "NFSMW_PAD_WORLD_MAP"),
             PadOption(Id::PadSms, "sms", "SMS System", "Your text messages.", "NFSMW_PAD_SMS"),
             PadOption(Id::PadBlacklist, "blacklist", "Blacklist", "The Blacklist.", "NFSMW_PAD_BLACKLIST"),
+            PadSecondaryOption(Id::PadGas2, "accelerate_2", "Accelerate (Secondary)", "Optional second controller input for Accelerate.", "NFSMW_PAD_ACCELERATE_2"),
+            PadSecondaryOption(Id::PadBrake2, "brake_2", "Brake / Reverse (Secondary)", "Optional second controller input for Brake / Reverse.", "NFSMW_PAD_BRAKE_2"),
+            PadSecondaryOption(Id::PadEbrake2, "ebrake_2", "E-Brake (Secondary)", "Optional second controller input for E-Brake.", "NFSMW_PAD_EBRAKE_2"),
+            PadSecondaryOption(Id::PadNitrous2, "nitrous_2", "Nitrous (Secondary)", "Optional second controller input for Nitrous.", "NFSMW_PAD_NITROUS_2"),
+            PadSecondaryOption(Id::PadSpeedbreaker2, "speedbreaker_2", "Speedbreaker (Secondary)", "Optional second controller input for Speedbreaker.", "NFSMW_PAD_SPEEDBREAKER_2"),
+            PadSecondaryOption(Id::PadShiftUp2, "shift_up_2", "Shift Up (Secondary)", "Optional second controller input for Shift Up.", "NFSMW_PAD_SHIFT_UP_2"),
+            PadSecondaryOption(Id::PadShiftDown2, "shift_down_2", "Shift Down (Secondary)", "Optional second controller input for Shift Down.", "NFSMW_PAD_SHIFT_DOWN_2"),
+            PadSecondaryOption(Id::PadCamera2, "camera_2", "Change Camera (Secondary)", "Optional second controller input for Change Camera.", "NFSMW_PAD_CAMERA_2"),
+            PadSecondaryOption(Id::PadReset2, "reset_car_2", "Reset Car (Secondary)", "Optional second controller input for Reset Car.", "NFSMW_PAD_RESET_CAR_2"),
+            PadSecondaryOption(Id::PadEngage2, "engage_2", "Enter Shop / Engage Event (Secondary)", "Optional second controller input for Enter Shop / Engage Event.", "NFSMW_PAD_ENGAGE_2"),
+            PadSecondaryOption(Id::PadWorldMap2, "world_map_2", "World Map (Secondary)", "Optional second controller input for World Map.", "NFSMW_PAD_WORLD_MAP_2"),
+            PadSecondaryOption(Id::PadSms2, "sms_2", "SMS System (Secondary)", "Optional second controller input for SMS System.", "NFSMW_PAD_SMS_2"),
+            PadSecondaryOption(Id::PadBlacklist2, "blacklist_2", "Blacklist (Secondary)", "Optional second controller input for Blacklist.", "NFSMW_PAD_BLACKLIST_2"),
+            PadFullSecondaryOption(Id::PadSteerLeft2, "steer_left_2", "Steer Left (Secondary)", "Optional second controller input for Steer Left.", "NFSMW_PAD_STEER_LEFT_2"),
+            PadFullSecondaryOption(Id::PadSteerRight2, "steer_right_2", "Steer Right (Secondary)", "Optional second controller input for Steer Right.", "NFSMW_PAD_STEER_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadPause2, "pause_2", "Pause Game (Secondary)", "Optional second controller input for Pause Game.", "NFSMW_PAD_PAUSE_2"),
+            PadFullSecondaryOption(Id::PadNextSong2, "next_song_2", "Next Song (Secondary)", "Optional second controller input for Next Song.", "NFSMW_PAD_NEXT_SONG_2"),
+            PadFullSecondaryOption(Id::PadSkipCutscene2, "skip_cutscene_2", "Skip Cutscene (Secondary)", "Optional second controller input for Skip Cutscene.", "NFSMW_PAD_SKIP_CUTSCENE_2"),
+            PadFullSecondaryOption(Id::PadMenuUp2, "menu_up_2", "Menu Up (Secondary)", "Optional second controller input for Menu Up.", "NFSMW_PAD_MENU_UP_2"),
+            PadFullSecondaryOption(Id::PadMenuDown2, "menu_down_2", "Menu Down (Secondary)", "Optional second controller input for Menu Down.", "NFSMW_PAD_MENU_DOWN_2"),
+            PadFullSecondaryOption(Id::PadMenuLeft2, "menu_left_2", "Menu Left (Secondary)", "Optional second controller input for Menu Left.", "NFSMW_PAD_MENU_LEFT_2"),
+            PadFullSecondaryOption(Id::PadMenuRight2, "menu_right_2", "Menu Right (Secondary)", "Optional second controller input for Menu Right.", "NFSMW_PAD_MENU_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadMenuAccept2, "menu_accept_2", "Menu Accept (Secondary)", "Optional second controller input for Menu Accept.", "NFSMW_PAD_MENU_ACCEPT_2"),
+            PadFullSecondaryOption(Id::PadMenuBack2, "menu_back_2", "Menu Back (Secondary)", "Optional second controller input for Menu Back.", "NFSMW_PAD_MENU_BACK_2"),
+            PadFullSecondaryOption(Id::PadMenuStart2, "menu_start_2", "Menu Start (Secondary)", "Optional second controller input for Menu Start.", "NFSMW_PAD_MENU_START_2"),
+            PadFullSecondaryOption(Id::PadMenuPrevTab2, "menu_prev_tab_2", "Menu Action LB (Secondary)", "Optional second controller input for Menu Action (LB).", "NFSMW_PAD_MENU_PREV_TAB_2"),
+            PadFullSecondaryOption(Id::PadMenuNextTab2, "menu_next_tab_2", "Showcase / Menu RB (Secondary)", "Optional second controller input for Showcase / Menu (RB).", "NFSMW_PAD_MENU_NEXT_TAB_2"),
+            PadFullSecondaryOption(Id::PadMenuActionX2, "menu_action_x_2", "Menu X / Action (Secondary)", "Optional second controller input for Menu X / Action.", "NFSMW_PAD_MENU_ACTION_X_2"),
+            PadFullSecondaryOption(Id::PadMenuOptionY2, "menu_option_y_2", "Menu Y / Options (Secondary)", "Optional second controller input for Menu Y / Options.", "NFSMW_PAD_MENU_OPTION_Y_2"),
+            PadFullSecondaryOption(Id::PadMenuZoomIn2, "menu_zoom_in_2", "Next Tab / Zoom In (Secondary)", "Optional second controller input for Next Tab / Zoom In.", "NFSMW_PAD_MENU_ZOOM_IN_2"),
+            PadFullSecondaryOption(Id::PadMenuZoomOut2, "menu_zoom_out_2", "Prev Tab / Zoom Out (Secondary)", "Optional second controller input for Prev Tab / Zoom Out.", "NFSMW_PAD_MENU_ZOOM_OUT_2"),
+            PadFullSecondaryOption(Id::PadMenuCamUp2, "menu_cam_up_2", "Camera / Map Cursor Up (Secondary)", "Optional second controller input for Camera / Map Cursor Up.", "NFSMW_PAD_MENU_CAM_UP_2"),
+            PadFullSecondaryOption(Id::PadMenuCamDown2, "menu_cam_down_2", "Camera / Map Cursor Down (Secondary)", "Optional second controller input for Camera / Map Cursor Down.", "NFSMW_PAD_MENU_CAM_DOWN_2"),
+            PadFullSecondaryOption(Id::PadMenuCamLeft2, "menu_cam_left_2", "Camera / Map Cursor Left (Secondary)", "Optional second controller input for Camera / Map Cursor Left.", "NFSMW_PAD_MENU_CAM_LEFT_2"),
+            PadFullSecondaryOption(Id::PadMenuCamRight2, "menu_cam_right_2", "Camera / Map Cursor Right (Secondary)", "Optional second controller input for Camera / Map Cursor Right.", "NFSMW_PAD_MENU_CAM_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadMenuTrax2, "menu_trax_2", "EA Trax / L-Stick (Secondary)", "Optional second controller input for EA Trax / L-Stick.", "NFSMW_PAD_MENU_TRAX_2"),
+            PadFullSecondaryOption(Id::PadMenuExtraRS2, "menu_extra_rs_2", "R-Stick Click (Secondary)", "Optional second controller input for R-Stick Click.", "NFSMW_PAD_MENU_EXTRA_RS_2"),
+            PadFullPrimaryOption(Id::PadSteerLeft, "steer_left", "Steer Left (Primary)", "Primary controller input override for Steer Left.", "NFSMW_PAD_STEER_LEFT"),
+            PadFullPrimaryOption(Id::PadSteerRight, "steer_right", "Steer Right (Primary)", "Primary controller input override for Steer Right.", "NFSMW_PAD_STEER_RIGHT"),
+            PadFullPrimaryOption(Id::PadPause, "pause", "Pause Game (Primary)", "Primary controller input override for Pause Game.", "NFSMW_PAD_PAUSE"),
+            PadFullPrimaryOption(Id::PadNextSong, "next_song", "Next Song (Primary)", "Primary controller input override for Next Song.", "NFSMW_PAD_NEXT_SONG"),
+            PadFullPrimaryOption(Id::PadSkipCutscene, "skip_cutscene", "Skip Cutscene (Primary)", "Primary controller input override for Skip Cutscene.", "NFSMW_PAD_SKIP_CUTSCENE"),
+            PadFullPrimaryOption(Id::PadMenuUp, "menu_up", "Menu Up (Primary)", "Primary controller input override for Menu Up.", "NFSMW_PAD_MENU_UP"),
+            PadFullPrimaryOption(Id::PadMenuDown, "menu_down", "Menu Down (Primary)", "Primary controller input override for Menu Down.", "NFSMW_PAD_MENU_DOWN"),
+            PadFullPrimaryOption(Id::PadMenuLeft, "menu_left", "Menu Left (Primary)", "Primary controller input override for Menu Left.", "NFSMW_PAD_MENU_LEFT"),
+            PadFullPrimaryOption(Id::PadMenuRight, "menu_right", "Menu Right (Primary)", "Primary controller input override for Menu Right.", "NFSMW_PAD_MENU_RIGHT"),
+            PadFullPrimaryOption(Id::PadMenuAccept, "menu_accept", "Menu Accept (Primary)", "Primary controller input override for Menu Accept.", "NFSMW_PAD_MENU_ACCEPT"),
+            PadFullPrimaryOption(Id::PadMenuBack, "menu_back", "Menu Back (Primary)", "Primary controller input override for Menu Back.", "NFSMW_PAD_MENU_BACK"),
+            PadFullPrimaryOption(Id::PadMenuStart, "menu_start", "Menu Start (Primary)", "Primary controller input override for Menu Start.", "NFSMW_PAD_MENU_START"),
+            PadFullPrimaryOption(Id::PadMenuPrevTab, "menu_prev_tab", "Menu Action LB (Primary)", "Primary controller input override for Menu Action (LB).", "NFSMW_PAD_MENU_PREV_TAB"),
+            PadFullPrimaryOption(Id::PadMenuNextTab, "menu_next_tab", "Showcase / Menu RB (Primary)", "Primary controller input override for Showcase / Menu (RB).", "NFSMW_PAD_MENU_NEXT_TAB"),
+            PadFullPrimaryOption(Id::PadMenuActionX, "menu_action_x", "Menu X / Action (Primary)", "Primary controller input override for Menu X / Action.", "NFSMW_PAD_MENU_ACTION_X"),
+            PadFullPrimaryOption(Id::PadMenuOptionY, "menu_option_y", "Menu Y / Options (Primary)", "Primary controller input override for Menu Y / Options.", "NFSMW_PAD_MENU_OPTION_Y"),
+            PadFullPrimaryOption(Id::PadMenuZoomIn, "menu_zoom_in", "Next Tab / Zoom In (Primary)", "Primary controller input override for Next Tab / Zoom In.", "NFSMW_PAD_MENU_ZOOM_IN"),
+            PadFullPrimaryOption(Id::PadMenuZoomOut, "menu_zoom_out", "Prev Tab / Zoom Out (Primary)", "Primary controller input override for Prev Tab / Zoom Out.", "NFSMW_PAD_MENU_ZOOM_OUT"),
+            PadFullPrimaryOption(Id::PadMenuCamUp, "menu_cam_up", "Camera / Map Cursor Up (Primary)", "Primary controller input override for Camera / Map Cursor Up.", "NFSMW_PAD_MENU_CAM_UP"),
+            PadFullPrimaryOption(Id::PadMenuCamDown, "menu_cam_down", "Camera / Map Cursor Down (Primary)", "Primary controller input override for Camera / Map Cursor Down.", "NFSMW_PAD_MENU_CAM_DOWN"),
+            PadFullPrimaryOption(Id::PadMenuCamLeft, "menu_cam_left", "Camera / Map Cursor Left (Primary)", "Primary controller input override for Camera / Map Cursor Left.", "NFSMW_PAD_MENU_CAM_LEFT"),
+            PadFullPrimaryOption(Id::PadMenuCamRight, "menu_cam_right", "Camera / Map Cursor Right (Primary)", "Primary controller input override for Camera / Map Cursor Right.", "NFSMW_PAD_MENU_CAM_RIGHT"),
+            PadFullPrimaryOption(Id::PadMenuTrax, "menu_trax", "EA Trax / L-Stick (Primary)", "Primary controller input override for EA Trax / L-Stick.", "NFSMW_PAD_MENU_TRAX"),
+            PadFullPrimaryOption(Id::PadMenuExtraRS, "menu_extra_rs", "R-Stick Click (Primary)", "Primary controller input override for R-Stick Click.", "NFSMW_PAD_MENU_EXTRA_RS"),
             // Fixes
             { .id = Id::FixTimebug, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart,
               .table = "fixes", .key = "fix_timebug", .label = "Fix Timebug",
@@ -657,6 +815,10 @@ namespace settings
               .table = "fixes", .key = "fix_pursuit_crashes", .label = "Fix Pursuit Crashes",
               .description = "The original game can crash in pursuit due to roadblock calling a cop car destroyed after its request, and a listener loop running past the end of its list when a pursuit HUD part leaves it mid-loop.",
               .env = "NFSMW_FIX_PURSUIT_CRASHES", .defaultValue = 0 },
+            { .id = Id::FixSpeedCameraSigns, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart,
+              .table = "fixes", .key = "fix_speed_camera_signs", .label = "Fix Speed Camera Signs",
+              .description = "Two of the milestones' speed camera signs (Blacklist #7 and #8) can't be seen: the original game puts one under the road and one above a tunnel's ceiling. The bugfix puts both on the road.",
+              .env = "NFSMW_FIX_SPEED_CAMERA_SIGNS", .defaultValue = 0 },
             { .id = Id::IntroVideos, .category = Category::Fixes, .type = Type::Enum, .apply = Apply::Restart,
               .table = "fixes", .key = "intro_videos", .label = "Intro Videos",
               .description = "Choose which intro videos to play on start.",
@@ -744,6 +906,15 @@ namespace settings
               .table = "game", .key = "catch_up", .label = "Catch Up",
               .description = "How much the AI catches up. 100% is the game's own; 50% weakens it.",
               .env = "NFSMW_CATCHUP", .defaultValue = 1.0, .min = 0.5, .max = 1.0, .step = 0.5, .unit = "%" },
+            // Achievements (game/achievements.h)
+            { .id = Id::AchievementNotifications, .category = Category::Achievements, .type = Type::Bool, .apply = Apply::Live,
+              .table = "achievements", .key = "notifications", .label = "Notifications",
+              .description = "Show a notification when you earn an achievement. Turning this off keeps your progress.",
+              .env = "NFSMW_ACHIEVEMENT_NOTIFICATIONS", .defaultValue = 1 },
+            { .id = Id::AchievementSound, .category = Category::Achievements, .type = Type::Bool, .apply = Apply::Live,
+              .table = "achievements", .key = "sound", .label = "Notification Sound",
+              .description = "Play a soft chime when an achievement notification opens and closes. It follows Master Volume.",
+              .env = "NFSMW_ACHIEVEMENT_SOUND", .defaultValue = 1 },
         };
         static_assert(std::size(kOptions) == kCount, "one row per settings::Id");
 
@@ -824,6 +995,90 @@ namespace settings
         bool s_inFile[kCount]{};                   // settings.toml holds it (the last Load read it, or a Save wrote it)
         bool s_frozen = false;                     // Restart options hold their launch values (first Load)
         std::mutex s_saveMutex;                    // whole saves, so the last snapshot is the last file
+
+        constexpr size_t kKeySlotFirst = size_t(Id::KeyAccelerate);
+        constexpr size_t kKeySlotCount = size_t(Id::KeyMenuExtraRS2) - kKeySlotFirst + 1;
+        static_assert(kKeySlotCount == game::keys::kOperations * 2, "Key options contiguous");
+        constexpr size_t kLegacyPadKeyCount = hid::keymap::kControls * 2;
+        bool s_legacyKeysCarried = false;
+        std::atomic<bool> s_legacyPending{ false };
+        std::atomic<bool> s_legacyTypeKnown{ false };
+        std::atomic<int> s_legacyControlType{ 1 };
+        std::array<std::optional<double>, kLegacyPadKeyCount> s_legacyValues{};
+        std::array<bool, kKeySlotCount> s_legacyExplicitKeys{};
+
+        // Legacy v0.2.8 [keys] entries (24 Xbox 360 control pairs) carried over
+        // once to the matching operations when loading an older settings.toml,
+        // indexed by PadInput (0..23) and slot (primary / secondary).
+        struct LegacyPadKey
+        {
+            const char* legacyKey;
+            game::keys::PadInput pad;
+            bool secondary;
+        };
+        constexpr LegacyPadKey kLegacyKeys[kLegacyPadKeyCount] = {
+            { "right_trigger", game::keys::PadInput::RightTrigger, false },
+            { "right_trigger_2", game::keys::PadInput::RightTrigger, true },
+            { "left_trigger", game::keys::PadInput::LeftTrigger, false },
+            { "left_trigger_2", game::keys::PadInput::LeftTrigger, true },
+            { "left_stick_left", game::keys::PadInput::LeftStickLeft, false },
+            { "left_stick_left_2", game::keys::PadInput::LeftStickLeft, true },
+            { "left_stick_right", game::keys::PadInput::LeftStickRight, false },
+            { "left_stick_right_2", game::keys::PadInput::LeftStickRight, true },
+            { "left_stick_up", game::keys::PadInput::LeftStickUp, false },
+            { "left_stick_up_2", game::keys::PadInput::LeftStickUp, true },
+            { "left_stick_down", game::keys::PadInput::LeftStickDown, false },
+            { "left_stick_down_2", game::keys::PadInput::LeftStickDown, true },
+            { "a", game::keys::PadInput::A, false },
+            { "a_2", game::keys::PadInput::A, true },
+            { "b", game::keys::PadInput::B, false },
+            { "b_2", game::keys::PadInput::B, true },
+            { "x", game::keys::PadInput::X, false },
+            { "x_2", game::keys::PadInput::X, true },
+            { "y", game::keys::PadInput::Y, false },
+            { "y_2", game::keys::PadInput::Y, true },
+            { "lb", game::keys::PadInput::LB, false },
+            { "lb_2", game::keys::PadInput::LB, true },
+            { "rb", game::keys::PadInput::RB, false },
+            { "rb_2", game::keys::PadInput::RB, true },
+            { "dpad_up", game::keys::PadInput::DpadUp, false },
+            { "dpad_up_2", game::keys::PadInput::DpadUp, true },
+            { "dpad_down", game::keys::PadInput::DpadDown, false },
+            { "dpad_down_2", game::keys::PadInput::DpadDown, true },
+            { "dpad_left", game::keys::PadInput::DpadLeft, false },
+            { "dpad_left_2", game::keys::PadInput::DpadLeft, true },
+            { "dpad_right", game::keys::PadInput::DpadRight, false },
+            { "dpad_right_2", game::keys::PadInput::DpadRight, true },
+            { "start", game::keys::PadInput::Start, false },
+            { "start_2", game::keys::PadInput::Start, true },
+            { "back", game::keys::PadInput::Back, false },
+            { "back_2", game::keys::PadInput::Back, true },
+            { "right_stick_up", game::keys::PadInput::RightStickUp, false },
+            { "right_stick_up_2", game::keys::PadInput::RightStickUp, true },
+            { "right_stick_down", game::keys::PadInput::RightStickDown, false },
+            { "right_stick_down_2", game::keys::PadInput::RightStickDown, true },
+            { "right_stick_left", game::keys::PadInput::RightStickLeft, false },
+            { "right_stick_left_2", game::keys::PadInput::RightStickLeft, true },
+            { "right_stick_right", game::keys::PadInput::RightStickRight, false },
+            { "right_stick_right_2", game::keys::PadInput::RightStickRight, true },
+            { "left_stick_click", game::keys::PadInput::LeftStickClick, false },
+            { "left_stick_click_2", game::keys::PadInput::LeftStickClick, true },
+            { "right_stick_click", game::keys::PadInput::RightStickClick, false },
+            { "right_stick_click_2", game::keys::PadInput::RightStickClick, true },
+        };
+
+        int LegacyKeyIndex(std::string_view key)
+        {
+            for (const LegacyPadKey& k : kLegacyKeys)
+                if (key == k.legacyKey)
+                    return int(size_t(k.pad) * 2 + (k.secondary ? 1 : 0));
+            return -1;
+        }
+
+        void ApplyLegacyKeys(int controlType,
+            const std::array<std::optional<double>, kLegacyPadKeyCount>& legacyValues,
+            const std::array<bool, kKeySlotCount>& explicitKeys,
+            std::array<std::optional<double>, kCount>& target);
 
         // Option i's default on this device (DefaultValue).
         double Default(size_t i)
@@ -1280,6 +1535,34 @@ namespace settings
                     (*listener)(id);
         }
 
+        bool ParseTomlTable(std::string_view text, const std::filesystem::path& path,
+            toml::table& root, std::string& error, toml::source_position& where)
+        {
+#if TOML_EXCEPTIONS
+            try
+            {
+                root = toml::parse(text, path.string());
+                return true;
+            }
+            catch (const toml::parse_error& e)
+            {
+                error = e.description();
+                where = e.source().begin;
+                return false;
+            }
+#else
+            toml::parse_result result = toml::parse(text, path.string());
+            if (result)
+            {
+                root = std::move(result).table();
+                return true;
+            }
+            error = result.error().description();
+            where = result.error().source().begin;
+            return false;
+#endif
+        }
+
         // settings.toml is ~3 KB; anything this big isn't one.
         constexpr size_t kMaxFileSize = 1 << 20;
 
@@ -1370,37 +1653,78 @@ namespace settings
             return "";
         }
 
-        std::string Serialize(const std::array<double, kCount>& values)
+        std::string Serialize(const std::array<double, kCount>& values, bool* outKeepingLegacy = nullptr)
         {
-            std::string out =
-                "# SpeedBreaker settings, written by the game's settings menu. Hand edits\n"
-                "# are fine while the game is closed; unknown keys are dropped on the next\n"
-                "# save. The environment variable after an option overrides it for one run\n"
-                "# without changing this file.\n";
-            const char* table = "";
-            for (size_t i = 0; i < kCount; i++)
-            {
-                const Option& o = kOptions[i];
-                if (std::string_view(o.table) != table)
-                {
-                    table = o.table;
-                    out += std::format("\n[{}]\n", table);
-                }
-                else
-                    out += "\n";
-                std::string range = RangeText(o);
-                range[0] = char(std::toupper(uint8_t(range[0])));
-                std::string override = o.env ? std::format(" ({}{})", o.env, o.apply == Apply::Restart ? "; applies at the next launch" : "") : "";
-                out += std::format("# {}: {}\n# {}.{}\n", o.label, o.description, range, override);
-                out += std::format("{} = {}\n", o.key, TomlValue(o, values[i]));
-            }
+            bool keepOldLegacy = false;
+            std::array<std::optional<double>, kLegacyPadKeyCount> legacyValues{};
+            std::array<bool, kKeySlotCount> legacyExplicit{};
             std::string lastVersion;
             std::vector<int> notices;
             {
                 std::lock_guard lock(s_mutex);
                 lastVersion = LastVersionText();
                 notices = RefreshNoticesList();
+                keepOldLegacy = s_legacyPending.load(std::memory_order_relaxed) &&
+                    !s_legacyTypeKnown.load(std::memory_order_relaxed);
+                if (keepOldLegacy)
+                {
+                    legacyValues = s_legacyValues;
+                    legacyExplicit = s_legacyExplicitKeys;
+                }
             }
+            if (outKeepingLegacy)
+                *outKeepingLegacy = keepOldLegacy;
+
+            std::string out =
+                "# SpeedBreaker settings, written by the game's settings menu. Hand edits\n"
+                "# are fine while the game is closed; unknown keys are dropped on the next\n"
+                "# save. The environment variable after an option overrides it for one run\n"
+                "# without changing this file.\n";
+            const char* table = "";
+            bool wroteInTable = false;
+            bool flushedLegacy = false;
+            auto flushLegacyKeys = [&]() {
+                if (!keepOldLegacy || flushedLegacy)
+                    return;
+                flushedLegacy = true;
+                const Option& keyProto = kOptions[kKeySlotFirst];
+                for (const LegacyPadKey& k : kLegacyKeys)
+                {
+                    const size_t idx = size_t(k.pad) * 2 + (k.secondary ? 1 : 0);
+                    if (!legacyValues[idx])
+                        continue;
+                    if (wroteInTable)
+                        out += "\n";
+                    out += std::format("{} = {}\n", k.legacyKey, TomlValue(keyProto, *legacyValues[idx]));
+                    wroteInTable = true;
+                }
+            };
+            for (size_t i = 0; i < kCount; i++)
+            {
+                const Option& o = kOptions[i];
+                if (std::string_view(o.table) != table)
+                {
+                    if (std::string_view(table) == "keys")
+                        flushLegacyKeys();
+                    table = o.table;
+                    out += std::format("\n[{}]\n", table);
+                    wroteInTable = false;
+                }
+                if (keepOldLegacy && std::string_view(o.table) == "keys" &&
+                    i >= kKeySlotFirst && i < kKeySlotFirst + kKeySlotCount &&
+                    !legacyExplicit[i - kKeySlotFirst])
+                    continue;
+                if (wroteInTable)
+                    out += "\n";
+                std::string range = RangeText(o);
+                range[0] = char(std::toupper(uint8_t(range[0])));
+                std::string override = o.env ? std::format(" ({}{})", o.env, o.apply == Apply::Restart ? "; applies at the next launch" : "") : "";
+                out += std::format("# {}: {}\n# {}.{}\n", o.label, o.description, range, override);
+                out += std::format("{} = {}\n", o.key, TomlValue(o, values[i]));
+                wroteInTable = true;
+            }
+            if (std::string_view(table) == "keys")
+                flushLegacyKeys();
             return out + AppTable(lastVersion, notices);
         }
 
@@ -1595,6 +1919,7 @@ namespace settings
         case Category::Controls: return "Controls";
         case Category::Wheel: return "Wheel";
         case Category::Game: return "Game";
+        case Category::Achievements: return "Achievements";
         case Category::Fixes: return "Fixes";
         case Category::Mods: return "Mods";
         case Category::Advanced: return "Advanced";
@@ -1721,6 +2046,8 @@ namespace settings
             EnsureInitLocked("a setting was set");
             if (s_stored[i].load(std::memory_order_relaxed) == *v)
                 return SetResult::Unchanged;
+            if (i >= kKeySlotFirst && i < kKeySlotFirst + kKeySlotCount)
+                s_legacyExplicitKeys[i - kKeySlotFirst] = true;
             s_stored[i].store(*v, std::memory_order_relaxed);
             changed = RecomputeLocked(i);
             if (s_envSet[i].load(std::memory_order_relaxed))
@@ -1847,11 +2174,82 @@ namespace settings
         return Load(DefaultPath());
     }
 
+    namespace
+    {
+        void ApplyLegacyKeys(int controlType,
+            const std::array<std::optional<double>, kLegacyPadKeyCount>& legacyValues,
+            const std::array<bool, kKeySlotCount>& explicitKeys,
+            std::array<std::optional<double>, kCount>& target)
+        {
+            using namespace game::keys;
+            const int t = NormalizeControlType(controlType);
+            auto legacyPad = [&](PadInput pad, bool secondary) -> std::optional<double> {
+                const size_t idx = size_t(pad) * 2 + (secondary ? 1 : 0);
+                return idx < legacyValues.size() ? legacyValues[idx] : std::nullopt;
+            };
+            auto setIfMissing = [&](Id id, std::optional<double> val) {
+                const size_t slot = size_t(id) - kKeySlotFirst;
+                if (val && slot < kKeySlotCount && !explicitKeys[slot])
+                    target[size_t(id)] = *val;
+            };
+
+            for (const Entry& e : kEntries)
+            {
+                const PadInput pad = PadInputFor(e.op, t);
+                setIfMissing(e.id, legacyPad(pad, false));
+                if ((t == 1 || t == 6) && e.op == Operation::LookBack)
+                {
+                    // Types 1 & 6 map both Y and LB to Look Back in v0.2.8.
+                    if (auto lb = legacyPad(PadInput::LB, false); lb && *lb != double(keynames::kNone))
+                        setIfMissing(e.id2, lb);
+                    else
+                        setIfMissing(e.id2, legacyPad(pad, true));
+                }
+                else if (e.op != Operation::MenuBack)
+                {
+                    setIfMissing(e.id2, legacyPad(pad, true));
+                }
+            }
+
+            // Menu Back secondary: keep b_2 if non-none, else carry old `back`
+            // (unless none, keeping Escape as Menu Back's secondary default).
+            if (!explicitKeys[size_t(Id::KeyMenuBack2) - kKeySlotFirst])
+            {
+                if (auto b2 = legacyPad(PadInput::B, true); b2 && *b2 != double(keynames::kNone))
+                    target[size_t(Id::KeyMenuBack2)] = *b2;
+                else if (auto back = legacyPad(PadInput::Back, false); back && *back != double(keynames::kNone))
+                    target[size_t(Id::KeyMenuBack2)] = *back;
+            }
+
+            // Menu D-pad secondary fills from Left Stick when dpad_*_2 is unset/none and distinct.
+            auto fillMenuSecondary = [&](Id menu1, Id menu2, PadInput stickIn) {
+                if (explicitKeys[size_t(menu2) - kKeySlotFirst])
+                    return;
+                if (!target[size_t(menu2)] || *target[size_t(menu2)] == double(keynames::kNone))
+                {
+                    if (auto stick = legacyPad(stickIn, false); stick && *stick != double(keynames::kNone))
+                    {
+                        const double primary = target[size_t(menu1)].value_or(Default(size_t(menu1)));
+                        if (*stick != primary)
+                            target[size_t(menu2)] = *stick;
+                    }
+                }
+            };
+            fillMenuSecondary(Id::KeyMenuUp, Id::KeyMenuUp2, PadInput::LeftStickUp);
+            fillMenuSecondary(Id::KeyMenuDown, Id::KeyMenuDown2, PadInput::LeftStickDown);
+            fillMenuSecondary(Id::KeyMenuLeft, Id::KeyMenuLeft2, PadInput::LeftStickLeft);
+            fillMenuSecondary(Id::KeyMenuRight, Id::KeyMenuRight2, PadInput::LeftStickRight);
+        }
+    }
+
     bool Load(const std::filesystem::path& path)
     {
         // Read and parse outside the lock: readers never wait, and writers
         // wait only for the values to be published.
         std::array<std::optional<double>, kCount> fileValues;
+        std::array<std::optional<double>, kLegacyPadKeyCount> legacyValues;
+        std::array<bool, kKeySlotCount> legacyExplicit{};
+        bool hasLegacy = false;
         std::string text, readError, lastError, lastVersion;
         std::vector<int> notices;
         bool rumbleNote = false, menuHint = false;
@@ -1869,27 +2267,7 @@ namespace settings
             toml::table root;
             std::string error;
             toml::source_position where{};
-#if TOML_EXCEPTIONS
-            try
-            {
-                root = toml::parse(text, path.string());
-            }
-            catch (const toml::parse_error& e)
-            {
-                error = e.description();
-                where = e.source().begin;
-            }
-#else
-            toml::parse_result result = toml::parse(text, path.string());
-            if (result)
-                root = std::move(result).table();
-            else
-            {
-                error = result.error().description();
-                where = result.error().source().begin;
-            }
-#endif
-            if (!error.empty())
+            if (!ParseTomlTable(text, path, root, error, where))
             {
                 // Keep the player's file: the next Save would overwrite it.
                 std::filesystem::path bad = path;
@@ -1953,6 +2331,20 @@ namespace settings
                     const Option* o = Find(tableKey.str(), key.str());
                     if (!o)
                     {
+                        if (tableKey.str() == "keys")
+                        {
+                            if (const int idx = LegacyKeyIndex(key.str()); idx >= 0)
+                            {
+                                const Option& keyProto = Info(Id::KeyAccelerate);
+                                std::string source = std::format("{}: {} = {}", path.filename().string(), name, NodeText(node));
+                                if (auto v = Accept(keyProto, RawFromToml(keyProto, node), source, true))
+                                {
+                                    legacyValues[size_t(idx)] = v;
+                                    hasLegacy = true;
+                                }
+                                continue;
+                            }
+                        }
                         fprintf(stderr, "[settings] %s: unknown key %s; ignored\n", path.filename().string().c_str(), name.c_str());
                         continue;
                     }
@@ -1964,6 +2356,13 @@ namespace settings
                     }
                 }
             }
+            if (hasLegacy)
+            {
+                for (size_t s = 0; s < kKeySlotCount; s++)
+                    legacyExplicit[s] = fileValues[kKeySlotFirst + s].has_value();
+                ApplyLegacyKeys(1, legacyValues, legacyExplicit, fileValues);
+                fprintf(stderr, "[settings] carried over keys from v0.2.8 settings.toml\n");
+            }
             if (error.empty())
                 fprintf(stderr, "[settings] %s: %zu value%s from the file\n", path.string().c_str(), fromFile, fromFile == 1 ? "" : "s");
         }
@@ -1971,6 +2370,12 @@ namespace settings
         std::vector<Id> changed;
         {
             std::lock_guard lock(s_mutex);
+            s_legacyKeysCarried = hasLegacy;
+            s_legacyPending.store(hasLegacy, std::memory_order_relaxed);
+            s_legacyTypeKnown.store(false, std::memory_order_relaxed);
+            s_legacyControlType.store(1, std::memory_order_relaxed);
+            s_legacyValues = legacyValues;
+            s_legacyExplicitKeys = legacyExplicit;
             for (size_t i = 0; i < kCount; i++)
             {
                 double stored = fileValues[i].value_or(Default(i));
@@ -2017,7 +2422,8 @@ namespace settings
             for (size_t i = 0; i < kCount; i++)
                 values[i] = s_stored[i].load(std::memory_order_relaxed);
         }
-        std::string error = WriteAtomically(path, Serialize(values));
+        bool keepingLegacy = false;
+        std::string error = WriteAtomically(path, Serialize(values, &keepingLegacy));
         {
             std::lock_guard lock(s_mutex);
             if (!error.empty())
@@ -2028,8 +2434,13 @@ namespace settings
                 std::copy(values.begin(), values.end(), s_baseline);
                 if (LoadedPath().empty())
                     LoadedPath() = path;
-                if (path == LoadedPath())
+                if (path == LoadedPath() && !keepingLegacy)
+                {
                     std::fill(std::begin(s_inFile), std::end(s_inFile), true);  // a save writes every option
+                    s_legacyKeysCarried = false;
+                    s_legacyPending.store(false, std::memory_order_relaxed);
+                    s_legacyTypeKnown.store(false, std::memory_order_relaxed);
+                }
             }
         }
         if (!error.empty())
@@ -2068,6 +2479,79 @@ namespace settings
         fprintf(stderr, "[settings] Shadow Resolution 1x from v%s (the default before v0.2.4) is now Auto, once%s\n", last.c_str(),
             saved ? "" : ": not saved, so it may be asked again");
         return true;
+    }
+
+    bool HasPendingLegacyKeys()
+    {
+        return s_legacyPending.load(std::memory_order_relaxed);
+    }
+
+    int LegacyKeysControlType()
+    {
+        return s_legacyControlType.load(std::memory_order_relaxed);
+    }
+
+    bool CarryLegacyKeysForControlType(int controlType)
+    {
+        if (!s_legacyPending.load(std::memory_order_relaxed))
+            return false;
+        const int t = game::keys::NormalizeControlType(controlType);
+        std::vector<Id> changed;
+        {
+            std::lock_guard lock(s_mutex);
+            if (!s_legacyPending.load(std::memory_order_relaxed))
+                return false;
+            s_legacyTypeKnown.store(true, std::memory_order_relaxed);
+            if (t == s_legacyControlType.load(std::memory_order_relaxed))
+                return false;
+            std::array<std::optional<double>, kCount> target{};
+            for (size_t s = 0; s < kKeySlotCount; s++)
+            {
+                const size_t i = kKeySlotFirst + s;
+                if (s_legacyExplicitKeys[s])
+                    target[i] = s_stored[i].load(std::memory_order_relaxed);
+            }
+            ApplyLegacyKeys(t, s_legacyValues, s_legacyExplicitKeys, target);
+            for (size_t s = 0; s < kKeySlotCount; s++)
+            {
+                const size_t i = kKeySlotFirst + s;
+                if (s_legacyExplicitKeys[s])
+                    continue;
+                const double val = target[i].value_or(Default(i));
+                if (s_stored[i].load(std::memory_order_relaxed) != val)
+                    s_stored[i].store(val, std::memory_order_relaxed);
+                if (RecomputeLocked(i))
+                    changed.push_back(Id(i));
+            }
+            s_legacyControlType.store(t, std::memory_order_relaxed);
+            s_legacyKeysCarried = true;
+            detail::g_generation.fetch_add(1, std::memory_order_release);
+            fprintf(stderr, "[settings] re-applied legacy v0.2.8 [keys] for Control Type %d\n", t);
+        }
+        Notify(changed);
+        return true;
+    }
+
+    bool ConfirmLegacyControlType(int controlType)
+    {
+        if (!s_legacyPending.load(std::memory_order_relaxed))
+            return false;
+        const bool wasKnown = s_legacyTypeKnown.exchange(true, std::memory_order_relaxed);
+        return CarryLegacyKeysForControlType(controlType) || !wasKnown;
+    }
+
+    bool MigrateLegacyKeys()
+    {
+        {
+            std::lock_guard lock(s_mutex);
+            if (!s_legacyKeysCarried)
+                return false;
+            s_legacyTypeKnown.store(true, std::memory_order_relaxed);
+        }
+        const bool saved = Save();
+        fprintf(stderr, "[settings] legacy v0.2.8 [keys] saved in operation format%s\n",
+            saved ? "" : " (save failed; will retry on next launch)");
+        return saved;
     }
 
     bool FileFound()

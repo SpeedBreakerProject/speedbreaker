@@ -7,12 +7,13 @@
 // platform a machine is; and the record in settings.toml ([app] menu_hint,
 // user/settings.cpp as the game links it), in a scratch folder (the
 // argument). With ui.cpp's and the Android manifest's paths too: Android's
-// Back opens them (GitHub #150).
+// Back opens them (GitHub #150). With notice.cpp's as well: what the hint
+// says works while it is still up.
 //
 // Build by hand (from the repo root):
 //   c++ -std=c++20 -O2 -UNDEBUG -I runtime -isystem tools/XenonRecomp/thirdparty/tomlplusplus/include \
 //     tests/menu_hint_test.cpp runtime/user/settings.cpp runtime/platform/posix/file_io.cpp -o build/menu_hint_test
-//   build/menu_hint_test build/menu_hint_scratch runtime/ui/ui.cpp scripts/android/app/AndroidManifest.xml
+//   build/menu_hint_test build/menu_hint_scratch runtime/ui/ui.cpp scripts/android/app/AndroidManifest.xml runtime/ui/notice.cpp
 #include <ui/menu_hint.h>
 #include <user/settings.h>
 
@@ -301,6 +302,67 @@ namespace
             printf("  planted '%s': noticed (%s)\n", c.what, found ? found : "-");
         }
     }
+
+    // The hint is on the screen and the player does what it says: it closes
+    // and the settings open, by every way there is. What is wrong with that in
+    // ui.cpp and notice.cpp, or null.
+    const char* OverTheHintFault(const std::string& ui, const std::string& notice)
+    {
+        const std::string code = Squash(ui), panel = Squash(notice);
+        auto has = [&code](const char* what) { return code.find(what) != std::string::npos; };
+        if (!has("boolSettingsMayToggle(){return!s_modal||s_modalGivesWay;}"))
+            return "when they may";
+        // (Taken out before it runs: it clears both.)
+        if (!has("voidFlipSettings(){if(autoclear=std::exchange(s_modalGivesWay,nullptr))clear();s_settingsOpen?CloseSettings():OpenSettings();}"))
+            return "the page goes first";
+        if (!has("if(!SettingsMayToggle())returnfalse;if(chord.back&&chord.start&&!chord.fired){chord.fired=true;FlipSettings();returntrue;"))
+            return "Back + Start";
+        if (!has("if(toggle&&!e.key.repeat&&SettingsMayToggle()){ToggleSettings();return;}"))
+            return "F1 and Cmd+,";
+        if (!has("if(TrackFinger(e.tfinger)&&SettingsMayToggle()){fprintf(stderr,\"[ui]three-fingertap\\n\");FlipSettings();}"))
+            return "three fingers";
+        if (!has("voidToggleSettings(){if(!s_ready||!SettingsMayToggle())return;FlipSettings();}"))
+            return "the Mac's menu";
+        if (!has("s_modal=std::move(draw);s_modalGivesWay=std::move(giveWay);"))
+            return "a page that doesn't give way";
+        if (panel.find("SetModal([notice]{Draw(*notice);},[notice]{Close(*notice,\"thesettingsopened\");});") == std::string::npos)
+            return "the notice gives way";
+        return nullptr;
+    }
+
+    void OverTheHint(const char* uiPath, const char* noticePath)
+    {
+        printf("What the hint says, while it is up:\n");
+        const std::string ui = Read(uiPath), notice = Read(noticePath);
+        CHECK(!ui.empty() && !notice.empty(), "can't read %s or %s", uiPath, noticePath);
+        const char* fault = OverTheHintFault(ui, notice);
+        CHECK(!fault, "%s", fault);
+        const struct
+        {
+            const char *what, *from, *to;
+            bool inNotice;
+        } cuts[] = {
+            { "any page gives way", "return !s_modal || s_modalGivesWay;", "return true;", false },
+            { "the settings open under the page", "                clear();\n            s_settingsOpen", "                ;\n            s_settingsOpen", false },
+            { "Back + Start as before", "            if (!SettingsMayToggle())\n                return false;", "            if (s_modal)\n                return false;", false },
+            { "F1 as before", "!e.key.repeat && SettingsMayToggle()", "!e.key.repeat && !s_modal", false },
+            { "three fingers as before", "TrackFinger(e.tfinger) && SettingsMayToggle()", "TrackFinger(e.tfinger) && !s_modal", false },
+            { "the last page's way out stays", "        s_modalGivesWay = std::move(giveWay);\n", "", false },
+            { "the notice doesn't give way", ", [notice] { Close(*notice, \"the settings opened\"); }", "", true },
+        };
+        for (const auto& c : cuts)
+        {
+            std::string copy = c.inNotice ? notice : ui;
+            const size_t at = copy.find(c.from);
+            CHECK(at != std::string::npos, "planted '%s': its text isn't there", c.what);
+            if (at == std::string::npos)
+                continue;
+            copy.replace(at, std::strlen(c.from), c.to);
+            const char* found = c.inNotice ? OverTheHintFault(ui, copy) : OverTheHintFault(copy, notice);
+            CHECK(found, "planted '%s' went unnoticed", c.what);
+            printf("  planted '%s': noticed (%s)\n", c.what, found ? found : "-");
+        }
+    }
 }
 
 int main(int argc, char** argv)
@@ -312,6 +374,8 @@ int main(int argc, char** argv)
     Once(scratch);
     if (argc > 3)
         AndroidBack(argv[2], argv[3]);
+    if (argc > 4)
+        OverTheHint(argv[2], argv[4]);
     printf(s_failures ? "\n%d FAILED\n" : "\nall passed\n", s_failures);
     return s_failures ? 1 : 0;
 }

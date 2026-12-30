@@ -15,6 +15,7 @@
 #include <game/cover_callers.h>
 #include <gpu/covers.h>
 #include "gpu_choice.h"
+#include <gpu/gpu_clock.h>
 #include <gpu/pcie_link.h>
 #include <gpu/push_sets.h>
 #include "present_schedule.h"
@@ -5296,15 +5297,20 @@ void main()
                 }
                 // Issue #40: a discrete GPU's PCIe link (Linux: sysfs), which
                 // bounds it when guest memory is in system memory (gpu/pcie_link.h).
+                // Issue #121: any GPU's clock and power for the [perf] line, read
+                // from the same folder (gpu/gpu_clock.h).
                 std::string link;
 #if defined(__linux__) && !defined(__ANDROID__)
-                if (pciBusInfo && props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && props.apiVersion >= VK_API_VERSION_1_1)
+                if (pciBusInfo && props.apiVersion >= VK_API_VERSION_1_1)
                 {
                     VkPhysicalDevicePCIBusInfoPropertiesEXT pci{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT };
                     VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
                     props2.pNext = &pci;
                     vkGetPhysicalDeviceProperties2(s_physical, &props2);
-                    link = gpu::pcie::Describe(gpu::pcie::Read(gpu::pcie::SysfsDir(pci.pciDomain, pci.pciBus, pci.pciDevice, pci.pciFunction)));
+                    const std::string folder = gpu::pcie::SysfsDir(pci.pciDomain, pci.pciBus, pci.pciDevice, pci.pciFunction);
+                    gpu::clock::Use(folder);
+                    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+                        link = gpu::pcie::Describe(gpu::pcie::Read(folder));
                     if (!link.empty())
                         fprintf(stderr, "[video] PCIe link: %s\n", link.c_str());
                 }

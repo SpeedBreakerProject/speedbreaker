@@ -11,6 +11,7 @@
 #include <game/fixes_rules.h>
 #include <user/settings.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,85 @@ namespace
     {
         for (const settings::Option& o : settings::Options())
             SetEnv(o.env, nullptr);
+    }
+
+    // Fix Timebug: the game's two float clocks as the game steps them (the
+    // sim clock, then the scripted events' own), with the fix on none of
+    // them, on the first only (v0.2.8 to v0.2.10) or on both.
+    struct Clocks
+    {
+        int counted;  // how many of the two the fix counts
+        float sim = 0.0f, events = 0.0f;
+        rules::ExactClock simCount, eventCount;
+        double real = 0.0;
+
+        void Step(float step)
+        {
+            real += double(step);
+            sim = sim + step;  // sub_82468148
+            if (counted > 0)
+                sim = simCount.Stepped(sim, double(step));
+            float next = events + step;  // sub_82467F70
+            if (counted > 1)
+                next = eventCount.Stepped(next, double(step));
+            events = next;  // sub_823A0288
+        }
+
+        void WorldStarts() { sim = events = 0.0f; real = 0.0; }
+        void WorldEnds() { sim = 0.0f; }
+        void Run(double seconds, float step)
+        {
+            for (int64_t n = int64_t(seconds / double(step) + 0.5); n > 0; n--)
+                Step(step);
+        }
+    };
+
+    void TestTwoClocks()
+    {
+        constexpr float k60 = 1.0f / 60.0f, k30 = 1.0f / 30.0f;
+
+        // As the original: both wrong, but by the same.
+        Clocks original{ 0 };
+        original.Run(2040.0, k60);
+        CHECK(original.sim == original.events, "%f %f", original.sim, original.events);
+        CHECK(std::fabs(double(original.sim) - original.real) > 2.0, "34 minutes are %f s wrong", double(original.sim) - original.real);
+
+        // The first alone: right, and the scenes' clock seconds away from it.
+        Clocks first{ 1 };
+        first.Run(2040.0, k60);
+        CHECK(std::fabs(double(first.sim) - first.real) < 0.001, "%f", double(first.sim) - first.real);
+        CHECK(std::fabs(double(first.events) - double(first.sim)) > 2.0, "%f", double(first.events) - double(first.sim));
+
+        // Both: the same at every step, and right, over hours, at 30 and 60
+        // fps, with speedbreaker's shorter steps in between, and across the
+        // worlds' starts and ends.
+        for (const float step : { k60, k30 })
+        {
+            Clocks both{ 2 };
+            for (int world = 0; world < 3; world++)
+            {
+                both.WorldStarts();
+                for (int part = 0; part < 6; part++)
+                {
+                    for (int n = 0; n < 72000; n++)
+                    {
+                        both.Step(n % 9000 < 600 ? step * 0.35f : step);
+                        if (both.sim != both.events)
+                        {
+                            CHECK(false, "world %d, step %d: %f %f", world, part * 72000 + n, both.sim, both.events);
+                            return;
+                        }
+                    }
+                    CHECK(std::fabs(double(both.sim) - both.real) < 0.002, "%f of %f", double(both.sim) - both.real, both.real);
+                }
+                // The game sets only the sim clock back when a world ends:
+                // steps after that go on in the events' clock, as before.
+                const double end = both.real;
+                both.WorldEnds();
+                both.Run(1.0, step);
+                CHECK(std::fabs(double(both.sim) - 1.0) < 0.02 && std::fabs(double(both.events) - end - 1.0) < 0.02, "%f %f", both.sim, both.events);
+            }
+        }
     }
 
     // Mirror in Chase Cams: only the two chase cameras lose the mirror, and
@@ -208,6 +288,46 @@ namespace
         CHECK(settings::DefaultValue(Id::IntroVideos) == double(int32_t(settings::IntroVideos::Original)), "Intro Videos: Original by default");
     }
 
+    // Fix Speed Camera Signs: the two lost signs get the road's height, once;
+    // every other sign, and every other kind at the same place, stays.
+    void TestSignRule()
+    {
+        using rules::SignHeight;
+        CHECK(SignHeight(13, 1890.6f, 1913.6f, 142.4f) == 149.7f, "Blacklist 7: up onto the street");
+        CHECK(SignHeight(13, 3635.9f, 703.2f, -2.3f) == -10.8f, "Blacklist 8: down into the tunnel");
+        CHECK(SignHeight(13, 1890.63f, 1913.57f, 142.38f) == 149.7f, "the game's numbers aren't rounded");
+        for (const rules::LostSign& s : rules::kLostSigns)
+        {
+            CHECK(SignHeight(13, s.x, s.y, s.road) == s.road, "put right once: stays");
+            for (uint32_t type : { 1u, 8u, 9u, 10u, 11u, 12u, 14u })
+                CHECK(SignHeight(type, s.x, s.y, s.was) == s.was, "type %u isn't a speed camera's", type);
+            CHECK(SignHeight(13, s.x + 1, s.y, s.was) == s.was && SignHeight(13, s.x, s.y - 1, s.was) == s.was, "a metre beside: another sign");
+            CHECK(SignHeight(13, s.x, s.y, s.was + 1) == s.was + 1, "another height: another sign");
+        }
+        // Some of the other 37, as the game lists them.
+        constexpr float others[][3] = { { 2057.7f, -160.1f, 107.1f }, { 2886.2f, 2236.9f, 100.4f }, { 1642.2f, -82.6f, 100.3f },
+            { 4678.4f, 575.4f, 5.8f }, { -330.8f, 2335.2f, 240.4f }, { 4130.2f, 2701.9f, 16.2f }, { 326.2f, -433.4f, 122.7f } };
+        for (const auto& s : others)
+            CHECK(SignHeight(13, s[0], s[1], s[2]) == s[2], "the sign at %.1f %.1f stays at %.1f", s[0], s[1], s[2]);
+    }
+
+    void TestSignRow()
+    {
+        const settings::Option& o = settings::Info(Id::FixSpeedCameraSigns);
+        CHECK(o.id == Id::FixSpeedCameraSigns, "the row's id");
+        CHECK(std::string_view(o.table) == "fixes" && std::string_view(o.key) == "fix_speed_camera_signs", "[%s] %s", o.table, o.key);
+        CHECK(o.category == settings::Category::Fixes && o.type == settings::Type::Bool, "a Fixes on/off row");
+        CHECK(o.apply == settings::Apply::Restart && !o.hidden, "from the next start (a sign is made with its piece of road), shown");
+        CHECK(settings::DefaultValue(Id::FixSpeedCameraSigns) == 0, "off by default");
+        CHECK(!settings::GetBool(Id::FixSpeedCameraSigns), "nothing loaded yet: off");
+        // The first Load is the launch, and a row of this kind keeps its value.
+        ClearEnv();
+        SetEnv("NFSMW_FIX_SPEED_CAMERA_SIGNS", "1");
+        CHECK(settings::Load(AbsentFile()) && settings::GetBool(Id::FixSpeedCameraSigns), "the variable at the launch: on");
+        ClearEnv();
+        CHECK(settings::Load(AbsentFile()) && settings::GetBool(Id::FixSpeedCameraSigns), "a later load: as at the launch");
+    }
+
     // Unlock All Content: a developer variable only (no row, no key, nothing
     // saved); the rows decided out stay out.
     void TestUnlockAndTheRowsOut()
@@ -230,12 +350,14 @@ namespace
             for (std::string_view key : out)
                 CHECK(std::string_view(o.key) != key, "%s: decided out", o.key);
         }
-        CHECK(fixesRows == 15, "the Fixes page: 15 rows (12 + the three back), %d", fixesRows);
+        CHECK(fixesRows == 16, "the Fixes page: 16 rows (12 + the three back + the camera signs), %d", fixesRows);
     }
 }
 
 int main()
 {
+    TestSignRow();  // first: it needs the process's first Load
+    TestTwoClocks();
     TestMirrorRule();
     TestMirrorRow();
     TestPercentRule();
@@ -243,6 +365,7 @@ int main()
     TestTraxRule();
     TestTraxRow();
     TestBootNextScreenRule();
+    TestSignRule();
     TestUnlockAndTheRowsOut();
 
     if (g_failures)

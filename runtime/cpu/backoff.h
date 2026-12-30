@@ -14,10 +14,12 @@
 // Android, where a late sleep is a preempted one: see backoff.cpp).
 //
 // Linux and Apple. Windows, whose sleeps end on its 1 ms timer at the
-// earliest, always yields. NFSMW_SLEEP0_BACKOFF=0 and NFSMW_GPU_WAIT_BACKOFF=0
-// turn each kind off (it yields or spins as v0.1.9 did). NFSMW_BACKOFF_LOG=1
-// logs a [backoff] line every 10 s: per kind the calls, the sleeps, how long
-// they took, and the late ones.
+// earliest, never sleeps here: its polls yield, spin, or block on an event
+// (cpu/efficiency.h's d3dsync and yieldsync, on by default there).
+// NFSMW_SLEEP0_BACKOFF=0 and NFSMW_GPU_WAIT_BACKOFF=0 turn each kind off (it
+// yields or spins as v0.1.9 did). NFSMW_BACKOFF_LOG=1 logs a [backoff] line
+// every 10 s: per kind the calls, the sleeps, how long they took, and the
+// late ones.
 #pragma once
 
 #include <chrono>
@@ -32,9 +34,13 @@ namespace backoff
         kKinds
     };
 
-    // Whether this kind backs off at all (its environment switch; false on
-    // Windows).
+    // Whether this kind backs off to short sleeps (its environment switch;
+    // false on Windows).
     bool Enabled(Kind kind);
+
+    // Whether its environment switch turns this kind off (=0), on any system:
+    // then its polls spin or yield throughout, and nothing blocks in them.
+    bool SwitchedOff(Kind kind);
 
     // One poll of a zero delay or a yield: after 1 ms of back-to-back polls
     // (each less than 300 us after the last; 0.25 ms with cpu/efficiency.h's
@@ -56,7 +62,7 @@ namespace backoff
     // 1 ms, and return at once when there was one since this thread's last
     // poll, so the game looks again. One wake-up where 50 us sleeps made
     // dozens, and the wait ends when what it waits for may have come, not up
-    // to 50 us after. (Windows' wait fix waits this way too.)
+    // to 50 us after.
     void GpuWaitPoll(std::chrono::microseconds time);
 
     // The command processor (and the GPU's completion thread) made progress

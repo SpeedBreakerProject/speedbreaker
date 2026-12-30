@@ -19,6 +19,8 @@
 #include <platform/thermal.h>
 #include <game/frame_time.h>
 #include "renderer.h"
+#include "motion_vectors.h"
+#include "register_runs.h"
 #include "gpu_clock.h"
 #include "zpd_report.h"
 #include <kernel/write_watch.h>
@@ -140,11 +142,20 @@ namespace gpu
 
         // kRegMemSync: the memory the vblank interrupt writes that WAIT_REG_MEMs
         // wait on (the vblank thread finds it: cpu/sync_wait.h), and the
-        // vblank interrupts that have run (counted after the interrupt's
-        // callback returned, where s_vblanks moves before it), which the
-        // waits on that memory block on.
+        // interrupts that have run (counted after the handler returned, where
+        // s_vblanks moves before it), which the waits on that memory block
+        // on. Not only the vblank's: a picture the GPU finishes late, but
+        // just after a vblank (within 10% of a refresh), goes on screen at
+        // once, and D3D's swap callback, in the command processor's own
+        // interrupt, writes what the vblank's writes otherwise. With the
+        // vblank's alone counted, such a wait slept on to the next one.
         syncwait::VblankAddresses s_vblankAddresses;
-        syncwait::EventCount s_vblankRuns;
+        syncwait::EventCount s_interruptRuns;
+        void NoteInterruptRan()
+        {
+            if (efficiency::On(efficiency::kRegMemSync) || s_interruptRuns.Waiting())
+                s_interruptRuns.Notify();
+        }
         // The longest one block: vblanks come every 8-33 ms, so this only
         // matters when they stop; the wait's stuck report (1 s) and the hang
         // watchdog still come.
@@ -173,7 +184,7 @@ namespace gpu
             namespace cs = gpu::cpstats;
             constexpr double frames = 120.0;
             static auto lastWall = std::chrono::steady_clock::now();
-            static uint64_t lastBusy = 0, lastWait[renderer::CP_WAIT_KINDS] = {}, lastDraws = 0, lastGameWait = 0, lastGamePresent = 0;
+            static uint64_t lastBusy = 0, lastWait[renderer::CP_WAIT_KINDS] = {}, lastDraws = 0, lastGameWait = 0;
             static cs::CpClocks::Reading lastClk{};
             static cs::Counts lastCounts{};
             static cs::Split lastSplit{};
@@ -187,7 +198,7 @@ namespace gpu
             const renderer::Stats st = renderer::GetStats();
             const cs::Counts& c = cs::g_counts;
             const cs::Split& sp = cs::g_split;
-            const uint64_t draws = s_draws.load(), gameWait = timeline::g_gameWaitNs.load(), gamePresent = timeline::g_gamePresentNs.load();
+            const uint64_t draws = s_draws.load(), gameWait = timeline::g_gameWaitNs.load();
             if (!first)
             {
                 auto per = [&](uint64_t a, uint64_t b) { return double(a - b) / frames; };
@@ -263,7 +274,7 @@ namespace gpu
                     "%.0f scissors, %.0f stencil sets, %.0f blend constants, %.0f depth biases, %.0f set 0 binds, %.0f texture sets pushed "
                     "(%.2f descriptors each), %.0f push constants, %.0f index buffers, %.1f passes, %.1f submits, %.0f constant uploads, "
                     "%.0f vertex copies (%.0f KB), %.0f index conversions (%.0f indices) | main: CPU %.2f ms, run delay %.2f ms, "
-                    "D3D GPU waits %.2f ms, present %.2f ms | threads (CPU ms (run delay ms)): %s%s%s | mono %.3f-%.3f s\n",
+                    "D3D GPU waits %.2f ms | threads (CPU ms (run delay ms)): %s%s%s | mono %.3f-%.3f s\n",
                     wallMs, busyMs, waitMs, waits[renderer::CP_WAIT_THROTTLE], waits[renderer::CP_WAIT_REGMEM], waits[renderer::CP_WAIT_SHADOW],
                     waits[renderer::CP_WAIT_FLUSH], waits[renderer::CP_WAIT_SLOT], waits[renderer::CP_WAIT_PIPELINE],
                     waits[renderer::CP_WAIT_SUSPENDED], wallMs - busyMs - waitMs, cpuMs, double(cp.delay) / 1e6 / frames,
@@ -276,7 +287,7 @@ namespace gpu
                     per(st.constantUploads, lastStats.constantUploads), per(c.copies, lastCounts.copies),
                     per(c.copyBytes, lastCounts.copyBytes) / 1024.0, per(c.conversions, lastCounts.conversions),
                     per(c.convertedIndices, lastCounts.convertedIndices), double(mainThread.run) / 1e6 / frames,
-                    double(mainThread.delay) / 1e6 / frames, ms(gameWait, lastGameWait), ms(gamePresent, lastGamePresent), threadText.c_str(), tune, statics,
+                    double(mainThread.delay) / 1e6 / frames, ms(gameWait, lastGameWait), threadText.c_str(), tune, statics,
                     std::chrono::duration<double>(lastWall.time_since_epoch()).count(), std::chrono::duration<double>(now.time_since_epoch()).count());
             }
             first = false;
@@ -285,7 +296,6 @@ namespace gpu
             std::copy(std::begin(renderer::g_cpWaitKindNs), std::end(renderer::g_cpWaitKindNs), lastWait);
             lastDraws = draws;
             lastGameWait = gameWait;
-            lastGamePresent = gamePresent;
             lastClk = clk;
             lastCounts = c;
             lastSplit = sp;
@@ -562,12 +572,24 @@ namespace gpu
                 !hits(video::display_gamma::kRegRwMode, video::display_gamma::kRegLutaControl);
         }
 
+        // Runs from register 0x2000 on, which nobody reads where the CPU sees
+        // the registers (register_runs.h), are written to s_regs alone.
+        const bool s_plainRuns = (renderer::g_cpOpt & renderer::CP_OPT_PLAIN_REGISTERS) != 0;
+        void WritePlain(uint32_t base, const uint8_t* src, uint32_t count)
+        {
+            gpu::runs::Swap(&s_regs[base], src, count);
+            if (base < 0x4928 && base + count > 0x4000)  // float/fetch/bool/loop constants
+                renderer::g_constantsDirty.store(true, std::memory_order_relaxed);
+        }
+
         // WriteRegister for `count` registers from `src`, big-endian dwords
         // (the ring's or guest memory's bytes, which is also how the MMIO
         // mirror holds them). A heavy frame writes ~600k registers, mostly
         // shader constants in runs.
         void WriteRegistersBulk(uint32_t base, const uint8_t* src, uint32_t count)
         {
+            if (s_plainRuns && base >= gpu::runs::kPlain)
+                return WritePlain(base, src, count);
             memcpy(MmioRegister(base), src, size_t(count) * 4);
 #ifdef __ANDROID__
             if (gpu::cptune::g_on.neonRegisters)  // NFSMW_CP_NEON_REGISTERS
@@ -678,7 +700,9 @@ namespace gpu
             }
         }
 
-        // Last packets executed, for diagnosing stuck waits.
+        // Last packets executed, for diagnosing stuck waits: each one's
+        // header and the four words after it, as they stand in the buffer
+        // (whether the packet has that many: FormatHistory looks).
         struct PacketRecord { uint32_t header; uint32_t args[4]; };
         alignas(4096) PacketRecord s_history[64];  // (see s_regs)
         uint32_t s_historyPos = 0;
@@ -687,22 +711,16 @@ namespace gpu
         {
             PacketRecord& rec = s_history[s_historyPos++ % 64];
             rec.header = header;
-            uint32_t count = (header >> 30) == 3 ? ((header >> 16) & 0x3FFF) + 1 : 0;
-            uint32_t n = std::min(count, 4u);
-            if (r.offset + n * 4 <= r.size)
+            if (r.offset + sizeof(rec.args) <= r.end)
             {
-                for (uint32_t i = 0; i < 4; i++)
-                {
-                    uint32_t v = 0;
-                    if (i < n)
-                        memcpy(&v, r.base + r.offset + i * 4, 4);
-                    rec.args[i] = ByteSwap(v);
-                }
+                memcpy(rec.args, r.base + r.offset, sizeof(rec.args));
                 return;
             }
+            // Near the end, or where the ring wraps: not a word past the end
+            // (the next page may be one the GPU still owes).
             Reader peek = r;
-            for (uint32_t i = 0; i < 4; i++)
-                rec.args[i] = i < count ? peek.Read() : 0;
+            for (uint32_t& word : rec.args)
+                word = peek.offset == r.end ? 0 : ByteSwap(peek.Read());
         }
 
         // (Also read by a hang report on the watchdog's thread, racily: by
@@ -715,12 +733,13 @@ namespace gpu
                 const PacketRecord& rec = s_history[(s_historyPos + i) % 64];
                 if (rec.header == 0)
                     continue;
-                uint32_t type = rec.header >> 30;
+                uint32_t type = rec.header >> 30, count = ((rec.header >> 16) & 0x3FFF) + 1;
+                const auto word = [&](uint32_t n) { return n < count ? ByteSwap(rec.args[n]) : 0; };
                 if (type == 3)
                     text += std::format("  type3 op {:02X} count {}: {:08X} {:08X} {:08X} {:08X}\n", (rec.header >> 8) & 0x7F,
-                        ((rec.header >> 16) & 0x3FFF) + 1, rec.args[0], rec.args[1], rec.args[2], rec.args[3]);
+                        count, word(0), word(1), word(2), word(3));
                 else if (type == 0)
-                    text += std::format("  type0 reg {:04X} count {}\n", rec.header & 0x7FFF, ((rec.header >> 16) & 0x3FFF) + 1);
+                    text += std::format("  type0 reg {:04X} count {}\n", rec.header & 0x7FFF, count);
             }
             return text;
         }
@@ -757,8 +776,41 @@ namespace gpu
 
             switch (opcode)
             {
-            case PM4_ME_INIT:
             case PM4_NOP:
+            {
+                // A smackable draw's ownership metadata (game/hfr.cpp, motion_vectors.h): a NOP whose first
+                // payload word is 'SBMV'. Anything else is an ordinary NOP. A malformed payload clears
+                // ownership rather than leaving the previous smackable's scope open.
+                // The metadata is only emitted while motion-vector capture is on or while a scope is
+                // still open (its closing packet): skip every other NOP's payload without reading it.
+                if (!motionvectors::g_captureRequired.load(std::memory_order_acquire) && !motionvectors::g_smackableScope.generation)
+                {
+                    r.Skip(count);
+                    return true;
+                }
+                const uint32_t magic = r.Read();
+                if (magic != motionvectors::kSmackablePacketMagic)
+                {
+                    r.Skip(count - 1);
+                    return true;
+                }
+                motionvectors::SmackableScope scope;
+                if (count == motionvectors::kSmackablePayloadWords)
+                {
+                    std::array<uint32_t, motionvectors::kSmackablePayloadWords> words;
+                    words[0] = magic;
+                    for (size_t i = 1; i < words.size(); ++i)
+                        words[i] = r.Read();
+                    if (!motionvectors::DecodeSmackableScope(words, scope))
+                        scope = {};
+                }
+                else
+                    r.Skip(count - 1);
+                motionvectors::SetSmackableScope(scope);
+                return true;
+            }
+
+            case PM4_ME_INIT:
             case PM4_INVALIDATE_STATE:
             case PM4_CONTEXT_UPDATE:
             case PM4_WAIT_FOR_IDLE:  // we execute in order; idle is implied
@@ -784,12 +836,14 @@ namespace gpu
                     for (uint32_t n = 0; n < 6; n++)
                         if (cpuMask & (1u << n))
                             DispatchInterrupt(*guest, 1, n);
+                    NoteInterruptRan();
                 });
                 return true;
             }
 
             case PM4_XE_SWAP:
             {
+                motionvectors::ClearSmackableScope();
                 r.Read();  // 'SWAP'
                 r.Read();  // front buffer (physical); also in the fetch constant
                 uint32_t width = r.Read(), height = r.Read();
@@ -938,15 +992,21 @@ namespace gpu
                     static game::FrameTimeStats lastWorld{};
                     auto shown = video::GetPresentStats();
                     auto world = game::GetFrameTimeStats();
-                    // The GPU's average clock, where the kernel keeps it (the Frame).
-                    double mhz = gpu::clock::AverageMHzSinceLast();
+                    // The GPU's average clock and power, where Linux says them.
+                    double mhz = gpu::clock::AverageMHzSinceLast(), watts = gpu::clock::AverageWattsSinceLast();
                     std::string clockText = mhz > 0.0 ? std::format(", at {:.0f} MHz", mhz) : std::string();
+                    if (watts > 0.0)
+                        clockText += std::format(", {:.1f} W", watts);
                     // At the end, so parsers of the fields before are untouched:
                     // the device's thermal state (Apple, or NFSMW_THERMAL_SIM),
                     // and Frame Rate Auto's rate.
                     platform::thermal::State thermal = platform::thermal::Current();
                     std::string tailText = (thermal == platform::thermal::State::Unknown ? std::string()
                         : std::format(" | thermal {}", platform::thermal::Name(thermal))) + video::AutoFrameRatePerfText();
+                    // Passes a submit cut (gpu/pass_cut.h).
+                    if (st.cutPasses != last.cutPasses)
+                        tailText += std::format(" | {:.2f} passes cut by a submit (asked {:.2f}, idle {:.2f}, full {:.2f})", double(st.cutPasses - last.cutPasses) / 120,
+                            double(st.cutAsked - last.cutAsked) / 120, double(st.cutIdle - last.cutIdle) / 120, double(st.cutFull - last.cutFull) / 120);
                     // NFSMW_WATCH_SUBPAGES in use: its snapshots (write_watch.cpp).
                     // Pool-full evictions, whole-page fallbacks and guest pages
                     // marked for a GPU read are where it loses its gain (which,
@@ -1058,8 +1118,8 @@ namespace gpu
                         return true;
                 while (true)
                 {
-                    // kRegMemSync: the vblank interrupts run before this look.
-                    uint64_t vblankRun = vblankSync ? s_vblankRuns.Count() : 0;
+                    // kRegMemSync: the interrupts run before this look.
+                    uint64_t interruptRun = vblankSync ? s_interruptRuns.Count() : 0;
                     uint32_t value = memory ? LoadSwapped(poll) : s_regs[poll % REGISTER_COUNT];
                     if (!memory && poll == REG_COHER_STATUS_HOST)
                     {
@@ -1141,7 +1201,7 @@ namespace gpu
                         // writes. Block until an interrupt has run since the
                         // look above, at most kVblankBlock, then look again.
                         cpuuse::Count(cpuuse::kRegMemVblank);
-                        s_vblankRuns.WaitFor(vblankRun, kVblankBlock);
+                        s_interruptRuns.WaitFor(interruptRun, kVblankBlock);
                         continue;
                     }
                     if (std::chrono::steady_clock::now() - waitStart < IdleSpin())
@@ -1394,8 +1454,17 @@ namespace gpu
             return true;
         }
 
-        void ExecuteBuffer(Reader& r, PPCContext& ctx)
+        void ExecuteBuffer(Reader& reader, PPCContext& ctx)
         {
+            // (A reader of its own, which no store to the registers can
+            // touch: the compiler needn't read it again after each.)
+            Reader r = reader;
+            struct Back
+            {
+                Reader& to;
+                const Reader& from;
+                ~Back() { to = from; }
+            } back{ reader, r };
             while (r.offset != r.end)
             {
                 uint32_t packet = r.Read();
@@ -1409,6 +1478,12 @@ namespace gpu
                 {
                     uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
                     uint32_t base = packet & 0x7FFF;
+                    if (s_plainRuns && gpu::runs::Plain(packet, base, count, REGISTER_COUNT))
+                        if (const uint8_t* run = r.Take(count))
+                        {
+                            WritePlain(base, run, count);
+                            break;
+                        }
                     bool one = (packet >> 15) & 1;
                     if (!one && BulkSafe(base, count))
                         if (const uint8_t* run = r.Take(count))
@@ -1475,8 +1550,7 @@ namespace gpu
 #ifdef __ANDROID__
                     const auto idleSubmitStart = gpu::cpstats::SplitStart();  // NFSMW_CP_STATS=2
 #endif
-                    if (writewatch::g_submitRequested.exchange(false))
-                        renderer::Submit();  // a guest thread waits on recorded work
+                    renderer::SubmitRequested();  // a guest thread waits on recorded work
                     renderer::SubmitIfDue();
 #ifdef __ANDROID__
                     gpu::cpstats::SplitEnd(idleSubmitStart, gpu::cpstats::g_split.submitCpuNs, gpu::cpstats::g_split.submitCycles);
@@ -1524,8 +1598,7 @@ namespace gpu
 #endif
                 backoff::NoteGpuProgress();  // ring space freed, maybe idle: a D3D GPU wait may poll for it
                 timeline::Mark(timeline::BatchEnd);
-                if (writewatch::g_submitRequested.exchange(false))
-                    renderer::Submit();
+                renderer::SubmitRequested();
                 renderer::SubmitIfIdle();
 #ifdef __ANDROID__
                 gpu::cpstats::SplitEnd(submitStart, gpu::cpstats::g_split.submitCpuNs, gpu::cpstats::g_split.submitCycles);
@@ -1643,10 +1716,9 @@ namespace gpu
                 const UnmetWait unmet = vblankSync ? FindUnmetWait() : UnmetWait{};
                 DispatchInterrupt(thread.ppcContext, 0, 2);
                 if (unmet.any && RegMemMet(unmet.info, LoadSwapped(unmet.poll), unmet.mask, unmet.ref) && s_vblankAddresses.NoteMet(unmet.poll))
-                    fprintf(stderr, "[regmem] %08X is written by the vblank interrupt: waits on it block until the next one "
+                    fprintf(stderr, "[regmem] %08X is written by the vblank interrupt: waits on it block until an interrupt has run "
                         "(NFSMW_EFFICIENCY regmemsync)\n", unmet.poll & 0x1FFFFFFC);
-                if (vblankSync || s_vblankRuns.Waiting())
-                    s_vblankRuns.Notify();
+                NoteInterruptRan();
                 timing.Add(fired - next, now() - fired);
                 auto status = clock.GetStatus();
                 if (status.locked != locked || status.slips != slips || status.extraChanges != holdChanges || ++count % 3600 == 0)

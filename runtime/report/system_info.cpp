@@ -7,6 +7,7 @@
 #include <stdafx.h>
 #include "report.h"
 #include "internal.h"
+#include "linux_hardware.h"
 
 #include <user/paths.h>
 #include <user/settings.h>
@@ -591,8 +592,16 @@ namespace report
                 return at == std::string::npos ? -1.0 : std::atof(info.c_str() + at + strlen(key) + 1) * 1024.0;
             };
             double total = field("MemTotal"), available = field("MemAvailable"), swap = field("SwapTotal");
-            return std::format("{:.1f} GB ({:.1f} GB available at startup), swap {:.1f} GB", total / kGiB, available / kGiB,
+            std::string text = std::format("{:.1f} GB ({:.1f} GB available at startup), swap {:.1f} GB", total / kGiB, available / kGiB,
                 std::max(swap, 0.0) / kGiB);
+#ifndef __ANDROID__
+            // An integrated GPU lives on them: one module is half the width of
+            // two (issue #121). Read once: they don't change.
+            static const std::string modules = linuxhw::MemoryModulesText();
+            if (!modules.empty())
+                text += "; modules: " + modules;
+#endif
+            return text;
 #endif
         }
 #endif
@@ -714,6 +723,8 @@ namespace report
             static const std::string resets = GpuResetsText();
             text += "GPU resets Windows recorded: " + resets + "\n";
         }
+#elif defined(__linux__) && !defined(__ANDROID__)
+        text += "Power: " + linuxhw::PowerText() + "\n";
 #endif
         {
             std::lock_guard lock(s_mutex);

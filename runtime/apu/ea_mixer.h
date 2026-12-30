@@ -21,9 +21,14 @@
 // which is at least one of the device's pulls. A mixer that isn't running,
 // or whose buffers are there, is never waited for, so on a system that keeps
 // up nothing changes. NFSMW_MIXER_WAIT=0: never wait.
+//
+// And a buffer that is played before the mixer has noted that it handed it
+// over isn't lost (Handover, below).
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <string>
 
 namespace apu::ea_mixer
 {
@@ -33,8 +38,10 @@ namespace apu::ea_mixer
     inline constexpr uint32_t kThread = 0x825E3C30;
 
     // The mixer, as the thread uses it.
-    inline constexpr uint32_t kMixing = 146;     // byte: it mixes (0: it only carries out sound commands)
-    inline constexpr uint32_t kBuffers = 12632;  // two words, a buffer's state each
+    inline constexpr uint32_t kMixing = 146;        // byte: it mixes (0: it only carries out sound commands)
+    inline constexpr uint32_t kNextToHand = 12444;  // which buffer it hands over next
+    inline constexpr uint32_t kNextToMix = 12448;   // and which it fills next
+    inline constexpr uint32_t kBuffers = 12632;     // two words, a buffer's state each
     enum BufferState : uint32_t
     {
         Free = 0,       // played: to be mixed
@@ -47,6 +54,56 @@ namespace apu::ea_mixer
     {
         return mixing && first != Submitted && second != Submitted;
     }
+
+    // The hand-over of a buffer. The mixer's loop gives the voice the packet
+    // and only then marks the buffer Submitted; XAudio's callback marks it Free
+    // once it has been played, as a rule a pass or two later. But when the
+    // voice has nothing else to play and the thread is held up between the two
+    // (another thread takes its core), the packet is played in between. The
+    // mark then hides that the buffer is free, and the mixer, which fills its
+    // two in turn, waits for that one for good: no sound from then on, and the
+    // game freezes the next time it ends a sound and waits for the mixer to
+    // have done so (sub_821BD920), as an event or a menu is left, say. On the
+    // console the thread has a hardware thread to itself and is never held up
+    // for the 5 ms that takes; on a computer whose cores are all busy it is.
+    // (The same library in NFS: Carbon marks the buffer first and hands it over
+    // then: sub_826C68E8.)
+    // So the callback doesn't free a buffer still marked Mixed but notes it
+    // (Played), and the mixer's own thread, whose mark is in place by then,
+    // frees it at its next wait (Take). NFSMW_MIXER_HANDOVER=0: as the game
+    // does it.
+    class Handover
+    {
+    public:
+        // XAudio's thread, once the voice has played `buffer`, marked `state`:
+        // whether to free it now.
+        bool Played(uint32_t buffer, uint32_t state)
+        {
+            if (state != Mixed)
+                return true;
+            m_played[buffer].store(true, std::memory_order_release);
+            return false;
+        }
+
+        // The mixer's thread, at its wait: whether to free `buffer` now.
+        bool Take(uint32_t buffer)
+        {
+            return m_played[buffer].load(std::memory_order_relaxed) && m_played[buffer].exchange(false, std::memory_order_acquire);
+        }
+
+        // Any thread: whether it is noted, whatever its mark says.
+        bool Noted(uint32_t buffer) const { return m_played[buffer].load(std::memory_order_relaxed); }
+
+        // The mixer's thread, as it starts.
+        void Reset()
+        {
+            for (auto& played : m_played)
+                played.store(false, std::memory_order_relaxed);
+        }
+
+    private:
+        std::atomic<bool> m_played[2] = {};
+    };
 
     // The queue a wait leaves the output (frames of 256 samples), for a queue
     // target of `target` frames: two of the device's pulls (audio.cpp), so at
@@ -66,4 +123,8 @@ namespace apu::ea_mixer
     // Any thread: whether the voice is empty now (false before the game's
     // sound starts and once it has ended).
     bool VoiceIsEmpty();
+
+    // Any thread, for a hang report: the state of the mixer's buffers, a line
+    // (none before the game's sound starts and once it has ended).
+    std::string Describe();
 }
