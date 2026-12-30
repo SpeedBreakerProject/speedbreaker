@@ -19,6 +19,7 @@
 #include <video/presenter.h>
 #include <gpu/renderer.h>
 #include <game/hfr.h>
+#include <game/controller_remap.h>
 #include <hid/input.h>
 #include <cpu/guest_thread.h>
 #include <cpu/host_cpu.h>
@@ -794,6 +795,8 @@ int main(int argc, char** argv)
         {
             fprintf(stderr, "[runtime] %s: quitting\n", quitsignals::Name(sig));
             FrameSyncShutdown();  // PR #93's frame hand-over: no game thread left blocked
+            if (game::controller::ProfileControlTypeSeen())
+                settings::MigrateLegacyKeys();
             if (settings::Dirty())
                 settings::Save();
             gpu::renderer::Shutdown();
@@ -825,6 +828,8 @@ int main(int argc, char** argv)
     fprintf(stderr, "[runtime] window closed\n");
     FrameSyncShutdown();  // PR #93's frame hand-over: no game thread left blocked
     download::Shutdown();
+    if (game::controller::ProfileControlTypeSeen())
+        settings::MigrateLegacyKeys();
     if (settings::Dirty())
         settings::Save();
     gpu::renderer::Shutdown();

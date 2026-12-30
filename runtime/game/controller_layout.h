@@ -294,4 +294,96 @@ namespace game::controller
         }
         return p;
     }
+
+    // Optional secondary controller inputs for all driving/HUD actions other
+    // than LookBack (which uses Action::LookBack2 in #27's Layout above).
+    // Input::Count means unassigned ("none").
+    constexpr size_t kSecondaryActions = 13;
+
+    struct SecondaryInfo
+    {
+        Action primary;
+        settings::Id id;
+    };
+
+    constexpr SecondaryInfo kSecondaryTable[kSecondaryActions] = {
+        { Action::Gas, settings::Id::PadGas2 },
+        { Action::Brake, settings::Id::PadBrake2 },
+        { Action::Ebrake, settings::Id::PadEbrake2 },
+        { Action::Nitrous, settings::Id::PadNitrous2 },
+        { Action::Speedbreaker, settings::Id::PadSpeedbreaker2 },
+        { Action::ShiftUp, settings::Id::PadShiftUp2 },
+        { Action::ShiftDown, settings::Id::PadShiftDown2 },
+        { Action::Camera, settings::Id::PadCamera2 },
+        { Action::Reset, settings::Id::PadReset2 },
+        { Action::Engage, settings::Id::PadEngage2 },
+        { Action::PadLeft, settings::Id::PadWorldMap2 },
+        { Action::PadRight, settings::Id::PadSms2 },
+        { Action::PadDown, settings::Id::PadBlacklist2 },
+    };
+
+    consteval bool SecondariesInOrder()
+    {
+        for (size_t i = 0; i < kSecondaryActions; i++)
+            if (size_t(kSecondaryTable[i].id) != size_t(settings::Id::PadGas2) + i)
+                return false;
+        return true;
+    }
+    static_assert(SecondariesInOrder(), "kSecondaryTable matches PadGas2..PadBlacklist2 in order");
+
+    using SecondaryLayout = std::array<Input, kSecondaryActions>;
+
+    constexpr SecondaryLayout DefaultSecondaryLayout()
+    {
+        SecondaryLayout s{};
+        s.fill(Input::Count);
+        return s;
+    }
+
+    constexpr bool IsSecondaryDefault(const SecondaryLayout& s)
+    {
+        return s == DefaultSecondaryLayout();
+    }
+
+    constexpr size_t SecondaryIndex(Action primary)
+    {
+        for (size_t i = 0; i < kSecondaryActions; i++)
+            if (kSecondaryTable[i].primary == primary)
+                return i;
+        return kSecondaryActions;
+    }
+
+    constexpr Action SecondaryActionOn(const SecondaryLayout& s, Input input)
+    {
+        if (size_t(input) >= kInputs)
+            return Action::Count;
+        for (size_t i = 0; i < kSecondaryActions; i++)
+            if (s[i] == input)
+                return kSecondaryTable[i].primary;
+        return Action::Count;
+    }
+
+    constexpr SecondaryLayout NormalizeSecondary(SecondaryLayout s)
+    {
+        for (Input& in : s)
+            if (size_t(in) > kInputs)
+                in = Input::Count;
+        return s;
+    }
+
+    inline SecondaryLayout StoredSecondaryLayout()
+    {
+        SecondaryLayout s{};
+        for (size_t i = 0; i < kSecondaryActions; i++)
+            s[i] = Input(int(settings::GetStoredValue(kSecondaryTable[i].id)));
+        return NormalizeSecondary(s);
+    }
+
+    inline SecondaryLayout EffectiveSecondaryLayout()
+    {
+        SecondaryLayout s{};
+        for (size_t i = 0; i < kSecondaryActions; i++)
+            s[i] = Input(settings::GetInt(kSecondaryTable[i].id));
+        return NormalizeSecondary(s);
+    }
 }

@@ -37,7 +37,7 @@
 namespace settings
 {
     // Every option, grouped by menu category in menu order.
-    enum class Id : uint8_t
+    enum class Id : uint16_t
     {
         // Display, Graphics (the [video] table)
         Fullscreen,
@@ -116,42 +116,76 @@ namespace settings
         // from them, or none yet); 1 since. hid/wheel.cpp brings a Steering
         // Response set against that deadzone back to 1.00 once.
         WheelSettingsVersion,
-        // Controls (the [keys] table): the two keyboard keys that drive
-        // each Xbox 360 control, as key codes (user/key_names.h); the
-        // second of a pair is always the first's id + 1 (hid/key_map.h
-        // pairs them). Page order.
-        KeyRightTrigger, KeyRightTrigger2,
-        KeyLeftTrigger, KeyLeftTrigger2,
-        KeyLeftStickLeft, KeyLeftStickLeft2,
-        KeyLeftStickRight, KeyLeftStickRight2,
-        KeyLeftStickUp, KeyLeftStickUp2,
-        KeyLeftStickDown, KeyLeftStickDown2,
-        KeyA, KeyA2,
-        KeyB, KeyB2,
-        KeyX, KeyX2,
-        KeyY, KeyY2,
-        KeyLB, KeyLB2,
-        KeyRB, KeyRB2,
-        KeyDpadUp, KeyDpadUp2,
-        KeyDpadDown, KeyDpadDown2,
-        KeyDpadLeft, KeyDpadLeft2,
-        KeyDpadRight, KeyDpadRight2,
-        KeyStart, KeyStart2,
-        KeyBack, KeyBack2,
-        KeyRightStickUp, KeyRightStickUp2,
-        KeyRightStickDown, KeyRightStickDown2,
-        KeyRightStickLeft, KeyRightStickLeft2,
-        KeyRightStickRight, KeyRightStickRight2,
-        KeyLeftStickClick, KeyLeftStickClick2,
-        KeyRightStickClick, KeyRightStickClick2,
-        // Controls > Controller (the [controller] table): the pad input each
-        // of the game's driving actions is on (game/controller_layout.h's
+        // Controls (the [keys] table): the two keyboard keys per game operation
+        // (game/controller_keys.h's Operation order), as key codes
+        // (user/key_names.h); the second of a pair is always the first's id + 1.
+        // Driving operations
+        KeyAccelerate, KeyAccelerate2,
+        KeyBrake, KeyBrake2,
+        KeySteerLeft, KeySteerLeft2,
+        KeySteerRight, KeySteerRight2,
+        KeyEbrake, KeyEbrake2,
+        KeyNitrous, KeyNitrous2,
+        KeySpeedbreaker, KeySpeedbreaker2,
+        KeyShiftUp, KeyShiftUp2,
+        KeyShiftDown, KeyShiftDown2,
+        KeyCamera, KeyCamera2,
+        KeyLookBack, KeyLookBack2,
+        KeyReset, KeyReset2,
+        // HUD operations
+        KeyPause, KeyPause2,
+        KeyEngage, KeyEngage2,
+        KeyWorldMap, KeyWorldMap2,
+        KeySms, KeySms2,
+        KeyBlacklist, KeyBlacklist2,
+        KeyNextSong, KeyNextSong2,
+        KeySkipCutscene, KeySkipCutscene2,
+        // Menu operations
+        KeyMenuUp, KeyMenuUp2,
+        KeyMenuDown, KeyMenuDown2,
+        KeyMenuLeft, KeyMenuLeft2,
+        KeyMenuRight, KeyMenuRight2,
+        KeyMenuAccept, KeyMenuAccept2,
+        KeyMenuBack, KeyMenuBack2,
+        KeyMenuStart, KeyMenuStart2,
+        KeyMenuPrevTab, KeyMenuPrevTab2,
+        KeyMenuNextTab, KeyMenuNextTab2,
+        KeyMenuActionX, KeyMenuActionX2,
+        KeyMenuOptionY, KeyMenuOptionY2,
+        KeyMenuZoomIn, KeyMenuZoomIn2,
+        KeyMenuZoomOut, KeyMenuZoomOut2,
+        KeyMenuCamUp, KeyMenuCamUp2,
+        KeyMenuCamDown, KeyMenuCamDown2,
+        KeyMenuCamLeft, KeyMenuCamLeft2,
+        KeyMenuCamRight, KeyMenuCamRight2,
+        KeyMenuTrax, KeyMenuTrax2,
+        KeyMenuExtraRS, KeyMenuExtraRS2,
+        // Controls > Controller (the [controller] table, GitHub #27): the pad
+        // input each of the game's driving actions is on (game/controller_layout.h's
         // Input, by its token), in its Action order. Hidden: the page draws
-        // its own rows (one input per action; assigning swaps). All at their
+        // its own cells (one input per action; assigning swaps). All at their
         // defaults (the game's configuration 1), the game's own bindings are
         // left alone (game/controller_remap.cpp).
         PadGas, PadBrake, PadEbrake, PadNitrous, PadSpeedbreaker, PadShiftUp, PadShiftDown,
         PadCamera, PadLookBack, PadLookBack2, PadReset, PadEngage, PadWorldMap, PadSms, PadBlacklist,
+        // Optional secondary controller bindings ("none" by default; Look Back uses PadLookBack2 above).
+        PadGas2, PadBrake2, PadEbrake2, PadNitrous2, PadSpeedbreaker2, PadShiftUp2, PadShiftDown2,
+        PadCamera2, PadReset2, PadEngage2, PadWorldMap2, PadSms2, PadBlacklist2,
+        PadSteerLeft2, PadSteerRight2, PadPause2, PadNextSong2, PadSkipCutscene2,
+        PadMenuUp2, PadMenuDown2, PadMenuLeft2, PadMenuRight2,
+        PadMenuAccept2, PadMenuBack2, PadMenuStart2,
+        PadMenuPrevTab2, PadMenuNextTab2, PadMenuActionX2, PadMenuOptionY2,
+        PadMenuZoomIn2, PadMenuZoomOut2,
+        PadMenuCamUp2, PadMenuCamDown2, PadMenuCamLeft2, PadMenuCamRight2,
+        PadMenuTrax2, PadMenuExtraRS2,
+        // Optional primary controller overrides for non-#27 operations ("default" follows Control Type 1-10).
+        PadSteerLeft, PadSteerRight, PadPause, PadNextSong, PadSkipCutscene,
+        PadMenuUp, PadMenuDown, PadMenuLeft, PadMenuRight,
+        PadMenuAccept, PadMenuBack, PadMenuStart,
+        PadMenuPrevTab, PadMenuNextTab, PadMenuActionX, PadMenuOptionY,
+        PadMenuZoomIn, PadMenuZoomOut,
+        PadMenuCamUp, PadMenuCamDown, PadMenuCamLeft, PadMenuCamRight,
+        PadMenuTrax, PadMenuExtraRS,
         // Fixes (the [fixes] table): game/fixes.cpp
         FixTimebug,
         FixStuckWeather,
@@ -443,7 +477,17 @@ namespace settings
     // are left as they are, so a 1x chosen since stays 1x. True when it
     // changed the file's value (logged).
     bool MigrateShadowResolution();
-    // The last Load() found a settings.toml (whether or not it loaded).
+    // Load-time legacy v0.2.8 [keys] carryover across Control Types 1-10:
+    // HasPendingLegacyKeys() stays true while a v0.2.8 file's legacy keys have
+    // not yet been overwritten by a manual edit or Save(); when the game
+    // observes the loaded save's Control Type (1-10),
+    // CarryLegacyKeysForControlType() re-maps them cleanly for that type, and
+    // MigrateLegacyKeys() / Save() persists the new format once.
+    bool HasPendingLegacyKeys();
+    int LegacyKeysControlType();
+    bool CarryLegacyKeysForControlType(int controlType);
+    bool ConfirmLegacyControlType(int controlType);
+    bool MigrateLegacyKeys();
     bool FileFound();
     // Main thread, after Load(): records `version` as the one that ran last,
     // in memory and in the file. Only the [app] table is rewritten (atomic,
