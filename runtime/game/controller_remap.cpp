@@ -55,8 +55,52 @@ namespace
     constexpr uint32_t kControlsPlayer = 0x82A2C518;    // the controls screen's player
     constexpr uint32_t kFeDatabase = 0x82A2C684;        // its +0x10: the players' settings
     constexpr uint32_t kGameFlowState = 0x82A39AD8;     // 3 = Frontend
+    constexpr uint32_t kFindScreen = 0x822D7528;        // cFEng::FindScreen(const char*)
+    constexpr uint32_t kPackageEnabledOffset = 40;      // nonzero when package accepts input
+    constexpr uint32_t kWorldMapDrawerOpenOffset = 368; // nonzero while Icon Visibility drawer is open
 
     enum class Map : uint8_t { Other, Type, Hud };
+
+    uint32_t FindScreenByName(const PPCContext& ctx, uint8_t* base, const char* name)
+    {
+        if (!base || !game::fe::FrontendSeen() || !name || ctx.r1.u32 < 0x200)
+            return 0;
+        const size_t len = std::strlen(name);
+        if (len == 0 || len >= 48)
+            return 0;
+        const uint32_t nameAddr = ctx.r1.u32 - 0x40;
+        std::array<uint8_t, 48> saved{};
+        std::memcpy(saved.data(), base + nameAddr, len + 1);
+        std::memcpy(base + nameAddr, name, len + 1);
+
+        PPCContext call = ctx;
+        call.r1.u32 = ctx.r1.u32 - 0x100;
+        PPC_STORE_U32(call.r1.u32, ctx.r1.u32);
+        call.r3.u64 = nameAddr;
+        g_memory.FindFunction(region::Addr(kFindScreen))(call, base);
+
+        std::memcpy(base + nameAddr, saved.data(), len + 1);
+        return call.r3.u32;
+    }
+
+    bool ScreenAcceptsInput(uint8_t* base, uint32_t screen)
+    {
+        if (!game::split_screen::PlausibleObject(screen))
+            return false;
+        const uint32_t pkg = PPC_LOAD_U32(screen + game::fe::kScreenPackageOffset);
+        return game::split_screen::PlausibleObject(pkg) && PPC_LOAD_U8(pkg + kPackageEnabledOffset) != 0;
+    }
+
+    keys::MenuScreen DetectMenuScreen(const PPCContext& ctx, uint8_t* base)
+    {
+        const uint32_t wm = FindScreenByName(ctx, base, "WorldMapMain.fng");
+        if (ScreenAcceptsInput(base, wm) && PPC_LOAD_U8(wm + kWorldMapDrawerOpenOffset) == 0)
+            return keys::MenuScreen::WorldMap;
+        const uint32_t sc = FindScreenByName(ctx, base, "Showcase.fng");
+        if (ScreenAcceptsInput(base, sc))
+            return keys::MenuScreen::Showcase;
+        return keys::MenuScreen::Normal;
+    }
 
     Map MapOf(uint32_t collection)
     {
@@ -807,28 +851,47 @@ SB_HOOK(sub_8239DB08)
 
     const hid::Sources src = hid::PlayerOneSources();
     const hid::KeyMask filtered = s_latch.MaskFor(base, holder, map, src.keys);
-    const keys::Context kctx = map == Map::Type ? keys::Context::Driving
-                             : map == Map::Hud  ? keys::Context::Hud
-                                                : keys::Context::Menu;
     km::Resolved keyPad;
-    if (src.anyKey && (filtered.Any() || (kctx == keys::Context::Driving && src.rawKeys.Any())))
-        keyPad = keys::ResolveKeys(filtered, src.rawKeys, controlType, kctx);
-    // Changed controller buttons (Primary overrides and Secondaries) apply only
-    // to a physical controller, never to a steering wheel (`src.wheel`).
-    if (!src.wheel)
-    {
-        const km::Resolved padSec = keys::ResolvePadSecondaries(src.base, controlType, kctx);
-        if (padSec.Any())
-            keyPad = km::Merge(keyPad, padSec);
-    }
-
     uint32_t own = 0;
     const State& st = Current();
     const bool layoutMap = s_everActive.load(std::memory_order_relaxed) && LayoutHolder(holder, own);
-    const bool hasPadPrimOverride = !src.wheel && keys::HasPadPrimaryOverrides(kctx);
-    const hid::BasePad effectiveBase = hasPadPrimOverride
-        ? keys::RemapPadBase(src.base, controlType, kctx, layoutMap, st.layout)
-        : src.base;
+    bool hasPadPrimOverride = false;
+    hid::BasePad effectiveBase = src.base;
+
+    if (map == Map::Other)
+    {
+        const keys::MenuScreen screen = DetectMenuScreen(ctx, base);
+        if (src.anyKey && filtered.Any())
+            keyPad = keys::ResolveKeysForMenu(filtered, controlType, screen);
+        // Changed controller buttons (Primary overrides and Secondaries) apply only
+        // to a physical controller, never to a steering wheel (`src.wheel`).
+        if (!src.wheel)
+        {
+            const km::Resolved padSec = keys::ResolvePadSecondariesForMenu(src.base, controlType, screen);
+            if (padSec.Any())
+                keyPad = km::Merge(keyPad, padSec);
+            hasPadPrimOverride = keys::HasPadPrimaryOverridesForMenu(screen);
+            if (hasPadPrimOverride)
+                effectiveBase = keys::RemapPadBaseForMenu(src.base, controlType, screen, layoutMap, st.layout);
+        }
+    }
+    else
+    {
+        const keys::Context kctx = map == Map::Type ? keys::Context::Driving : keys::Context::Hud;
+        if (src.anyKey && (filtered.Any() || (kctx == keys::Context::Driving && src.rawKeys.Any())))
+            keyPad = keys::ResolveKeys(filtered, src.rawKeys, controlType, kctx);
+        // Changed controller buttons (Primary overrides and Secondaries) apply only
+        // to a physical controller, never to a steering wheel (`src.wheel`).
+        if (!src.wheel)
+        {
+            const km::Resolved padSec = keys::ResolvePadSecondaries(src.base, controlType, kctx);
+            if (padSec.Any())
+                keyPad = km::Merge(keyPad, padSec);
+            hasPadPrimOverride = keys::HasPadPrimaryOverrides(kctx);
+            if (hasPadPrimOverride)
+                effectiveBase = keys::RemapPadBase(src.base, controlType, kctx, layoutMap, st.layout);
+        }
+    }
     if (split::NeedsSplitMerge(layoutMap, port, src.wheel, keyPad.Any()))
     {
         hid::Sources ctrlSrc = src;
@@ -858,6 +921,7 @@ SB_HOOK(sub_8223FC18)
 
 SB_HOOK(sub_8223F708)
 {
+    game::fe::MarkFrontendSeen();
     const uint32_t screen = ctx.r3.u32;
     const uint32_t player = PPC_LOAD_U32(region::Addr(kControlsPlayer));
     WithLayoutLabels(base, player, [&] { SB_ORIGINAL(sub_8223F708)(ctx, base); });
@@ -867,6 +931,7 @@ SB_HOOK(sub_8223F708)
 
 SB_HOOK(sub_822BA768)
 {
+    game::fe::MarkFrontendSeen();
     const uint32_t screen = ctx.r3.u32;
     WithLayoutLabels(base, 0, [&] { SB_ORIGINAL(sub_822BA768)(ctx, base); });
     SyncDetectedTypeFromJoystick(base, 0);

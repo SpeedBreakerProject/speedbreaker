@@ -477,14 +477,14 @@ bool RaceProgressLapText(PPCRegister& r3, PPCRegister& r31)
     return fixes::rules::PercentInsteadOfLap(r3.u32, PPC_LOAD_U32(r31.u32 + 60));
 }
 
-// Main Menu Quit: B on the main menu (unused there) opens the Yes/No
-// dialog with QUIT_GAME; Yes quits as Settings > Quit Game does.
+// Main Menu Quit: Menus & Shops > Back (fe::kPadBack) on the main menu opens
+// the Yes/No dialog with QUIT_GAME; Accept quits as Settings > Quit Game does.
 namespace
 {
     constexpr uint32_t kMainMenuScreen = 0x82079AAC;  // MainMenu's screen vtable
     constexpr uint32_t kQuitYes = fe::Hash("SB_QUIT_GAME_YES");
 
-    uint32_t s_pressedScreen = 0;  // B was pressed in the main menu root
+    uint32_t s_pressedScreen = 0;  // Menus & Shops > Back was pressed in the main menu root
 
     void NoteMainMenuBack(uint32_t message, uint32_t package)
     {
@@ -499,6 +499,7 @@ namespace
 // The main menu's message handler (r3: the screen, r4: the message).
 SB_HOOK(sub_82237498)
 {
+    fe::MarkFrontendSeen();
     const uint32_t screen = ctx.r3.u32;
     const uint32_t message = ctx.r4.u32;
     SB_ORIGINAL(sub_82237498)(ctx, base);
@@ -547,6 +548,7 @@ namespace
 // Fixes that skip one of its calls check here.
 SB_HOOK(sub_8227FF60)
 {
+    fe::MarkFrontendSeen();
     if (HideEsrbNotice(ctx, base))
         return;
     SB_ORIGINAL(sub_8227FF60)(ctx, base);

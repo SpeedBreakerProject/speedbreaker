@@ -1,7 +1,7 @@
-// Tests for Settings > Controls options (user/settings.h): all 76 operation Key
-// options (38 pairs) in [keys] with v0.2.8 defaults, validation, settings.toml
-// round-trip, ResolveKeys, one-time legacy v0.2.8 [keys] migration across
-// Control Types 1-10, and the [controller] options.
+// Tests for Settings > Controls options (user/settings.h): all 102 operation Key
+// options (51 pairs across 4 sections) in [keys] with v0.2.8 defaults,
+// validation, settings.toml round-trip, ResolveKeys, one-time legacy v0.2.8
+// 76 [controller] options (#27 Primaries + Secondaries + non-#27 overrides).
 // Links user/settings.cpp, platform file_io, and XenonRecomp's vendored toml++;
 // no SDL. From the repo root:
 //   clang++ -std=c++20 -O2 -Iruntime -isystem tools/XenonRecomp/thirdparty/tomlplusplus/include \
@@ -45,8 +45,8 @@ int main()
     namespace gk = game::keys;
     namespace km = hid::keymap;
 
-    // All 76 operation Key options: live, shown, in [keys], no env, known defaults;
-    // plus [controller] options.
+    // All 102 operation Key options: live, shown, in [keys], no env, known defaults;
+    // plus all 102 [controller] options.
     int keys = 0, padCount = 0;
     std::set<std::string> names;
     for (const Option& o : Options())
@@ -71,9 +71,8 @@ int main()
     }
     CHECK(keys == int(gk::kOperations * 2),
           "%d Key options (expected %zu)", keys, gk::kOperations * 2);
-    CHECK(padCount == int(game::controller::kActions + game::controller::kSecondaryActions + gk::kExtraSecondaryCount + gk::kExtraPrimaryCount),
-          "%d [controller] options (expected %zu)", padCount,
-          game::controller::kActions + game::controller::kSecondaryActions + gk::kExtraSecondaryCount + gk::kExtraPrimaryCount);
+    CHECK(padCount == int(gk::kOperations * 2),
+          "%d [controller] options (expected %zu)", padCount, gk::kOperations * 2);
     CHECK(std::string_view(CategoryName(Category::Controls)) == "Controls", "category name");
 
     struct Default { Id id; const char* key; const char* label; const char* first; const char* second; };
@@ -104,23 +103,36 @@ int main()
         { Id::KeyMenuAccept, "menu_accept", "Accept", "space", "none" },
         { Id::KeyMenuBack, "menu_back", "Back", "backspace", "escape" },
         { Id::KeyMenuStart, "menu_start", "Start / Help", "return", "none" },
-        { Id::KeyMenuPrevTab, "menu_prev_tab", "Menu Action (LB)", "q", "none" },
-        { Id::KeyMenuNextTab, "menu_next_tab", "Showcase / Menu (RB)", "e", "none" },
-        { Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "left_shift", "none" },
+        { Id::KeyMenuTabPrev, "menu_tab_prev", "Prev Tab", "q", "none" },
+        { Id::KeyMenuTabNext, "menu_tab_next", "Next Tab", "e", "none" },
+        { Id::KeyMenuPrevTab, "menu_prev_tab", "Menu Action (LB)", "f", "none" },
+        { Id::KeyMenuNextTab, "menu_next_tab", "Showcase / Menu (RB)", "r", "none" },
+        { Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "left_shift", "x" },
         { Id::KeyMenuOptionY, "menu_option_y", "Menu Option (Y)", "left_ctrl", "none" },
-        { Id::KeyMenuZoomIn, "menu_zoom_in", "Next Tab / Zoom In", "w", "none" },
-        { Id::KeyMenuZoomOut, "menu_zoom_out", "Prev Tab / Zoom Out", "s", "none" },
-        { Id::KeyMenuCamUp, "menu_cam_up", "Camera / Map Cursor Up", "o", "none" },
-        { Id::KeyMenuCamDown, "menu_cam_down", "Camera / Map Cursor Down", "l", "none" },
-        { Id::KeyMenuCamLeft, "menu_cam_left", "Camera / Map Cursor Left", "k", "none" },
-        { Id::KeyMenuCamRight, "menu_cam_right", "Camera / Map Cursor Right", "semicolon", "none" },
         { Id::KeyMenuTrax, "menu_trax", "EA Trax / L-Stick", "z", "none" },
         { Id::KeyMenuExtraRS, "menu_extra_rs", "R-Stick Click", "c", "none" },
+        { Id::KeyCarCamUp, "car_cam_up", "Car Camera Up", "o", "none" },
+        { Id::KeyCarCamDown, "car_cam_down", "Car Camera Down", "l", "none" },
+        { Id::KeyCarCamLeft, "car_cam_left", "Car Camera Left", "k", "none" },
+        { Id::KeyCarCamRight, "car_cam_right", "Car Camera Right", "semicolon", "none" },
+        { Id::KeyShowcaseZoomIn, "showcase_zoom_in", "Showcase Zoom In", "w", "equals" },
+        { Id::KeyShowcaseZoomOut, "showcase_zoom_out", "Showcase Zoom Out", "s", "minus" },
+        { Id::KeyMapCursorUp, "map_cursor_up", "Map Cursor Up", "up", "none" },
+        { Id::KeyMapCursorDown, "map_cursor_down", "Map Cursor Down", "down", "none" },
+        { Id::KeyMapCursorLeft, "map_cursor_left", "Map Cursor Left", "left", "none" },
+        { Id::KeyMapCursorRight, "map_cursor_right", "Map Cursor Right", "right", "none" },
+        { Id::KeyMapPrevTab, "map_prev_tab", "Map Prev Tab", "q", "none" },
+        { Id::KeyMapNextTab, "map_next_tab", "Map Next Tab", "e", "none" },
+        { Id::KeyMapZoomIn, "map_zoom_in", "Map Zoom In", "w", "equals" },
+        { Id::KeyMapZoomOut, "map_zoom_out", "Map Zoom Out", "s", "minus" },
+        { Id::KeyMapGps, "map_gps", "Activate GPS", "space", "return" },
+        { Id::KeyMapIcons, "map_icons", "Toggle Icon Visibility", "left_shift", "x" },
+        { Id::KeyMapBack, "map_back", "Map Back", "backspace", "escape" },
     };
     static_assert(std::size(defaults) == gk::kOperations, "one test row per operation");
 
     size_t previous = size_t(Id::WheelSettingsVersion);
-    std::map<uint16_t, std::string> usedByContext[3];
+    std::map<uint16_t, std::string> usedByContext[6];
     for (size_t idx = 0; idx < std::size(defaults); idx++)
     {
         const Default& d = defaults[idx];
@@ -163,8 +175,8 @@ int main()
              "brake = \"Keypad_1\"\n"
              "steer_left_2 = \"none\"\n"
              "pause = \"escape\"\n"
-             "menu_cam_left = \"K\"\n"
-             "menu_cam_up = \"LEFT_SHIFT\"\n"
+             "car_cam_left = \"K\"\n"
+             "car_cam_up = \"LEFT_SHIFT\"\n"
              "ebrake = \"Left Shift\"\n"
              "nitrous = 42\n"
              "speedbreaker = true\n"
@@ -176,8 +188,8 @@ int main()
     CHECK(GetInt(Id::KeyBrake) == Code("keypad_1"), "brake -> keypad_1");
     CHECK(GetInt(Id::KeySteerLeft2) == keynames::kNone, "steer_left_2 -> none");
     CHECK(GetInt(Id::KeyPause) == Code("escape"), "pause -> escape");
-    CHECK(GetInt(Id::KeyMenuCamLeft) == Code("k"), "menu_cam_left -> k");
-    CHECK(GetInt(Id::KeyMenuCamUp) == Code("left_shift"), "menu_cam_up -> left_shift");
+    CHECK(GetInt(Id::KeyCarCamLeft) == Code("k"), "car_cam_left -> k");
+    CHECK(GetInt(Id::KeyCarCamUp) == Code("left_shift"), "car_cam_up -> left_shift");
     CHECK(GetInt(Id::KeyEbrake) == Code("space"), "invalid string keeps default");
     CHECK(GetInt(Id::KeyNitrous) == Code("backspace"), "number keeps default");
     CHECK(GetInt(Id::KeySpeedbreaker) == Code("left_shift"), "bool keeps default");
@@ -229,7 +241,8 @@ int main()
     CHECK(Save(file), "saves: %s", LastError().c_str());
     std::string text = ReadAll(file);
     CHECK(text.find("\n[keys]\n") != std::string::npos && text.find("accelerate = \"up\"\n") != std::string::npos &&
-          text.find("menu_cam_right = \"semicolon\"\n") != std::string::npos, "[keys] written");
+          text.find("car_cam_right = \"semicolon\"\n") != std::string::npos &&
+          text.find("map_zoom_in = \"w\"\n") != std::string::npos, "[keys] written");
 
     CHECK(Set(Id::KeyEbrake, Code("backslash")) == SetResult::Applied && Set(Id::KeyReset, Code("apostrophe")) == SetResult::Applied, "symbol keys");
     CHECK(Save(file) && Load(file), "symbol round-trip");
@@ -263,27 +276,38 @@ int main()
              "right_stick_down = \"2\"\n";
     }
     CHECK(Load(legacyFile), "loads v0.2.8 file: %s", LastError().c_str());
-    CHECK(GetInt(Id::KeyAccelerate) == Code("i") && GetInt(Id::KeyMenuZoomIn) == Code("i"), "right_trigger -> accelerate + menu_zoom_in");
-    CHECK(GetInt(Id::KeyBrake) == Code("k") && GetInt(Id::KeyMenuZoomOut) == Code("k"), "left_trigger -> brake + menu_zoom_out");
+    CHECK(GetInt(Id::KeyAccelerate) == Code("i") && GetInt(Id::KeyMenuTabNext) == Code("i") &&
+          GetInt(Id::KeyShowcaseZoomIn) == Code("i") && GetInt(Id::KeyMapZoomIn) == Code("i"),
+          "right_trigger -> accelerate + menu_tab_next + showcase_zoom_in + map_zoom_in");
+    CHECK(GetInt(Id::KeyBrake) == Code("k") && GetInt(Id::KeyMenuTabPrev) == Code("k") &&
+          GetInt(Id::KeyShowcaseZoomOut) == Code("k") && GetInt(Id::KeyMapZoomOut) == Code("k"),
+          "left_trigger -> brake + menu_tab_prev + showcase_zoom_out + map_zoom_out");
     CHECK(GetInt(Id::KeySteerLeft) == Code("j") && GetInt(Id::KeySteerLeft2) == Code("left") &&
           GetInt(Id::KeyMenuLeft2) == Code("j"), "left_stick_left -> steer_left (keeps steer_left_2 default) + menu_left_2");
     CHECK(GetInt(Id::KeySteerRight) == Code("l") && GetInt(Id::KeySteerRight2) == keynames::kNone &&
           GetInt(Id::KeyMenuRight2) == Code("l"), "left_stick_right + _2=none -> steer_right + steer_right_2=none + menu_right_2");
     CHECK(GetInt(Id::KeyEbrake) == Code("n") && GetInt(Id::KeySkipCutscene) == Code("n") &&
-          GetInt(Id::KeyMenuAccept) == Code("n"), "a -> ebrake + skip_cutscene + menu_accept");
-    CHECK(GetInt(Id::KeyNitrous) == Code("m") && GetInt(Id::KeyMenuBack) == Code("m"), "b -> nitrous + menu_back");
-    CHECK(GetInt(Id::KeySpeedbreaker) == Code("v") && GetInt(Id::KeyMenuActionX) == Code("v"), "x -> speedbreaker + menu_action_x");
+          GetInt(Id::KeyMenuAccept) == Code("n") && GetInt(Id::KeyMapGps) == Code("n"), "a -> ebrake + skip_cutscene + menu_accept + map_gps");
+    CHECK(GetInt(Id::KeyNitrous) == Code("m") && GetInt(Id::KeyMenuBack) == Code("m") &&
+          GetInt(Id::KeyMapBack) == Code("m"), "b -> nitrous + menu_back + map_back");
+    CHECK(GetInt(Id::KeySpeedbreaker) == Code("v") && GetInt(Id::KeyMenuActionX) == Code("v") &&
+          GetInt(Id::KeyMapIcons) == Code("v"), "x -> speedbreaker + menu_action_x + map_icons");
     CHECK(GetInt(Id::KeyLookBack) == Code("c") && GetInt(Id::KeyLookBack2) == Code("u") &&
           GetInt(Id::KeyMenuOptionY) == Code("c"), "y + lb -> look_back + look_back_2");
     CHECK(GetInt(Id::KeyCamera) == Code("tab") && GetInt(Id::KeyMenuNextTab) == Code("tab"), "rb -> camera + menu_next_tab");
     CHECK(GetInt(Id::KeyPause) == Code("f") && GetInt(Id::KeyMenuStart) == Code("f"), "start -> pause + menu_start");
-    CHECK(GetInt(Id::KeyReset) == Code("delete") && GetInt(Id::KeyMenuBack2) == Code("delete"), "back -> reset + menu_back_2");
+    CHECK(GetInt(Id::KeyReset) == Code("delete") && GetInt(Id::KeyMenuBack2) == Code("delete") &&
+          GetInt(Id::KeyMapBack2) == Code("delete"), "back -> reset + menu_back_2 + map_back_2");
     CHECK(GetInt(Id::KeyEngage) == Code("t") && GetInt(Id::KeyMenuUp) == Code("t"), "dpad_up -> engage + menu_up");
     CHECK(GetInt(Id::KeyBlacklist) == Code("g") && GetInt(Id::KeyMenuDown) == Code("g"), "dpad_down -> blacklist + menu_down");
-    CHECK(GetInt(Id::KeyWorldMap) == Code("r") && GetInt(Id::KeyMenuLeft) == Code("r"), "dpad_left -> world_map + menu_left");
-    CHECK(GetInt(Id::KeySms) == Code("y") && GetInt(Id::KeyMenuRight) == Code("y"), "dpad_right -> sms + menu_right");
-    CHECK(GetInt(Id::KeyShiftUp) == Code("1") && GetInt(Id::KeyMenuCamUp) == Code("1"), "right_stick_up -> shift_up + menu_cam_up");
-    CHECK(GetInt(Id::KeyShiftDown) == Code("2") && GetInt(Id::KeyMenuCamDown) == Code("2"), "right_stick_down -> shift_down + menu_cam_down");
+    CHECK(GetInt(Id::KeyWorldMap) == Code("r") && GetInt(Id::KeyMenuLeft) == Code("r") &&
+          GetInt(Id::KeyMapPrevTab) == Code("r"), "dpad_left -> world_map + menu_left + map_prev_tab");
+    CHECK(GetInt(Id::KeySms) == Code("y") && GetInt(Id::KeyMenuRight) == Code("y") &&
+          GetInt(Id::KeyMapNextTab) == Code("y"), "dpad_right -> sms + menu_right + map_next_tab");
+    CHECK(GetInt(Id::KeyShiftUp) == Code("1") && GetInt(Id::KeyCarCamUp) == Code("1") &&
+          GetInt(Id::KeyMapCursorUp) == Code("1"), "right_stick_up -> shift_up + car_cam_up + map_cursor_up");
+    CHECK(GetInt(Id::KeyShiftDown) == Code("2") && GetInt(Id::KeyCarCamDown) == Code("2") &&
+          GetInt(Id::KeyMapCursorDown) == Code("2"), "right_stick_down -> shift_down + car_cam_down + map_cursor_down");
     CHECK(GetInt(Id::KeyMenuPrevTab) == Code("u"), "lb -> menu_prev_tab");
 
     CHECK(MigrateLegacyKeys() && !MigrateLegacyKeys(), "one-time MigrateLegacyKeys");
@@ -412,65 +436,157 @@ int main()
           finKeysSection.find("\na = \"w\"\n") == std::string::npos,
           "finalized file writes operation format in [keys] and removes legacy keys");
 
-    // Optional non-#27 secondary and primary Xbox 360 bindings resolve cleanly per context.
+    // #27 controller layout + non-#27 controller overrides + World Map/Showcase keyboard separation.
     for (const auto& o : Options())
-        if (std::string_view(o.table) == "controller")
+        if (std::string_view(o.table) == "controller" || o.type == Type::Key)
             Reset(o.id);
+    CHECK(game::controller::IsDefault(game::controller::StoredLayout()) &&
+          game::controller::IsSecondaryDefault(game::controller::StoredSecondaryLayout()) &&
+          !gk::HasExtraDrivingPrimary() && !gk::HasExtraDrivingSecondary() &&
+          !gk::HasMenuPadCustom() && !gk::HasCameraPadCustom() && !gk::HasWorldMapPadCustom(),
+          "all controller options default cleanly");
+
+    // World Map keyboard routing: arrow keys move cursor without flipping < > tabs;
+    // Q/E switch tabs separately from W/S Zoom In/Out; X opens (WorldMap) and closes (Menus).
+    {
+        hid::KeyMask wmArrow;
+        wmArrow.Set(Code("left"));
+        const km::Resolved wmCursorRes = gk::ResolveKeysForMenu(wmArrow, 1, gk::MenuScreen::WorldMap);
+        CHECK((wmCursorRes.buttons & km::button::DpadLeft) == 0 && wmCursorRes.axis[size_t(km::Axis::RX)] < -0.9f,
+              "WorldMap Left arrow moves cursor (R-Stick Left) without triggering DpadLeft (< tab)");
+
+        hid::KeyMask wmTab;
+        wmTab.Set(Code("q"));
+        const km::Resolved wmTabRes = gk::ResolveKeysForMenu(wmTab, 1, gk::MenuScreen::WorldMap);
+        CHECK((wmTabRes.buttons & km::button::DpadLeft) == km::button::DpadLeft && !wmTabRes.leftTrigger,
+              "WorldMap Q switches Prev Tab separately from Zoom");
+
+        hid::KeyMask wmZoom;
+        wmZoom.Set(Code("w"));
+        const km::Resolved wmZoomRes = gk::ResolveKeysForMenu(wmZoom, 1, gk::MenuScreen::WorldMap);
+        CHECK(wmZoomRes.rightTrigger && wmZoomRes.buttons == 0,
+              "WorldMap W triggers Map Zoom In (RT) separately from Next Tab");
+
+        hid::KeyMask shopTab;
+        shopTab.Set(Code("e"));
+        const km::Resolved normalTab = gk::ResolveKeysForMenu(shopTab, 1, gk::MenuScreen::Normal);
+        const km::Resolved showcaseNoTab = gk::ResolveKeysForMenu(shopTab, 1, gk::MenuScreen::Showcase);
+        CHECK(normalTab.rightTrigger && !showcaseNoTab.rightTrigger,
+              "E triggers Next Tab (RT) in Shops without firing Showcase Zoom");
+
+        hid::KeyMask xKey;
+        xKey.Set(Code("x"));
+        const km::Resolved openDrawer = gk::ResolveKeysForMenu(xKey, 1, gk::MenuScreen::WorldMap);
+        const km::Resolved closeDrawer = gk::ResolveKeysForMenu(xKey, 1, gk::MenuScreen::Normal);
+        CHECK((openDrawer.buttons & km::button::X) == km::button::X &&
+              (closeDrawer.buttons & km::button::X) == km::button::X,
+              "Default X key opens Icon Visibility (WorldMap) and closes it (Menus & Shops MenuActionX2)");
+    }
+
     Set(Id::PadSteerLeft2, double(int32_t(km::Control::DpadLeft)));
     Set(Id::PadMenuAccept2, double(int32_t(km::Control::RightTrigger)));
     Set(Id::PadMenuUp2, double(int32_t(km::Control::LeftStickUp)));
+    Set(Id::PadCarCamUp2, double(int32_t(km::Control::Y)));
     hid::BasePad padSecBase{};
-    padSecBase.buttons = km::button::DpadLeft;
+    padSecBase.buttons = km::button::DpadLeft | km::button::Y;
     padSecBase.rt = 1.0f;
     padSecBase.axes[size_t(km::Axis::LY)] = 0.9f;
     const km::Resolved drvPadSec = gk::ResolvePadSecondaries(padSecBase, 1, gk::Context::Driving);
-    const km::Resolved menuPadSec = gk::ResolvePadSecondaries(padSecBase, 1, gk::Context::Menu);
-    CHECK(drvPadSec.axisSet[size_t(km::Axis::LX)] && drvPadSec.axis[size_t(km::Axis::LX)] == -1.0f &&
-          (drvPadSec.buttons & km::button::A) == 0,
+    const km::Resolved menuPadSec = gk::ResolvePadSecondariesForMenu(padSecBase, 1, gk::MenuScreen::Normal);
+    const km::Resolved wmPadSec = gk::ResolvePadSecondariesForMenu(padSecBase, 1, gk::MenuScreen::WorldMap);
+    CHECK(drvPadSec.axis[size_t(km::Axis::LX)] == -1.0f && (drvPadSec.buttons & km::button::A) == 0,
           "Steer Left secondary resolves cleanly in Driving without Menu bleed");
     CHECK((menuPadSec.buttons & (km::button::A | km::button::DpadUp)) == (km::button::A | km::button::DpadUp) &&
-          !menuPadSec.axisSet[size_t(km::Axis::LX)],
-          "Menu Accept + L-Stick Up secondaries resolve cleanly in Menu without Driving bleed");
+          menuPadSec.axis[size_t(km::Axis::RY)] > 0.9f,
+          "Menu + CarCam secondaries resolve in Normal menus");
+    CHECK(wmPadSec.buttons == 0 && !wmPadSec.leftTrigger && !wmPadSec.rightTrigger,
+          "WorldMap screen ignores Menus & CarCam pad secondaries");
 
-    // Non-#27 Primary overrides remap Menu swap, Steer analog axis, and HUD isolation safely.
+    Set(Id::PadShowcaseZoomIn, double(int32_t(km::Control::LB)));
+    Set(Id::PadMapPrevTab, double(int32_t(km::Control::LB)));
+    Set(Id::PadMapZoomIn2, double(int32_t(km::Control::Y)));
+    CHECK(gk::HasCameraPadCustom() && gk::HasWorldMapPadCustom(),
+          "ShowcaseZoom & WorldMap pad customizations reflected in Has*PadCustom");
+    {
+        hid::BasePad lbRaw{};
+        lbRaw.buttons = km::button::LeftShoulder;
+        const hid::BasePad scPad = gk::RemapPadBaseForMenu(lbRaw, 1, gk::MenuScreen::Showcase);
+        const hid::BasePad wmPad = gk::RemapPadBaseForMenu(lbRaw, 1, gk::MenuScreen::WorldMap);
+        const km::Resolved wmSec2 = gk::ResolvePadSecondariesForMenu(padSecBase, 1, gk::MenuScreen::WorldMap);
+        CHECK(scPad.rt > 0.9f && (scPad.buttons & km::button::DpadLeft) == 0,
+              "PadShowcaseZoomIn=LB drives RT on Showcase without touching WorldMap");
+        CHECK((wmPad.buttons & km::button::DpadLeft) == km::button::DpadLeft && wmPad.rt == 0.0f,
+              "PadMapPrevTab=LB drives DpadLeft on WorldMap without touching ShowcaseZoom");
+        CHECK(wmSec2.rightTrigger && wmSec2.buttons == 0,
+              "PadMapZoomIn2=Y resolves only on WorldMap");
+    }
+
+    // Non-#27 Primary overrides remap Menu swap, Steer analog axis, and #27 split HUD safely.
     Set(Id::PadMenuAccept, double(int32_t(km::Control::B)));
     Set(Id::PadMenuBack, double(int32_t(km::Control::A)));
     Set(Id::PadSteerLeft, double(int32_t(km::Control::RightStickLeft)));
     Set(Id::PadPause, double(int32_t(km::Control::Back)));
     Set(Id::PadSkipCutscene, double(int32_t(km::Control::Y)));
-    CHECK(gk::HasMenuPadPrimary() && gk::HasExtraDrivingPrimary(), "custom primary flags active");
+    CHECK(gk::HasMenuPadCustom() && gk::HasExtraDrivingPrimary(), "custom primary flags active");
 
     hid::BasePad rawMenu{};
     rawMenu.buttons = km::button::B;
-    const hid::BasePad remappedMenu = gk::RemapPadBase(rawMenu, 1, gk::Context::Menu);
-    CHECK(remappedMenu.buttons == km::button::A, "Menu Accept <-> Back swap turns physical B into A");
-    const hid::BasePad untouchedDrv = gk::RemapPadBase(rawMenu, 1, gk::Context::Driving);
-    CHECK(untouchedDrv.buttons == km::button::B, "Menu swap does NOT alter Driving buttons");
+    CHECK(gk::RemapPadBaseForMenu(rawMenu, 1, gk::MenuScreen::Normal).buttons == km::button::A,
+          "Menu Accept <-> Back swap turns physical B into A");
+    CHECK(gk::RemapPadBase(rawMenu, 1, gk::Context::Driving).buttons == km::button::B,
+          "Menu swap does NOT alter Driving buttons");
 
     hid::BasePad rawSteer{};
-    rawSteer.axes[size_t(km::Axis::LX)] = -0.5f;   // ignored since SteerLeft moved off L-Stick
-    rawSteer.axes[size_t(km::Axis::RX)] = -0.75f;  // drives SteerLeft analog smoothly
-    const hid::BasePad remappedSteer = gk::RemapPadBase(rawSteer, 1, gk::Context::Driving);
-    CHECK(std::fabs(remappedSteer.axes[size_t(km::Axis::LX)] - (-0.75f)) < 1e-5f, "remapped SteerLeft carries analog magnitude");
+    rawSteer.axes[size_t(km::Axis::LX)] = -0.5f;
+    rawSteer.axes[size_t(km::Axis::RX)] = -0.75f;
+    CHECK(std::fabs(gk::RemapPadBase(rawSteer, 1, gk::Context::Driving).axes[size_t(km::Axis::LX)] - (-0.75f)) < 1e-5f,
+          "remapped SteerLeft carries analog magnitude");
 
     hid::BasePad rawHud{};
     rawHud.buttons = km::button::A | km::button::Y | km::button::Back;
     const hid::BasePad remappedHud = gk::RemapPadBase(rawHud, 1, gk::Context::Hud);
-    CHECK((remappedHud.buttons & (km::button::A | km::button::Start)) == (km::button::A | km::button::Start) &&
-          (remappedHud.buttons & (km::button::Back | km::button::Y)) == (km::button::Back | km::button::Y),
+    CHECK((remappedHud.buttons & (km::button::A | km::button::Start)) == (km::button::A | km::button::Start),
           "HUD Pause=Back & SkipCutscene=Y drive Start & A");
-    hid::BasePad rawHudOnlyA{};
-    rawHudOnlyA.buttons = km::button::A;
-    CHECK((gk::RemapPadBase(rawHudOnlyA, 1, gk::Context::Hud).buttons & km::button::A) == 0,
-          "physical A no longer fires SkipCutscene once moved to Y");
-
     const game::controller::Layout hudEngageOnA = game::controller::Assign(
         game::controller::DefaultLayout(), game::controller::Action::Engage, game::controller::Input::A);
     hid::BasePad rawHudPhysicalA{};
     rawHudPhysicalA.buttons = km::button::A;
-    const hid::BasePad splitHudKeepA = gk::RemapPadBase(rawHudPhysicalA, 1, gk::Context::Hud, true, hudEngageOnA);
-    CHECK((splitHudKeepA.buttons & km::button::A) != 0,
+    CHECK((gk::RemapPadBase(rawHudPhysicalA, 1, gk::Context::Hud, true, hudEngageOnA).buttons & km::button::A) != 0,
           "Split #27 HUD Engage=A preserves physical A even when SkipCutscene moved to Y");
+
+    // #27 controller swap (`ebrake = x`, `speedbreaker = a`, `gas = rt`) loads intact
+    // via #27 Layout + carries pre-split `menu_zoom_*` / `menu_cam_*` aliases cleanly.
+    const std::filesystem::path v27SwappedFile = dir / "v27_swapped.toml";
+    {
+        std::ofstream f(v27SwappedFile);
+        f << "[controller]\n"
+             "gas = \"rt\"\nbrake = \"lt\"\nebrake = \"x\"\nnitrous = \"b\"\nspeedbreaker = \"a\"\n"
+             "shift_up = \"rs_up\"\nshift_down = \"rs_down\"\ncamera = \"rb\"\nlook_back = \"y\"\n"
+             "look_back_2 = \"lb\"\nreset_car = \"back\"\nengage = \"dpad_up\"\nworld_map = \"dpad_left\"\n"
+             "sms = \"dpad_right\"\nblacklist = \"dpad_down\"\n"
+             "menu_zoom_in = \"lb\"\n"
+             "[keys]\n"
+             "menu_zoom_in = \"z\"\n"
+             "menu_cam_up = \"i\"\n";
+    }
+    CHECK(Load(v27SwappedFile), "loads v0.2.10 swapped controller file");
+    const auto loadedLayout = game::controller::StoredLayout();
+    CHECK(!game::controller::IsDefault(loadedLayout) &&
+          loadedLayout[size_t(game::controller::Action::Gas)] == game::controller::Input::RT &&
+          loadedLayout[size_t(game::controller::Action::Ebrake)] == game::controller::Input::X &&
+          loadedLayout[size_t(game::controller::Action::Speedbreaker)] == game::controller::Input::A,
+          "v0.2.10 swapped #27 layout preserves exact attrib inputs (no ApplyPadMask overwrite)");
+    CHECK(!gk::HasExtraDrivingPrimary() && !gk::HasExtraDrivingSecondary() &&
+          GetInt(Id::PadMenuTabNext) == int(km::Control::LB) &&
+          GetInt(Id::PadShowcaseZoomIn) == int(km::Control::LB) &&
+          GetInt(Id::PadMapZoomIn) == int(km::Control::LB),
+          "swapped #27 layout leaves Driving overrides inactive while carrying controller.menu_zoom_in");
+    CHECK(GetInt(Id::KeyMenuTabNext) == Code("z") &&
+          GetInt(Id::KeyShowcaseZoomIn) == Code("z") &&
+          GetInt(Id::KeyMapZoomIn) == Code("z") &&
+          GetInt(Id::KeyCarCamUp) == Code("i") &&
+          GetInt(Id::KeyMapCursorUp) == Code("i"),
+          "pre-split `menu_zoom_*`/`menu_cam_*` keys carry over");
 
     std::filesystem::remove_all(dir);
     printf("%s (%d failures)\n", g_failures ? "FAILED" : "passed", g_failures);

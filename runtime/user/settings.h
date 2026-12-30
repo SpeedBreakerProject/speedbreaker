@@ -142,7 +142,7 @@ namespace settings
         KeyBlacklist, KeyBlacklist2,
         KeyNextSong, KeyNextSong2,
         KeySkipCutscene, KeySkipCutscene2,
-        // Menu operations
+        // Menu & Shop operations
         KeyMenuUp, KeyMenuUp2,
         KeyMenuDown, KeyMenuDown2,
         KeyMenuLeft, KeyMenuLeft2,
@@ -150,44 +150,63 @@ namespace settings
         KeyMenuAccept, KeyMenuAccept2,
         KeyMenuBack, KeyMenuBack2,
         KeyMenuStart, KeyMenuStart2,
+        KeyMenuTabPrev, KeyMenuTabPrev2,
+        KeyMenuTabNext, KeyMenuTabNext2,
         KeyMenuPrevTab, KeyMenuPrevTab2,
         KeyMenuNextTab, KeyMenuNextTab2,
         KeyMenuActionX, KeyMenuActionX2,
         KeyMenuOptionY, KeyMenuOptionY2,
-        KeyMenuZoomIn, KeyMenuZoomIn2,
-        KeyMenuZoomOut, KeyMenuZoomOut2,
-        KeyMenuCamUp, KeyMenuCamUp2,
-        KeyMenuCamDown, KeyMenuCamDown2,
-        KeyMenuCamLeft, KeyMenuCamLeft2,
-        KeyMenuCamRight, KeyMenuCamRight2,
         KeyMenuTrax, KeyMenuTrax2,
         KeyMenuExtraRS, KeyMenuExtraRS2,
-        // Controls > Controller (the [controller] table, GitHub #27): the pad
-        // input each of the game's driving actions is on (game/controller_layout.h's
-        // Input, by its token), in its Action order. Hidden: the page draws
-        // its own cells (one input per action; assigning swaps). All at their
-        // defaults (the game's configuration 1), the game's own bindings are
-        // left alone (game/controller_remap.cpp).
+        // Garage & Showcase Car Camera
+        KeyCarCamUp, KeyCarCamUp2,
+        KeyCarCamDown, KeyCarCamDown2,
+        KeyCarCamLeft, KeyCarCamLeft2,
+        KeyCarCamRight, KeyCarCamRight2,
+        // Car Showcase Zoom
+        KeyShowcaseZoomIn, KeyShowcaseZoomIn2,
+        KeyShowcaseZoomOut, KeyShowcaseZoomOut2,
+        // World Map
+        KeyMapCursorUp, KeyMapCursorUp2,
+        KeyMapCursorDown, KeyMapCursorDown2,
+        KeyMapCursorLeft, KeyMapCursorLeft2,
+        KeyMapCursorRight, KeyMapCursorRight2,
+        KeyMapPrevTab, KeyMapPrevTab2,
+        KeyMapNextTab, KeyMapNextTab2,
+        KeyMapZoomIn, KeyMapZoomIn2,
+        KeyMapZoomOut, KeyMapZoomOut2,
+        KeyMapGps, KeyMapGps2,
+        KeyMapIcons, KeyMapIcons2,
+        KeyMapBack, KeyMapBack2,
+        // Controls > Controller (the [controller] table):
+        //   - GitHub #27 Driving/HUD primaries (15 slots in controller_layout.h Action order),
+        //   - optional secondary controller bindings for #27 actions (PadGas2..PadBlacklist2)
+        //     and non-#27 Driving/HUD, Menus & Shops, Garage & Showcase, and World Map operations,
+        //   - optional primary controller overrides for non-#27 operations ("default" = Control Type).
         PadGas, PadBrake, PadEbrake, PadNitrous, PadSpeedbreaker, PadShiftUp, PadShiftDown,
         PadCamera, PadLookBack, PadLookBack2, PadReset, PadEngage, PadWorldMap, PadSms, PadBlacklist,
-        // Optional secondary controller bindings ("none" by default; Look Back uses PadLookBack2 above).
         PadGas2, PadBrake2, PadEbrake2, PadNitrous2, PadSpeedbreaker2, PadShiftUp2, PadShiftDown2,
         PadCamera2, PadReset2, PadEngage2, PadWorldMap2, PadSms2, PadBlacklist2,
         PadSteerLeft2, PadSteerRight2, PadPause2, PadNextSong2, PadSkipCutscene2,
         PadMenuUp2, PadMenuDown2, PadMenuLeft2, PadMenuRight2,
         PadMenuAccept2, PadMenuBack2, PadMenuStart2,
-        PadMenuPrevTab2, PadMenuNextTab2, PadMenuActionX2, PadMenuOptionY2,
-        PadMenuZoomIn2, PadMenuZoomOut2,
-        PadMenuCamUp2, PadMenuCamDown2, PadMenuCamLeft2, PadMenuCamRight2,
-        PadMenuTrax2, PadMenuExtraRS2,
-        // Optional primary controller overrides for non-#27 operations ("default" follows Control Type 1-10).
+        PadMenuTabPrev2, PadMenuTabNext2, PadMenuPrevTab2, PadMenuNextTab2,
+        PadMenuActionX2, PadMenuOptionY2, PadMenuTrax2, PadMenuExtraRS2,
+        PadCarCamUp2, PadCarCamDown2, PadCarCamLeft2, PadCarCamRight2,
+        PadShowcaseZoomIn2, PadShowcaseZoomOut2,
+        PadMapCursorUp2, PadMapCursorDown2, PadMapCursorLeft2, PadMapCursorRight2,
+        PadMapPrevTab2, PadMapNextTab2, PadMapZoomIn2, PadMapZoomOut2,
+        PadMapGps2, PadMapIcons2, PadMapBack2,
         PadSteerLeft, PadSteerRight, PadPause, PadNextSong, PadSkipCutscene,
         PadMenuUp, PadMenuDown, PadMenuLeft, PadMenuRight,
         PadMenuAccept, PadMenuBack, PadMenuStart,
-        PadMenuPrevTab, PadMenuNextTab, PadMenuActionX, PadMenuOptionY,
-        PadMenuZoomIn, PadMenuZoomOut,
-        PadMenuCamUp, PadMenuCamDown, PadMenuCamLeft, PadMenuCamRight,
-        PadMenuTrax, PadMenuExtraRS,
+        PadMenuTabPrev, PadMenuTabNext, PadMenuPrevTab, PadMenuNextTab,
+        PadMenuActionX, PadMenuOptionY, PadMenuTrax, PadMenuExtraRS,
+        PadCarCamUp, PadCarCamDown, PadCarCamLeft, PadCarCamRight,
+        PadShowcaseZoomIn, PadShowcaseZoomOut,
+        PadMapCursorUp, PadMapCursorDown, PadMapCursorLeft, PadMapCursorRight,
+        PadMapPrevTab, PadMapNextTab, PadMapZoomIn, PadMapZoomOut,
+        PadMapGps, PadMapIcons, PadMapBack,
         // Fixes (the [fixes] table): game/fixes.cpp
         FixTimebug,
         FixStuckWeather,

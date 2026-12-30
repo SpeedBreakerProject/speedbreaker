@@ -1,22 +1,31 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// Need for Speed: Most Wanted's keyboard operations (Settings > Controls):
-// 38 game operations across Driving, HUD, and Menus (Primary and Secondary
-// keys in [keys] of settings.toml), mapped across all 10 Xbox 360 Control
-// Types and resolved per map context (`Driving`, `HUD`, `Menu`) from the
-// collection hash at holder + 628 in sub_8239DB08.
+// Need for Speed: Most Wanted's input operations (Settings > Controls):
+// 51 game operations across Driving (12), HUD (7), Menus & Shops (15),
+// Garage Car Camera (4), Car Showcase (2), and World Map (11), each with
+// Primary and Secondary keyboard ([keys]) bindings resolved per active
+// map/screen context in sub_8239DB08 across all 10 Xbox 360 Control Types:
+//   - Controller bindings on Driving/HUD's 14 core actions remain on
+//     GitHub #27's native attrib layout (`controller_layout.h`), keeping all
+//     10 Control Types' analog fidelity, Player 2, and controller diagrams.
+//   - Non-#27 Driving/HUD (`Steer`, `Pause`, `Next Song`, `Skip Cutscene`),
+//     `Menus & Shops`, `Garage & Showcase`, and `World Map` support optional
+//     controller Primary & Secondary overrides (`default` / `none` when untouched).
 //
 // Kept under game/ rather than hid/ so hid/ stays free of game-specific
 // action lists. Header only and SDL-free; tests/key_map_test.cpp checks
-// every operation across all 10 Control Types.
+// every operation across all 10 Control Types and screen contexts.
 #pragma once
 #include <game/controller_layout.h>
 #include <hid/input_sources.h>
 #include <hid/key_map.h>
 #include <user/settings.h>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace game::keys
 {
@@ -61,14 +70,29 @@ namespace game::keys
     }
 
     // Game context each operation routes to: Driving (Map::Type), HUD
-    // (Map::Hud), and Menus (Map::Other).
-    enum class Context : uint8_t { Driving, Hud, Menu };
+    // (Map::Hud), and separated Menu scopes (Map::Other).
+    enum class Context : uint8_t { Driving, Hud, Menu, Camera, Showcase, WorldMap };
 
-    // True when two contexts are active at the same time (Driving+HUD vs Menus),
-    // so sharing a key between them may be unintended.
+    // Active screen variant inside Map::Other (detected from loaded .fng).
+    enum class MenuScreen : uint8_t { Normal, Showcase, WorldMap };
+
+    constexpr bool IsMenuGroup(Context c)
+    {
+        return c != Context::Driving && c != Context::Hud;
+    }
+
+    // True when two contexts belong to the same runtime realm (Driving+HUD vs
+    // World Map vs Menu+Garage/Showcase). ShowcaseZoom vs MenuTab* separation is
+    // refined further by OperationsConflict().
     constexpr bool SameGroup(Context a, Context b)
     {
-        return (a == Context::Menu) == (b == Context::Menu);
+        if (a == Context::Driving || a == Context::Hud)
+            return b == Context::Driving || b == Context::Hud;
+        if (b == Context::Driving || b == Context::Hud)
+            return false;
+        if (a == Context::WorldMap || b == Context::WorldMap)
+            return a == b;
+        return true;
     }
 
     enum class Operation : uint8_t
@@ -79,13 +103,20 @@ namespace game::keys
         Camera, LookBack, Reset,
         // HUD
         Pause, Engage, WorldMap, Sms, Blacklist, NextSong, SkipCutscene,
-        // Menus
+        // Menus & Shops
         MenuUp, MenuDown, MenuLeft, MenuRight,
         MenuAccept, MenuBack, MenuStart,
+        MenuTabPrev, MenuTabNext,
         MenuPrevTab, MenuNextTab, MenuActionX, MenuOptionY,
-        MenuZoomIn, MenuZoomOut,
-        MenuCamUp, MenuCamDown, MenuCamLeft, MenuCamRight,
         MenuTrax, MenuExtraRS,
+        // Garage & Showcase Car Camera
+        CarCamUp, CarCamDown, CarCamLeft, CarCamRight,
+        // Car Showcase (keyboard-only)
+        ShowcaseZoomIn, ShowcaseZoomOut,
+        // World Map (keyboard-only)
+        MapCursorUp, MapCursorDown, MapCursorLeft, MapCursorRight,
+        MapPrevTab, MapNextTab, MapZoomIn, MapZoomOut,
+        MapGps, MapIcons, MapBack,
         Count
     };
     constexpr size_t kOperations = size_t(Operation::Count);
@@ -96,51 +127,103 @@ namespace game::keys
         Context context;
         settings::Id id;
         settings::Id id2;
+        settings::Id padId;
+        settings::Id padId2;
     };
 
     inline constexpr Entry kEntries[kOperations] = {
-        // Driving
-        { Operation::Accelerate, Context::Driving, settings::Id::KeyAccelerate, settings::Id::KeyAccelerate2 },
-        { Operation::Brake, Context::Driving, settings::Id::KeyBrake, settings::Id::KeyBrake2 },
-        { Operation::SteerLeft, Context::Driving, settings::Id::KeySteerLeft, settings::Id::KeySteerLeft2 },
-        { Operation::SteerRight, Context::Driving, settings::Id::KeySteerRight, settings::Id::KeySteerRight2 },
-        { Operation::Ebrake, Context::Driving, settings::Id::KeyEbrake, settings::Id::KeyEbrake2 },
-        { Operation::Nitrous, Context::Driving, settings::Id::KeyNitrous, settings::Id::KeyNitrous2 },
-        { Operation::Speedbreaker, Context::Driving, settings::Id::KeySpeedbreaker, settings::Id::KeySpeedbreaker2 },
-        { Operation::ShiftUp, Context::Driving, settings::Id::KeyShiftUp, settings::Id::KeyShiftUp2 },
-        { Operation::ShiftDown, Context::Driving, settings::Id::KeyShiftDown, settings::Id::KeyShiftDown2 },
-        { Operation::Camera, Context::Driving, settings::Id::KeyCamera, settings::Id::KeyCamera2 },
-        { Operation::LookBack, Context::Driving, settings::Id::KeyLookBack, settings::Id::KeyLookBack2 },
-        { Operation::Reset, Context::Driving, settings::Id::KeyReset, settings::Id::KeyReset2 },
-        // HUD
-        { Operation::Pause, Context::Hud, settings::Id::KeyPause, settings::Id::KeyPause2 },
-        { Operation::Engage, Context::Hud, settings::Id::KeyEngage, settings::Id::KeyEngage2 },
-        { Operation::WorldMap, Context::Hud, settings::Id::KeyWorldMap, settings::Id::KeyWorldMap2 },
-        { Operation::Sms, Context::Hud, settings::Id::KeySms, settings::Id::KeySms2 },
-        { Operation::Blacklist, Context::Hud, settings::Id::KeyBlacklist, settings::Id::KeyBlacklist2 },
-        { Operation::NextSong, Context::Hud, settings::Id::KeyNextSong, settings::Id::KeyNextSong2 },
-        { Operation::SkipCutscene, Context::Hud, settings::Id::KeySkipCutscene, settings::Id::KeySkipCutscene2 },
-        // Menus
-        { Operation::MenuUp, Context::Menu, settings::Id::KeyMenuUp, settings::Id::KeyMenuUp2 },
-        { Operation::MenuDown, Context::Menu, settings::Id::KeyMenuDown, settings::Id::KeyMenuDown2 },
-        { Operation::MenuLeft, Context::Menu, settings::Id::KeyMenuLeft, settings::Id::KeyMenuLeft2 },
-        { Operation::MenuRight, Context::Menu, settings::Id::KeyMenuRight, settings::Id::KeyMenuRight2 },
-        { Operation::MenuAccept, Context::Menu, settings::Id::KeyMenuAccept, settings::Id::KeyMenuAccept2 },
-        { Operation::MenuBack, Context::Menu, settings::Id::KeyMenuBack, settings::Id::KeyMenuBack2 },
-        { Operation::MenuStart, Context::Menu, settings::Id::KeyMenuStart, settings::Id::KeyMenuStart2 },
-        { Operation::MenuPrevTab, Context::Menu, settings::Id::KeyMenuPrevTab, settings::Id::KeyMenuPrevTab2 },
-        { Operation::MenuNextTab, Context::Menu, settings::Id::KeyMenuNextTab, settings::Id::KeyMenuNextTab2 },
-        { Operation::MenuActionX, Context::Menu, settings::Id::KeyMenuActionX, settings::Id::KeyMenuActionX2 },
-        { Operation::MenuOptionY, Context::Menu, settings::Id::KeyMenuOptionY, settings::Id::KeyMenuOptionY2 },
-        { Operation::MenuZoomIn, Context::Menu, settings::Id::KeyMenuZoomIn, settings::Id::KeyMenuZoomIn2 },
-        { Operation::MenuZoomOut, Context::Menu, settings::Id::KeyMenuZoomOut, settings::Id::KeyMenuZoomOut2 },
-        { Operation::MenuCamUp, Context::Menu, settings::Id::KeyMenuCamUp, settings::Id::KeyMenuCamUp2 },
-        { Operation::MenuCamDown, Context::Menu, settings::Id::KeyMenuCamDown, settings::Id::KeyMenuCamDown2 },
-        { Operation::MenuCamLeft, Context::Menu, settings::Id::KeyMenuCamLeft, settings::Id::KeyMenuCamLeft2 },
-        { Operation::MenuCamRight, Context::Menu, settings::Id::KeyMenuCamRight, settings::Id::KeyMenuCamRight2 },
-        { Operation::MenuTrax, Context::Menu, settings::Id::KeyMenuTrax, settings::Id::KeyMenuTrax2 },
-        { Operation::MenuExtraRS, Context::Menu, settings::Id::KeyMenuExtraRS, settings::Id::KeyMenuExtraRS2 },
+        // Driving (#27 actions + non-#27 Steer Left/Right)
+        { Operation::Accelerate, Context::Driving, settings::Id::KeyAccelerate, settings::Id::KeyAccelerate2, settings::Id::PadGas, settings::Id::PadGas2 },
+        { Operation::Brake, Context::Driving, settings::Id::KeyBrake, settings::Id::KeyBrake2, settings::Id::PadBrake, settings::Id::PadBrake2 },
+        { Operation::SteerLeft, Context::Driving, settings::Id::KeySteerLeft, settings::Id::KeySteerLeft2, settings::Id::PadSteerLeft, settings::Id::PadSteerLeft2 },
+        { Operation::SteerRight, Context::Driving, settings::Id::KeySteerRight, settings::Id::KeySteerRight2, settings::Id::PadSteerRight, settings::Id::PadSteerRight2 },
+        { Operation::Ebrake, Context::Driving, settings::Id::KeyEbrake, settings::Id::KeyEbrake2, settings::Id::PadEbrake, settings::Id::PadEbrake2 },
+        { Operation::Nitrous, Context::Driving, settings::Id::KeyNitrous, settings::Id::KeyNitrous2, settings::Id::PadNitrous, settings::Id::PadNitrous2 },
+        { Operation::Speedbreaker, Context::Driving, settings::Id::KeySpeedbreaker, settings::Id::KeySpeedbreaker2, settings::Id::PadSpeedbreaker, settings::Id::PadSpeedbreaker2 },
+        { Operation::ShiftUp, Context::Driving, settings::Id::KeyShiftUp, settings::Id::KeyShiftUp2, settings::Id::PadShiftUp, settings::Id::PadShiftUp2 },
+        { Operation::ShiftDown, Context::Driving, settings::Id::KeyShiftDown, settings::Id::KeyShiftDown2, settings::Id::PadShiftDown, settings::Id::PadShiftDown2 },
+        { Operation::Camera, Context::Driving, settings::Id::KeyCamera, settings::Id::KeyCamera2, settings::Id::PadCamera, settings::Id::PadCamera2 },
+        { Operation::LookBack, Context::Driving, settings::Id::KeyLookBack, settings::Id::KeyLookBack2, settings::Id::PadLookBack, settings::Id::PadLookBack2 },
+        { Operation::Reset, Context::Driving, settings::Id::KeyReset, settings::Id::KeyReset2, settings::Id::PadReset, settings::Id::PadReset2 },
+        // HUD (#27 actions + Pause/NextSong/SkipCutscene)
+        { Operation::Pause, Context::Hud, settings::Id::KeyPause, settings::Id::KeyPause2, settings::Id::PadPause, settings::Id::PadPause2 },
+        { Operation::Engage, Context::Hud, settings::Id::KeyEngage, settings::Id::KeyEngage2, settings::Id::PadEngage, settings::Id::PadEngage2 },
+        { Operation::WorldMap, Context::Hud, settings::Id::KeyWorldMap, settings::Id::KeyWorldMap2, settings::Id::PadWorldMap, settings::Id::PadWorldMap2 },
+        { Operation::Sms, Context::Hud, settings::Id::KeySms, settings::Id::KeySms2, settings::Id::PadSms, settings::Id::PadSms2 },
+        { Operation::Blacklist, Context::Hud, settings::Id::KeyBlacklist, settings::Id::KeyBlacklist2, settings::Id::PadBlacklist, settings::Id::PadBlacklist2 },
+        { Operation::NextSong, Context::Hud, settings::Id::KeyNextSong, settings::Id::KeyNextSong2, settings::Id::PadNextSong, settings::Id::PadNextSong2 },
+        { Operation::SkipCutscene, Context::Hud, settings::Id::KeySkipCutscene, settings::Id::KeySkipCutscene2, settings::Id::PadSkipCutscene, settings::Id::PadSkipCutscene2 },
+        // Menus & Shops
+        { Operation::MenuUp, Context::Menu, settings::Id::KeyMenuUp, settings::Id::KeyMenuUp2, settings::Id::PadMenuUp, settings::Id::PadMenuUp2 },
+        { Operation::MenuDown, Context::Menu, settings::Id::KeyMenuDown, settings::Id::KeyMenuDown2, settings::Id::PadMenuDown, settings::Id::PadMenuDown2 },
+        { Operation::MenuLeft, Context::Menu, settings::Id::KeyMenuLeft, settings::Id::KeyMenuLeft2, settings::Id::PadMenuLeft, settings::Id::PadMenuLeft2 },
+        { Operation::MenuRight, Context::Menu, settings::Id::KeyMenuRight, settings::Id::KeyMenuRight2, settings::Id::PadMenuRight, settings::Id::PadMenuRight2 },
+        { Operation::MenuAccept, Context::Menu, settings::Id::KeyMenuAccept, settings::Id::KeyMenuAccept2, settings::Id::PadMenuAccept, settings::Id::PadMenuAccept2 },
+        { Operation::MenuBack, Context::Menu, settings::Id::KeyMenuBack, settings::Id::KeyMenuBack2, settings::Id::PadMenuBack, settings::Id::PadMenuBack2 },
+        { Operation::MenuStart, Context::Menu, settings::Id::KeyMenuStart, settings::Id::KeyMenuStart2, settings::Id::PadMenuStart, settings::Id::PadMenuStart2 },
+        { Operation::MenuTabPrev, Context::Menu, settings::Id::KeyMenuTabPrev, settings::Id::KeyMenuTabPrev2, settings::Id::PadMenuTabPrev, settings::Id::PadMenuTabPrev2 },
+        { Operation::MenuTabNext, Context::Menu, settings::Id::KeyMenuTabNext, settings::Id::KeyMenuTabNext2, settings::Id::PadMenuTabNext, settings::Id::PadMenuTabNext2 },
+        { Operation::MenuPrevTab, Context::Menu, settings::Id::KeyMenuPrevTab, settings::Id::KeyMenuPrevTab2, settings::Id::PadMenuPrevTab, settings::Id::PadMenuPrevTab2 },
+        { Operation::MenuNextTab, Context::Menu, settings::Id::KeyMenuNextTab, settings::Id::KeyMenuNextTab2, settings::Id::PadMenuNextTab, settings::Id::PadMenuNextTab2 },
+        { Operation::MenuActionX, Context::Menu, settings::Id::KeyMenuActionX, settings::Id::KeyMenuActionX2, settings::Id::PadMenuActionX, settings::Id::PadMenuActionX2 },
+        { Operation::MenuOptionY, Context::Menu, settings::Id::KeyMenuOptionY, settings::Id::KeyMenuOptionY2, settings::Id::PadMenuOptionY, settings::Id::PadMenuOptionY2 },
+        { Operation::MenuTrax, Context::Menu, settings::Id::KeyMenuTrax, settings::Id::KeyMenuTrax2, settings::Id::PadMenuTrax, settings::Id::PadMenuTrax2 },
+        { Operation::MenuExtraRS, Context::Menu, settings::Id::KeyMenuExtraRS, settings::Id::KeyMenuExtraRS2, settings::Id::PadMenuExtraRS, settings::Id::PadMenuExtraRS2 },
+        // Garage & Showcase Car Camera
+        { Operation::CarCamUp, Context::Camera, settings::Id::KeyCarCamUp, settings::Id::KeyCarCamUp2, settings::Id::PadCarCamUp, settings::Id::PadCarCamUp2 },
+        { Operation::CarCamDown, Context::Camera, settings::Id::KeyCarCamDown, settings::Id::KeyCarCamDown2, settings::Id::PadCarCamDown, settings::Id::PadCarCamDown2 },
+        { Operation::CarCamLeft, Context::Camera, settings::Id::KeyCarCamLeft, settings::Id::KeyCarCamLeft2, settings::Id::PadCarCamLeft, settings::Id::PadCarCamLeft2 },
+        { Operation::CarCamRight, Context::Camera, settings::Id::KeyCarCamRight, settings::Id::KeyCarCamRight2, settings::Id::PadCarCamRight, settings::Id::PadCarCamRight2 },
+        // Car Showcase Zoom
+        { Operation::ShowcaseZoomIn, Context::Showcase, settings::Id::KeyShowcaseZoomIn, settings::Id::KeyShowcaseZoomIn2, settings::Id::PadShowcaseZoomIn, settings::Id::PadShowcaseZoomIn2 },
+        { Operation::ShowcaseZoomOut, Context::Showcase, settings::Id::KeyShowcaseZoomOut, settings::Id::KeyShowcaseZoomOut2, settings::Id::PadShowcaseZoomOut, settings::Id::PadShowcaseZoomOut2 },
+        // World Map
+        { Operation::MapCursorUp, Context::WorldMap, settings::Id::KeyMapCursorUp, settings::Id::KeyMapCursorUp2, settings::Id::PadMapCursorUp, settings::Id::PadMapCursorUp2 },
+        { Operation::MapCursorDown, Context::WorldMap, settings::Id::KeyMapCursorDown, settings::Id::KeyMapCursorDown2, settings::Id::PadMapCursorDown, settings::Id::PadMapCursorDown2 },
+        { Operation::MapCursorLeft, Context::WorldMap, settings::Id::KeyMapCursorLeft, settings::Id::KeyMapCursorLeft2, settings::Id::PadMapCursorLeft, settings::Id::PadMapCursorLeft2 },
+        { Operation::MapCursorRight, Context::WorldMap, settings::Id::KeyMapCursorRight, settings::Id::KeyMapCursorRight2, settings::Id::PadMapCursorRight, settings::Id::PadMapCursorRight2 },
+        { Operation::MapPrevTab, Context::WorldMap, settings::Id::KeyMapPrevTab, settings::Id::KeyMapPrevTab2, settings::Id::PadMapPrevTab, settings::Id::PadMapPrevTab2 },
+        { Operation::MapNextTab, Context::WorldMap, settings::Id::KeyMapNextTab, settings::Id::KeyMapNextTab2, settings::Id::PadMapNextTab, settings::Id::PadMapNextTab2 },
+        { Operation::MapZoomIn, Context::WorldMap, settings::Id::KeyMapZoomIn, settings::Id::KeyMapZoomIn2, settings::Id::PadMapZoomIn, settings::Id::PadMapZoomIn2 },
+        { Operation::MapZoomOut, Context::WorldMap, settings::Id::KeyMapZoomOut, settings::Id::KeyMapZoomOut2, settings::Id::PadMapZoomOut, settings::Id::PadMapZoomOut2 },
+        { Operation::MapGps, Context::WorldMap, settings::Id::KeyMapGps, settings::Id::KeyMapGps2, settings::Id::PadMapGps, settings::Id::PadMapGps2 },
+        { Operation::MapIcons, Context::WorldMap, settings::Id::KeyMapIcons, settings::Id::KeyMapIcons2, settings::Id::PadMapIcons, settings::Id::PadMapIcons2 },
+        { Operation::MapBack, Context::WorldMap, settings::Id::KeyMapBack, settings::Id::KeyMapBack2, settings::Id::PadMapBack, settings::Id::PadMapBack2 },
     };
+
+    constexpr bool ActiveInMenuScreen(Operation op, MenuScreen screen)
+    {
+        if (size_t(op) >= kOperations)
+            return false;
+        const Context ctx = kEntries[size_t(op)].context;
+        switch (screen)
+        {
+        case MenuScreen::WorldMap:
+            return ctx == Context::WorldMap;
+        case MenuScreen::Showcase:
+            return ctx == Context::Camera || ctx == Context::Showcase ||
+                   (ctx == Context::Menu && op != Operation::MenuTabPrev && op != Operation::MenuTabNext);
+        case MenuScreen::Normal:
+            return ctx == Context::Menu || ctx == Context::Camera;
+        }
+        return false;
+    }
+
+    // True when two operations can run on the same active game screen, so
+    // sharing a key or controller button between them may conflict.
+    constexpr bool OperationsConflict(Operation a, Operation b)
+    {
+        if (a == b || size_t(a) >= kOperations || size_t(b) >= kOperations)
+            return false;
+        const Context ca = kEntries[size_t(a)].context;
+        const Context cb = kEntries[size_t(b)].context;
+        if (!SameGroup(ca, cb))
+            return false;
+        auto isShopTab = [](Operation op) { return op == Operation::MenuTabPrev || op == Operation::MenuTabNext; };
+        if ((ca == Context::Showcase && isShopTab(b)) || (cb == Context::Showcase && isShopTab(a)))
+            return false;
+        return true;
+    }
 
     consteval bool EntriesInOrder()
     {
@@ -156,6 +239,21 @@ namespace game::keys
     constexpr const Entry& EntryOf(settings::Id id)
     {
         return kEntries[(size_t(id) - size_t(settings::Id::KeyAccelerate)) / 2];
+    }
+
+    constexpr bool HasPadControl(Operation op)
+    {
+        return size_t(op) < kOperations && kEntries[size_t(op)].padId != settings::Id::Count;
+    }
+
+    constexpr settings::Id PadPrimaryIdFor(Operation op)
+    {
+        return size_t(op) < kOperations ? kEntries[size_t(op)].padId : settings::Id::Count;
+    }
+
+    constexpr settings::Id PadSecondaryIdFor(Operation op)
+    {
+        return size_t(op) < kOperations ? kEntries[size_t(op)].padId2 : settings::Id::Count;
     }
 
     // Xbox 360 controller input assigned to `op` under `controlType` (1-10),
@@ -207,18 +305,31 @@ namespace game::keys
         case Operation::MenuAccept:    return PadInput::A;
         case Operation::MenuBack:      return PadInput::B;
         case Operation::MenuStart:     return PadInput::Start;
+        case Operation::MenuTabPrev:   return PadInput::LeftTrigger;
+        case Operation::MenuTabNext:   return PadInput::RightTrigger;
         case Operation::MenuPrevTab:   return PadInput::LB;
         case Operation::MenuNextTab:   return PadInput::RB;
         case Operation::MenuActionX:   return PadInput::X;
         case Operation::MenuOptionY:   return PadInput::Y;
-        case Operation::MenuZoomIn:    return PadInput::RightTrigger;
-        case Operation::MenuZoomOut:   return PadInput::LeftTrigger;
-        case Operation::MenuCamUp:     return PadInput::RightStickUp;
-        case Operation::MenuCamDown:   return PadInput::RightStickDown;
-        case Operation::MenuCamLeft:   return PadInput::RightStickLeft;
-        case Operation::MenuCamRight:  return PadInput::RightStickRight;
         case Operation::MenuTrax:      return PadInput::LeftStickClick;
         case Operation::MenuExtraRS:   return PadInput::RightStickClick;
+        case Operation::CarCamUp:      return PadInput::RightStickUp;
+        case Operation::CarCamDown:    return PadInput::RightStickDown;
+        case Operation::CarCamLeft:    return PadInput::RightStickLeft;
+        case Operation::CarCamRight:   return PadInput::RightStickRight;
+        case Operation::ShowcaseZoomIn:  return PadInput::RightTrigger;
+        case Operation::ShowcaseZoomOut: return PadInput::LeftTrigger;
+        case Operation::MapCursorUp:     return PadInput::RightStickUp;
+        case Operation::MapCursorDown:   return PadInput::RightStickDown;
+        case Operation::MapCursorLeft:   return PadInput::RightStickLeft;
+        case Operation::MapCursorRight:  return PadInput::RightStickRight;
+        case Operation::MapPrevTab:      return PadInput::DpadLeft;
+        case Operation::MapNextTab:      return PadInput::DpadRight;
+        case Operation::MapZoomIn:       return PadInput::RightTrigger;
+        case Operation::MapZoomOut:      return PadInput::LeftTrigger;
+        case Operation::MapGps:          return PadInput::A;
+        case Operation::MapIcons:        return PadInput::X;
+        case Operation::MapBack:         return PadInput::B;
         case Operation::Count:         break;
         }
         return PadInput::A;
@@ -259,7 +370,7 @@ namespace game::keys
         case CIn::Back:            return PadInput::Back;
         case CIn::Count:           break;
         }
-        return PadInput::A;
+        return PadInput::Count;
     }
 
     // Converts a hid::keymap::Control back to controller::Input (or Count if fixed-only).
@@ -291,8 +402,8 @@ namespace game::keys
         }
     }
 
-    // #27 controller::Action for an Operation, or Action::Count for non-remappable rows
-    // (Steer Left/Right, Pause, Next Song, Skip Cutscene, and Menu operations).
+    // #27 controller::Action for an Operation, or Action::Count for non-#27 rows
+    // (Steer Left/Right, Pause, Next Song, Skip Cutscene, Menus, Camera, Showcase, World Map).
     constexpr game::controller::Action ControllerActionFor(Operation op)
     {
         using A = game::controller::Action;
@@ -345,158 +456,6 @@ namespace game::keys
         return l;
     }
 
-    // Settings Id for an operation's optional secondary controller binding
-    // (`PadLookBack2` for LookBack; `Pad*2` for all other 37 operations).
-    constexpr settings::Id PadSecondaryIdFor(Operation op)
-    {
-        switch (op)
-        {
-        case Operation::Accelerate:   return settings::Id::PadGas2;
-        case Operation::Brake:        return settings::Id::PadBrake2;
-        case Operation::SteerLeft:    return settings::Id::PadSteerLeft2;
-        case Operation::SteerRight:   return settings::Id::PadSteerRight2;
-        case Operation::Ebrake:       return settings::Id::PadEbrake2;
-        case Operation::Nitrous:      return settings::Id::PadNitrous2;
-        case Operation::Speedbreaker: return settings::Id::PadSpeedbreaker2;
-        case Operation::ShiftUp:      return settings::Id::PadShiftUp2;
-        case Operation::ShiftDown:    return settings::Id::PadShiftDown2;
-        case Operation::Camera:       return settings::Id::PadCamera2;
-        case Operation::LookBack:     return settings::Id::PadLookBack2;
-        case Operation::Reset:        return settings::Id::PadReset2;
-        case Operation::Pause:        return settings::Id::PadPause2;
-        case Operation::Engage:       return settings::Id::PadEngage2;
-        case Operation::WorldMap:     return settings::Id::PadWorldMap2;
-        case Operation::Sms:          return settings::Id::PadSms2;
-        case Operation::Blacklist:    return settings::Id::PadBlacklist2;
-        case Operation::NextSong:     return settings::Id::PadNextSong2;
-        case Operation::SkipCutscene: return settings::Id::PadSkipCutscene2;
-        case Operation::MenuUp:       return settings::Id::PadMenuUp2;
-        case Operation::MenuDown:     return settings::Id::PadMenuDown2;
-        case Operation::MenuLeft:     return settings::Id::PadMenuLeft2;
-        case Operation::MenuRight:    return settings::Id::PadMenuRight2;
-        case Operation::MenuAccept:   return settings::Id::PadMenuAccept2;
-        case Operation::MenuBack:     return settings::Id::PadMenuBack2;
-        case Operation::MenuStart:    return settings::Id::PadMenuStart2;
-        case Operation::MenuPrevTab:  return settings::Id::PadMenuPrevTab2;
-        case Operation::MenuNextTab:  return settings::Id::PadMenuNextTab2;
-        case Operation::MenuActionX:  return settings::Id::PadMenuActionX2;
-        case Operation::MenuOptionY:  return settings::Id::PadMenuOptionY2;
-        case Operation::MenuZoomIn:   return settings::Id::PadMenuZoomIn2;
-        case Operation::MenuZoomOut:  return settings::Id::PadMenuZoomOut2;
-        case Operation::MenuCamUp:    return settings::Id::PadMenuCamUp2;
-        case Operation::MenuCamDown:  return settings::Id::PadMenuCamDown2;
-        case Operation::MenuCamLeft:  return settings::Id::PadMenuCamLeft2;
-        case Operation::MenuCamRight: return settings::Id::PadMenuCamRight2;
-        case Operation::MenuTrax:     return settings::Id::PadMenuTrax2;
-        case Operation::MenuExtraRS:  return settings::Id::PadMenuExtraRS2;
-        case Operation::Count:        break;
-        }
-        return settings::Id::Count;
-    }
-
-    // Settings Id for an operation's primary controller binding (#27's PadGas..PadBlacklist
-    // or non-#27 override PadSteerLeft..PadMenuExtraRS).
-    constexpr settings::Id PadPrimaryIdFor(Operation op)
-    {
-        if (const game::controller::Action act = ControllerActionFor(op); act != game::controller::Action::Count)
-            return game::controller::Info(act).id;
-        switch (op)
-        {
-        case Operation::SteerLeft:    return settings::Id::PadSteerLeft;
-        case Operation::SteerRight:   return settings::Id::PadSteerRight;
-        case Operation::Pause:        return settings::Id::PadPause;
-        case Operation::NextSong:     return settings::Id::PadNextSong;
-        case Operation::SkipCutscene: return settings::Id::PadSkipCutscene;
-        case Operation::MenuUp:       return settings::Id::PadMenuUp;
-        case Operation::MenuDown:     return settings::Id::PadMenuDown;
-        case Operation::MenuLeft:     return settings::Id::PadMenuLeft;
-        case Operation::MenuRight:    return settings::Id::PadMenuRight;
-        case Operation::MenuAccept:   return settings::Id::PadMenuAccept;
-        case Operation::MenuBack:     return settings::Id::PadMenuBack;
-        case Operation::MenuStart:    return settings::Id::PadMenuStart;
-        case Operation::MenuPrevTab:  return settings::Id::PadMenuPrevTab;
-        case Operation::MenuNextTab:  return settings::Id::PadMenuNextTab;
-        case Operation::MenuActionX:  return settings::Id::PadMenuActionX;
-        case Operation::MenuOptionY:  return settings::Id::PadMenuOptionY;
-        case Operation::MenuZoomIn:   return settings::Id::PadMenuZoomIn;
-        case Operation::MenuZoomOut:  return settings::Id::PadMenuZoomOut;
-        case Operation::MenuCamUp:    return settings::Id::PadMenuCamUp;
-        case Operation::MenuCamDown:  return settings::Id::PadMenuCamDown;
-        case Operation::MenuCamLeft:  return settings::Id::PadMenuCamLeft;
-        case Operation::MenuCamRight: return settings::Id::PadMenuCamRight;
-        case Operation::MenuTrax:     return settings::Id::PadMenuTrax;
-        case Operation::MenuExtraRS:  return settings::Id::PadMenuExtraRS;
-        default:                      return settings::Id::Count;
-        }
-    }
-
-    constexpr size_t kExtraSecondaryCount = 24;
-    constexpr size_t kExtraPrimaryCount = 24;
-
-    template <typename ReadId>
-    inline std::array<PadInput, kOperations> ReadNon27PadControls(bool secondary, ReadId&& readId)
-    {
-        std::array<PadInput, kOperations> out{};
-        out.fill(PadInput::Count);
-        for (const Entry& e : kEntries)
-        {
-            if (ControllerActionFor(e.op) != game::controller::Action::Count)
-                continue;
-            const settings::Id sid = secondary ? PadSecondaryIdFor(e.op) : PadPrimaryIdFor(e.op);
-            if (sid == settings::Id::Count)
-                continue;
-            const int v = readId(sid);
-            if (v >= 0 && size_t(v) < km::kControls)
-                out[size_t(e.op)] = PadInput(v);
-        }
-        return out;
-    }
-
-    inline std::array<PadInput, kOperations> StoredPadPrimaries()
-    {
-        return ReadNon27PadControls(false, [](settings::Id id) { return int(settings::GetStoredValue(id)); });
-    }
-
-    inline std::array<PadInput, kOperations> StoredPadSecondaries()
-    {
-        return ReadNon27PadControls(true, [](settings::Id id) { return int(settings::GetStoredValue(id)); });
-    }
-
-    inline std::array<PadInput, kOperations> EffectivePadPrimaries()
-    {
-        return ReadNon27PadControls(false, [](settings::Id id) { return settings::GetInt(id); });
-    }
-
-    inline std::array<PadInput, kOperations> EffectivePadSecondaries()
-    {
-        return ReadNon27PadControls(true, [](settings::Id id) { return settings::GetInt(id); });
-    }
-
-    inline bool HasStoredNon27Pad(bool menuMatch, bool secondary)
-    {
-        for (const Entry& e : kEntries)
-        {
-            if (ControllerActionFor(e.op) != game::controller::Action::Count)
-                continue;
-            if ((e.context == Context::Menu) != menuMatch)
-                continue;
-            const settings::Id sid = secondary ? PadSecondaryIdFor(e.op) : PadPrimaryIdFor(e.op);
-            if (sid == settings::Id::Count)
-                continue;
-            const int v = int(settings::GetStoredValue(sid));
-            if (v >= 0 && size_t(v) < km::kControls)
-                return true;
-        }
-        return false;
-    }
-
-    inline bool HasExtraDrivingPrimary()   { return HasStoredNon27Pad(false, false); }
-    inline bool HasExtraDrivingSecondary() { return HasStoredNon27Pad(false, true); }
-    inline bool HasMenuPadPrimary()        { return HasStoredNon27Pad(true, false); }
-    inline bool HasMenuPadSecondary()      { return HasStoredNon27Pad(true, true); }
-
-    // Reads normalized [0, 1] deflection/press of Xbox 360 control `in` from XInput BasePad.
-    // XInput stick Y is positive up (`key_map.h` + `input.cpp`).
     constexpr float ReadPadControl(const hid::BasePad& base, PadInput in)
     {
         if (size_t(in) >= km::kControls)
@@ -585,12 +544,15 @@ namespace game::keys
         return size_t(in) < game::controller::kInputs && IsPadControlDown(base, PadInputFromControllerInput(in));
     }
 
-    // Applies non-#27 primary controller overrides (`SteerLeft/Right`, `Pause`,
-    // `NextSong`, `SkipCutscene`, and `MenuUp..MenuExtraRS`) onto `raw` for `context`.
-    constexpr hid::BasePad ApplyPadPrimaryOverrides(const hid::BasePad& raw, int controlType, Context context,
+    // Applies non-#27 controller-editable primary overrides (`SteerLeft/Right`,
+    // `Pause`, `NextSong`, `SkipCutscene`, `Menus & Shops`, `Car Camera`) onto `raw`
+    // for operations matching `pred`. Leaves all #27 actions and keyboard-only ops alone.
+    template <typename Pred>
+    constexpr hid::BasePad ApplyPadPrimaryOverridesWhere(const hid::BasePad& raw, int controlType,
         std::span<const PadInput> primaryOverrides,
-        bool customLayoutMap = false,
-        const game::controller::Layout& hudLayout = game::controller::DefaultLayout())
+        bool customLayoutMap,
+        const game::controller::Layout& hudLayout,
+        Pred&& pred)
     {
         const int t = NormalizeControlType(controlType);
         hid::BasePad out = raw;
@@ -603,13 +565,13 @@ namespace game::keys
         };
         for (const Entry& e : kEntries)
         {
-            if (e.context != context || ControllerActionFor(e.op) != game::controller::Action::Count)
+            if (!pred(e.op, e.context) || !HasPadControl(e.op) || ControllerActionFor(e.op) != game::controller::Action::Count)
                 continue;
             const PadInput custom = overrideOf(e.op);
             const PadInput nativeIn = targetOf(e);
             if (custom == PadInput::Count || custom == nativeIn)
                 continue;
-            if (customLayoutMap && context == Context::Hud)
+            if (customLayoutMap && e.context == Context::Hud)
             {
                 const game::controller::Input cin = ControllerInputFromPadInput(nativeIn);
                 const game::controller::Action act = game::controller::ActionOn(hudLayout, cin);
@@ -620,7 +582,7 @@ namespace game::keys
         }
         for (const Entry& e : kEntries)
         {
-            if (e.context != context || ControllerActionFor(e.op) != game::controller::Action::Count)
+            if (!pred(e.op, e.context) || !HasPadControl(e.op) || ControllerActionFor(e.op) != game::controller::Action::Count)
                 continue;
             const PadInput custom = overrideOf(e.op);
             const PadInput nativeIn = targetOf(e);
@@ -631,17 +593,107 @@ namespace game::keys
         return out;
     }
 
-    inline bool HasPadPrimaryOverrides(Context context)
+    constexpr hid::BasePad ApplyPadPrimaryOverrides(const hid::BasePad& raw, int controlType, Context context,
+        std::span<const PadInput> primaryOverrides,
+        bool customLayoutMap = false,
+        const game::controller::Layout& hudLayout = game::controller::DefaultLayout())
+    {
+        return ApplyPadPrimaryOverridesWhere(raw, controlType, primaryOverrides, customLayoutMap, hudLayout,
+            [context](Operation, Context c) { return c == context; });
+    }
+
+    constexpr hid::BasePad ApplyPadPrimaryOverridesForMenu(const hid::BasePad& raw, int controlType, MenuScreen screen,
+        std::span<const PadInput> primaryOverrides,
+        bool customLayoutMap = false,
+        const game::controller::Layout& hudLayout = game::controller::DefaultLayout())
+    {
+        return ApplyPadPrimaryOverridesWhere(raw, controlType, primaryOverrides, customLayoutMap, hudLayout,
+            [screen](Operation op, Context) { return ActiveInMenuScreen(op, screen); });
+    }
+
+    inline std::array<PadInput, kOperations> EffectivePadPrimaries()
+    {
+        std::array<PadInput, kOperations> out{};
+        out.fill(PadInput::Count);
+        for (const Entry& e : kEntries)
+        {
+            if (!HasPadControl(e.op) || ControllerActionFor(e.op) != game::controller::Action::Count)
+                continue;
+            const int v = settings::GetInt(e.padId);
+            if (v >= 0 && size_t(v) < km::kControls)
+                out[size_t(e.op)] = PadInput(v);
+        }
+        return out;
+    }
+
+    template <typename Pred>
+    inline bool HasPadPrimaryMatching(bool useStored, Pred&& pred)
     {
         for (const Entry& e : kEntries)
         {
-            if (e.context != context || ControllerActionFor(e.op) != game::controller::Action::Count)
+            if (!pred(e.op, e.context) || !HasPadControl(e.op) || ControllerActionFor(e.op) != game::controller::Action::Count)
                 continue;
-            const int v = settings::GetInt(PadPrimaryIdFor(e.op));
+            const int v = useStored ? int(settings::GetStoredValue(e.padId)) : settings::GetInt(e.padId);
             if (v >= 0 && size_t(v) < km::kControls)
                 return true;
         }
         return false;
+    }
+
+    inline bool HasPadPrimaryOverrides(Context context)
+    {
+        return HasPadPrimaryMatching(false, [context](Operation, Context c) { return c == context; });
+    }
+
+    inline bool HasPadPrimaryOverridesForMenu(MenuScreen screen)
+    {
+        return HasPadPrimaryMatching(false, [screen](Operation op, Context) { return ActiveInMenuScreen(op, screen); });
+    }
+
+    template <typename Pred>
+    inline bool HasPadSecondaryMatching(bool useStored, Pred&& pred)
+    {
+        for (const Entry& e : kEntries)
+        {
+            if (!pred(e.op, e.context) || !HasPadControl(e.op) || ControllerActionFor(e.op) != game::controller::Action::Count)
+                continue;
+            const int v = useStored ? int(settings::GetStoredValue(e.padId2)) : settings::GetInt(e.padId2);
+            if (v >= 0 && size_t(v) < km::kControls)
+                return true;
+        }
+        return false;
+    }
+
+    inline bool HasExtraDrivingPrimary()
+    {
+        return HasPadPrimaryMatching(true, [](Operation, Context c) {
+            return c == Context::Driving || c == Context::Hud;
+        });
+    }
+
+    inline bool HasExtraDrivingSecondary()
+    {
+        return HasPadSecondaryMatching(true, [](Operation, Context c) {
+            return c == Context::Driving || c == Context::Hud;
+        });
+    }
+
+    inline bool HasMenuPadCustom()
+    {
+        return HasPadPrimaryMatching(true, [](Operation, Context c) { return c == Context::Menu; })
+            || HasPadSecondaryMatching(true, [](Operation, Context c) { return c == Context::Menu; });
+    }
+
+    inline bool HasCameraPadCustom()
+    {
+        return HasPadPrimaryMatching(true, [](Operation, Context c) { return c == Context::Camera || c == Context::Showcase; })
+            || HasPadSecondaryMatching(true, [](Operation, Context c) { return c == Context::Camera || c == Context::Showcase; });
+    }
+
+    inline bool HasWorldMapPadCustom()
+    {
+        return HasPadPrimaryMatching(true, [](Operation, Context c) { return c == Context::WorldMap; })
+            || HasPadSecondaryMatching(true, [](Operation, Context c) { return c == Context::WorldMap; });
     }
 
     inline hid::BasePad RemapPadBase(const hid::BasePad& raw, int controlType, Context context,
@@ -652,24 +704,43 @@ namespace game::keys
         return ApplyPadPrimaryOverrides(raw, controlType, context, overrides, customLayoutMap, hudLayout);
     }
 
-    // Resolves optional secondary Xbox 360 bindings on operations not managed
-    // directly by #27's attrib hook (Steering, Pause, Next Song, Skip Cutscene,
-    // and Menus) for `context` under `controlType`.
-    inline km::Resolved ResolvePadSecondaries(const hid::BasePad& base, int controlType, Context context)
+    inline hid::BasePad RemapPadBaseForMenu(const hid::BasePad& raw, int controlType, MenuScreen screen,
+        bool customLayoutMap = false,
+        const game::controller::Layout& hudLayout = game::controller::DefaultLayout())
+    {
+        const auto overrides = EffectivePadPrimaries();
+        return ApplyPadPrimaryOverridesForMenu(raw, controlType, screen, overrides, customLayoutMap, hudLayout);
+    }
+
+    // Resolves optional secondary Xbox 360 bindings on non-#27 controller-editable
+    // operations (`Steer`, `Pause`, `Next Song`, `Skip Cutscene`, `Menus`, `Car Camera`).
+    // (#27 actions and their secondaries live directly in controller_remap.cpp's attrib hook.)
+    template <typename Pred>
+    inline km::Resolved ResolvePadSecondariesWhere(const hid::BasePad& base, int controlType, Pred&& pred)
     {
         const int t = NormalizeControlType(controlType);
         km::Resolved r;
         for (const Entry& e : kEntries)
         {
-            if (e.context != context || ControllerActionFor(e.op) != game::controller::Action::Count)
+            if (!pred(e.op, e.context) || !HasPadControl(e.op) || ControllerActionFor(e.op) != game::controller::Action::Count)
                 continue;
-            const int v = settings::GetInt(PadSecondaryIdFor(e.op));
+            const int v = settings::GetInt(e.padId2);
             if (v >= 0 && size_t(v) < km::kControls && IsPadControlDown(base, PadInput(v)))
                 km::Apply(r, PadInputFor(e.op, t));
         }
         for (float& v : r.axis)
             v = std::clamp(v, -1.0f, 1.0f);
         return r;
+    }
+
+    inline km::Resolved ResolvePadSecondaries(const hid::BasePad& base, int controlType, Context context)
+    {
+        return ResolvePadSecondariesWhere(base, controlType, [context](Operation, Context c) { return c == context; });
+    }
+
+    inline km::Resolved ResolvePadSecondariesForMenu(const hid::BasePad& base, int controlType, MenuScreen screen)
+    {
+        return ResolvePadSecondariesWhere(base, controlType, [screen](Operation op, Context) { return ActiveInMenuScreen(op, screen); });
     }
 
     constexpr Context ContextOfKeyId(settings::Id id)
@@ -695,16 +766,14 @@ namespace game::keys
         return XboxLabelFor(EntryOf(id).op, controlType);
     }
 
-    // Resolves `pressed[op]` into an Xbox 360 pad state for `context` under
-    // `controlType` (1-10). Also supports Look Back's secondary LB binding on
-    // Control Types 1 & 6 matching the game's collection records.
-    constexpr km::Resolved Resolve(int controlType, Context context, const bool (&pressed)[kOperations])
+    template <typename Pred>
+    constexpr km::Resolved ResolveWhere(int controlType, const bool (&pressed)[kOperations], Pred&& pred)
     {
         const int t = NormalizeControlType(controlType);
         km::Resolved r;
         for (size_t i = 0; i < kOperations; i++)
         {
-            if (!pressed[i] || kEntries[i].context != context)
+            if (!pressed[i] || !pred(kEntries[i].op, kEntries[i].context))
                 continue;
             km::Apply(r, PadInputFor(kEntries[i].op, t));
         }
@@ -713,21 +782,29 @@ namespace game::keys
         return r;
     }
 
-    // Checks held keyboard scancodes against each Key setting and resolves
-    // `context` for `controlType`. `motionHeld` (raw unlatched keys) drives
-    // continuous gas/brake/steering so holding them across menu resume applies
-    // immediately while `held` keeps other operations transition-latched.
-    inline km::Resolved ResolveKeys(const hid::KeyMask& held, const hid::KeyMask& motionHeld, int controlType, Context context)
+    constexpr km::Resolved Resolve(int controlType, Context context, const bool (&pressed)[kOperations])
+    {
+        return ResolveWhere(controlType, pressed, [context](Operation, Context c) { return c == context; });
+    }
+
+    constexpr km::Resolved ResolveMenu(int controlType, MenuScreen screen, const bool (&pressed)[kOperations])
+    {
+        return ResolveWhere(controlType, pressed, [screen](Operation op, Context) { return ActiveInMenuScreen(op, screen); });
+    }
+
+    template <typename Pred>
+    inline km::Resolved ResolveKeysWhere(const hid::KeyMask& held, const hid::KeyMask& motionHeld, int controlType,
+        bool allowDrivingMotion, Pred&& pred)
     {
         const int t = NormalizeControlType(controlType);
         km::Resolved r;
-        if (held.Any() || (context == Context::Driving && motionHeld.Any()))
+        if (held.Any() || (allowDrivingMotion && motionHeld.Any()))
         {
             for (size_t i = 0; i < kOperations; i++)
             {
-                if (kEntries[i].context != context)
+                if (!pred(kEntries[i].op, kEntries[i].context))
                     continue;
-                const hid::KeyMask& mask = (context == Context::Driving && IsDrivingMotion(kEntries[i].op))
+                const hid::KeyMask& mask = (allowDrivingMotion && IsDrivingMotion(kEntries[i].op))
                     ? motionHeld : held;
                 if (!mask.Any())
                     continue;
@@ -742,8 +819,24 @@ namespace game::keys
         return r;
     }
 
+    // Checks held keyboard scancodes against each Key setting and resolves
+    // `context` for `controlType`. `motionHeld` (raw unlatched keys) drives
+    // continuous gas/brake/steering so holding them across menu resume applies
+    // immediately while `held` keeps other operations transition-latched.
+    inline km::Resolved ResolveKeys(const hid::KeyMask& held, const hid::KeyMask& motionHeld, int controlType, Context context)
+    {
+        return ResolveKeysWhere(held, motionHeld, controlType, context == Context::Driving,
+            [context](Operation, Context c) { return c == context; });
+    }
+
     inline km::Resolved ResolveKeys(const hid::KeyMask& held, int controlType, Context context)
     {
         return ResolveKeys(held, held, controlType, context);
+    }
+
+    inline km::Resolved ResolveKeysForMenu(const hid::KeyMask& held, int controlType, MenuScreen screen)
+    {
+        return ResolveKeysWhere(held, held, controlType, false,
+            [screen](Operation op, Context) { return ActiveInMenuScreen(op, screen); });
     }
 }
