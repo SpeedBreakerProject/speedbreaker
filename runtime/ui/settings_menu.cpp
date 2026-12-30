@@ -443,6 +443,26 @@ namespace ui
             return text;
         }
 
+        std::string FormatOpBindings(game::keys::Operation op, int activeType)
+        {
+            const auto& entry = game::keys::kEntries[size_t(op)];
+            const pad::Layout padLayout = pad::StoredLayout();
+            const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout());
+            std::string pad = PadCtrlLabel(EffectiveOpPadPrimaryCtrl(op, padLayout, customLayoutMap, activeType));
+            if (const hid::keymap::Control sec = StoredOpPadSecondaryCtrl(op); sec != hid::keymap::Control::Count)
+                pad += "/" + std::string(PadCtrlLabel(sec));
+            const std::string k1 = KeyLabel(settings::GetStoredValue(entry.id));
+            const std::string k2 = KeyLabel(settings::GetStoredValue(entry.id2));
+            std::string key;
+            if (k1 != kNoKey && k2 != kNoKey)
+                key = k1 + "/" + k2;
+            else if (k1 != kNoKey)
+                key = k1;
+            else if (k2 != kNoKey)
+                key = k2;
+            return key.empty() ? pad : (key + " (" + pad + ")");
+        }
+
         // A key cell is as wide as the widest name among the operation keys,
         // "Press a key" or "none"; a row has two and a gap.
         float KeyCellWidth()
@@ -1104,7 +1124,7 @@ namespace ui
             const char* padText2, ImU32 padColor2, bool padDimmed2,
             const pad::Layout& padLayout, bool padCustom, int activeType,
             float padCellWidth, float badgeColWidth, float keyColWidth, bool focus,
-            bool* outFocused = nullptr)
+            bool* outFocused = nullptr, bool disabled = false)
         {
             const float s = Scale();
             const float rowHeight = RowHeight();
@@ -1140,15 +1160,15 @@ namespace ui
                 s_describedSlotIsPad = activeSlot <= 1;
                 s_describedPadSec = s_describedSlotIsPad && activeSlot == 1;
             }
-            const float mid = RowLabel(labelPos, label);
+            const float mid = RowLabel(labelPos, label, disabled);
 
             if (focused && s_slotRow != uiId)
                 s_slotRow = uiId;
             const bool waitingKey = s_waiting == id1 || s_waiting == id2;
-            if (waitingKey && !focused)
+            if (waitingKey && (disabled || !focused))
                 EndWait();
             const bool waitingPad = s_padWaitingOp == op;
-            if (waitingPad && !focused)
+            if (waitingPad && (disabled || !focused))
             {
                 fprintf(stderr, "[settings] menu: %s: no new button (the cursor moved on)\n", settings::Info(id1).label);
                 EndPadWait();
@@ -1174,7 +1194,7 @@ namespace ui
             const float cellX[2] = { min.x, min.x + cell + gap };
             ImDrawList* draw = ImGui::GetWindowDrawList();
 
-            if (hoverMove)
+            if (!disabled && hoverMove)
             {
                 const float mx = io.MousePos.x;
                 if (mx >= padCellX[0] && mx < padCellX[0] + padCellWidth)
@@ -1192,7 +1212,7 @@ namespace ui
                 || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)
                 || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
 
-            if (waitingPad && focused)
+            if (!disabled && waitingPad && focused)
             {
                 const bool sec = s_padWaitingSecondary;
                 const bool allowLS = !hasPad27;
@@ -1246,7 +1266,7 @@ namespace ui
                     EndPadWait();
                 }
             }
-            else if (activated && byPointer)
+            else if (!disabled && activated && byPointer)
             {
                 if (waitingKey)
                     EndWait();
@@ -1265,7 +1285,7 @@ namespace ui
                         break;
                     }
             }
-            else if (activated && !byPointer && byActivateKey && s_waiting == Id::Count && !WaitingForPad())
+            else if (!disabled && activated && !byPointer && byActivateKey && s_waiting == Id::Count && !WaitingForPad())
             {
                 if (activeSlot <= 1)
                 {
@@ -1281,7 +1301,7 @@ namespace ui
                     s_refused = SDL_SCANCODE_UNKNOWN;
                 }
             }
-            else if (focused && s_waiting == Id::Count && !WaitingForPad() && !popupOpen)
+            else if (!disabled && focused && s_waiting == Id::Count && !WaitingForPad() && !popupOpen)
             {
                 if (Pressed(ImGuiKey_GamepadDpadLeft) || Pressed(ImGuiKey_GamepadLStickLeft) || Pressed(ImGuiKey_LeftArrow))
                     s_slot = std::max(minSlot, activeSlot - 1);
@@ -1365,13 +1385,15 @@ namespace ui
             {
                 const bool wait1 = waitingPad && !s_padWaitingSecondary;
                 const bool wait2 = waitingPad && s_padWaitingSecondary;
-                const bool chosen1 = focused && activeSlot == 0;
-                const bool chosen2 = focused && activeSlot == 1;
+                const bool chosen1 = !disabled && focused && activeSlot == 0;
+                const bool chosen2 = !disabled && focused && activeSlot == 1;
                 const char* disp1 = wait1 ? "Press btn" : padText1;
-                const ImU32 col1 = (padDimmed1 && !chosen1 && !wait1) ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : padColor1;
+                const ImU32 col1 = disabled ? ImGui::GetColorU32(ImGuiCol_TextDisabled)
+                    : ((padDimmed1 && !chosen1 && !wait1) ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : padColor1);
                 DrawBadge(ImVec2(padCellX[0], badgeMin.y), padCellWidth, mid, disp1, col1, true, chosen1, wait1);
                 const char* disp2 = wait2 ? "Press btn" : padText2;
-                const ImU32 col2 = (padDimmed2 && !chosen2 && !wait2) ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : padColor2;
+                const ImU32 col2 = disabled ? ImGui::GetColorU32(ImGuiCol_TextDisabled)
+                    : ((padDimmed2 && !chosen2 && !wait2) ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : padColor2);
                 DrawBadge(ImVec2(padCellX[1], badgeMin.y), padCellWidth, mid, disp2, col2, true, chosen2, wait2);
             }
             ImGui::TablePopColumnChannel();
@@ -1384,7 +1406,9 @@ namespace ui
                 const std::string text = waitingHere ? kPressAKey : KeyLabel(stored);
                 const ImVec2 size = ImGui::CalcTextSize(text.c_str());
                 ImU32 color;
-                if (waitingHere)
+                if (disabled)
+                    color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+                else if (waitingHere)
                 {
                     PushAccentText();
                     color = ImGui::GetColorU32(ImGuiCol_Text);
@@ -1396,7 +1420,7 @@ namespace ui
                     color = ImGui::GetColorU32(stored == double(settings::keynames::kNone) ? ImGuiCol_TextDisabled : ImGuiCol_Text);
                 const ImVec2 at(cellX[i] + (cell - size.x) * 0.5f, CentredTextTop(mid));
                 draw->AddText(at, color, text.c_str());
-                if (chosen)
+                if (!disabled && chosen)
                     draw->AddLine(ImVec2(at.x, at.y + size.y + 2.0f * s), ImVec2(at.x + size.x, at.y + size.y + 2.0f * s), color, 1.0f * s);
             }
             ImGui::PopID();
@@ -1833,6 +1857,18 @@ namespace ui
                 DrawKeyHints({ { "Start", "Cancel" }, { "Esc", "Cancel" } });
                 return;
             }
+            if (s_describedOp == game::keys::Operation::NextSong && !settings::GetBool(Id::InGameTraxSkip))
+            {
+                const int activeType = game::controller::DetectedControlType();
+                ImGui::TextWrapped("%s", settings::Info(Id::KeyNextSong).description);
+                PushAccentText();
+                ImGui::TextWrapped("Disabled: turn on \"%s\" in Settings > Fixes to enable and edit this.",
+                    settings::Info(Id::InGameTraxSkip).label);
+                PopAccentText();
+                ImGui::TextDisabled("Original game ignores HUD Next Song (%s) while driving.",
+                    PadCtrlLabel(game::keys::PadInputFor(game::keys::Operation::NextSong, activeType)));
+                return;
+            }
             if (s_describedSlotIsPad && s_describedOp != game::keys::Operation::Count)
             {
                 const game::keys::Operation op = s_describedOp;
@@ -2120,8 +2156,13 @@ namespace ui
             }
             else if (o.id == Id::InGameTraxSkip)
             {
+                const int activeType = game::controller::DetectedControlType();
                 ImGui::TextDisabled("Current: %s", settings::GetBool(o.id) ? "Allow skip." : "Original behavior.");
                 RowDescription(o);
+                ImGui::TextDisabled("Active — Race skip: %s  |  Standings: %s  |  Next Song: %s",
+                    FormatOpBindings(game::keys::Operation::Engage, activeType).c_str(),
+                    FormatOpBindings(game::keys::Operation::Blacklist, activeType).c_str(),
+                    FormatOpBindings(game::keys::Operation::NextSong, activeType).c_str());
             }
             else if (o.id == Id::PercentComplete1Lap)
             {
@@ -2422,11 +2463,14 @@ namespace ui
                                         }
                                     }
 
+                                    const bool rowDisabled = e.op == game::keys::Operation::NextSong
+                                        && !settings::GetBool(Id::InGameTraxSkip);
                                     ControlsRow(settings::Info(e.id).label, e.id, e.id2, e.op, padAction,
                                         padText1, color1, false, padText2, color2, dimmed2,
                                         padLayout, customLayoutMap, activeType,
                                         padCellWidth, badgeColWidth, valueWidth, focusFirst,
-                                        e.op == game::keys::Operation::Accelerate ? &firstRowFocused : nullptr);
+                                        e.op == game::keys::Operation::Accelerate ? &firstRowFocused : nullptr,
+                                        rowDisabled);
                                     focusFirst = false;
                                 }
                             ControlsHeading("Menus", menuCustom ? "Custom" : nullptr,
@@ -2563,8 +2607,11 @@ namespace ui
                         : ui::controls::Row::Controller;
                 return ui::controls::Row::Keyboard;
             };
-            const char* legend = s_category == Category::Controls ? ui::controls::Legend(controlsLegendRow())
-                                                                 : "D-pad: choose, change   Q E / LB RB: page   B: close";
+            const bool controlsRowLocked = s_describedOp == game::keys::Operation::NextSong
+                && !settings::GetBool(Id::InGameTraxSkip);
+            const char* legend = s_category == Category::Controls
+                ? (controlsRowLocked ? "Q E / LB RB: page   B: close" : ui::controls::Legend(controlsLegendRow()))
+                : "D-pad: choose, change   Q E / LB RB: page   B: close";
             for (const char* shorter : { "Q E / LB RB: page   B: close", "B: close" })
                 if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(legend).x > ImGui::GetWindowContentRegionMax().x)
                     legend = shorter;

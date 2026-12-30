@@ -825,7 +825,7 @@ namespace settings
               .env = "NFSMW_FIX_INTRO_VIDEOS", .defaultValue = double(int32_t(IntroVideos::Original)), .entries = kIntroVideosEntries },
             { .id = Id::InGameTraxSkip, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
               .table = "fixes", .key = "in_game_trax_skip", .label = "Skip EA Trax™ In-Game",
-              .description = "The game lets you skip a song only in the menus. On: in a race, D-pad Up skips to the next song, and the race standings move from D-pad Up to D-pad Down. Free roam is unchanged.",
+              .description = "The original game skips only in menus. On: in a race, Enter Shop / Engage Event skips songs and Blacklist shows standings; Driving & HUD > Next Song skips in free roam and races (free roam Engage / Blacklist stays unchanged).",
               .env = "NFSMW_FIX_TRAX_SKIP", .defaultValue = 0 },
             { .id = Id::PercentComplete1Lap, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
               .table = "fixes", .key = "percent_complete_1_lap_races", .label = "Percent Complete in 1-Lap Races",

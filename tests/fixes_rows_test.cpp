@@ -227,33 +227,41 @@ namespace
     {
         using rules::TraxSkip;
         constexpr uint32_t up = rules::kActionEngage, down = rules::kActionPadDown, none = rules::kActionNone;
-        constexpr uint32_t others[] = { 0x01, 0x2F, 0x31, 0x33 };  // other actions (0x33: the HUD's next song)
+        constexpr uint32_t others[] = { 0x01, 0x2F, 0x31 };  // other HUD actions (not 0x33 Next Song)
 
         // Off: every action as it was, anywhere.
         for (bool race : { false, true })
             for (bool pursuit : { false, true })
-                for (uint32_t a : { up, down, others[0], others[1], others[2], others[3] })
+                for (uint32_t a : { up, down, 0x33u, others[0], others[1], others[2] })
                 {
                     const rules::TraxChoice c = TraxSkip(false, a, race, pursuit);
                     CHECK(c.action == a && !c.nextSong, "off: action %02X as it was (race %d, pursuit %d)", a, race, pursuit);
                 }
-        // On, free roam (pursuit or not): the original's D-pad.
+        // On, free roam (pursuit or not): the original's D-pad; Next Song (0x33) skips.
         for (bool pursuit : { false, true })
+        {
             for (uint32_t a : { up, down })
             {
                 const rules::TraxChoice c = TraxSkip(true, a, false, pursuit);
                 CHECK(c.action == a && !c.nextSong, "free roam: action %02X as it was (pursuit %d)", a, pursuit);
             }
-        // On, in a race: Up = the next song and nothing else, Down = Up's standings.
+            const rules::TraxChoice ns = TraxSkip(true, rules::kActionNextSong, false, pursuit);
+            CHECK(ns.action == none && ns.nextSong, "free roam, Next Song (0x33): next song (pursuit %d)", pursuit);
+        }
+        // On, in a race: Up = the next song and nothing else, Down = Up's standings, 0x33 = next song.
         rules::TraxChoice c = TraxSkip(true, up, true, false);
         CHECK(c.action == none && c.nextSong, "race, D-pad Up: the next song, no standings");
         c = TraxSkip(true, down, true, false);
         CHECK(c.action == up && !c.nextSong, "race, D-pad Down: the standings");
-        // In a race during a pursuit: no song (the game blocks Engage there), standings on Down.
+        c = TraxSkip(true, rules::kActionNextSong, true, false);
+        CHECK(c.action == none && c.nextSong, "race, Next Song (0x33): the next song");
+        // In a race during a pursuit: no D-pad Up song (the game blocks Engage there), standings on Down, 0x33 skips.
         c = TraxSkip(true, up, true, true);
         CHECK(c.action == none && !c.nextSong, "race in a pursuit, D-pad Up: nothing");
         c = TraxSkip(true, down, true, true);
         CHECK(c.action == up && !c.nextSong, "race in a pursuit, D-pad Down: the standings");
+        c = TraxSkip(true, rules::kActionNextSong, true, true);
+        CHECK(c.action == none && c.nextSong, "race in a pursuit, Next Song (0x33): next song");
         // Every other action, on, in a race: untouched.
         for (uint32_t a : others)
         {
@@ -272,8 +280,10 @@ namespace
         CHECK(o.apply == settings::Apply::Live && !o.hidden, "live, shown");
         CHECK(o.env && std::string_view(o.env) == "NFSMW_FIX_TRAX_SKIP", "NFSMW_FIX_TRAX_SKIP (the PR's)");
         CHECK(settings::DefaultValue(Id::InGameTraxSkip) == 0, "off by default");
-        CHECK(Contains(o.description, "standings move from D-pad Up to D-pad Down"), "says the standings move: %s", o.description);
-        CHECK(Contains(o.description, "Free roam is unchanged"), "says free roam stays: %s", o.description);
+        CHECK(Contains(o.description, "Enter Shop / Engage Event") && Contains(o.description, "Blacklist"),
+            "says the race song/standings operations: %s", o.description);
+        CHECK(Contains(o.description, "Next Song") && Contains(o.description, "free roam Engage / Blacklist stays unchanged"),
+            "says free roam Next Song & Engage/Blacklist: %s", o.description);
         CHECK(!Contains(o.description, "Modern") && !Contains(o.description, "RB"), "no Modern Gamepad Layouts left: %s", o.description);
     }
 
