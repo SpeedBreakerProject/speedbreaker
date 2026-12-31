@@ -9,4 +9,5 @@ namespace game::controller
 {
     int DetectedControlType();
     bool ProfileControlTypeSeen();
+    bool InMenu();
 }
