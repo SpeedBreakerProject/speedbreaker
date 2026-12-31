@@ -822,8 +822,8 @@ pull requests are handled.
   [Settings](#settings).
 - **Android (beta):** tested on one phone, a Pixel 7 Pro; other graphics chips may show problems we
   haven't seen. On a POCO F8 Pro
-  ([#150](https://github.com/SpeedBreakerProject/speedbreaker/issues/150)), a player reports that
-  the game closes just before the main menu; we're looking for the cause. On a Moto g55
+  ([#150](https://github.com/SpeedBreakerProject/speedbreaker/issues/150)), v0.2.9 closed just
+  before the main menu; v0.2.10 runs at a stable 60 fps there, its player reports. On a Moto g55
   ([#154](https://github.com/SpeedBreakerProject/speedbreaker/issues/154)) and a Pixel 10
   ([#151](https://github.com/SpeedBreakerProject/speedbreaker/issues/151)), v0.2.9 closes at the
   start. v0.2.10 has workarounds for what stops it on the Moto g55, but it hasn't been tried on
