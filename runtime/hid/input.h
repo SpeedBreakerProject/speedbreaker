@@ -110,6 +110,18 @@ namespace hid
     bool TestVibration();
     // Main thread: its pulse is under way (the row reads "Rumbling...").
     bool TestingVibration();
+    struct TouchInput
+    {
+        uint16_t buttons = 0;
+        float lt = 0.0f;
+        float rt = 0.0f;
+        float lx = 0.0f;
+        bool active = false;
+    };
+
+    // Main thread: current on-screen touch control state (ui/touch_overlay.cpp).
+    void SetTouchInput(const TouchInput& touch);
+
     // The calling thread's last read of player 1's state (XamInputGetState,
     // user 0): physical gamepad / wheel / script state plus held keyboard
     // scancodes (hid/input_sources.h; game/controller_remap.cpp).
