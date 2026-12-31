@@ -196,6 +196,7 @@ namespace settings
         FixCopSpoilerDamage,
         FixPursuitCrashes,
         FixSpeedCameraSigns,
+        FixBusDepotGlass,
         IntroVideos,
         InGameTraxSkip,
         PercentComplete1Lap,

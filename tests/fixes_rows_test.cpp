@@ -328,6 +328,20 @@ namespace
         CHECK(settings::Load(AbsentFile()) && settings::GetBool(Id::FixSpeedCameraSigns), "a later load: as at the launch");
     }
 
+    void TestBusDepotGlassRow()
+    {
+        const settings::Option& o = settings::Info(Id::FixBusDepotGlass);
+        CHECK(o.id == Id::FixBusDepotGlass, "the row's id");
+        CHECK(std::string_view(o.table) == "fixes" && std::string_view(o.key) == "fix_bus_depot_glass", "[%s] %s", o.table, o.key);
+        CHECK(o.category == settings::Category::Fixes && o.type == settings::Type::Bool, "a Fixes on/off row");
+        CHECK(o.apply == settings::Apply::Live && !o.hidden, "live fix in Settings > Fixes, shown");
+        CHECK(settings::DefaultValue(Id::FixBusDepotGlass) == 0, "off by default");
+        ClearEnv();
+        SetEnv("NFSMW_FIX_BUS_DEPOT_GLASS", "1");
+        CHECK(settings::Load(AbsentFile()) && settings::GetBool(Id::FixBusDepotGlass), "env enables FixBusDepotGlass");
+        ClearEnv();
+    }
+
     // Unlock All Content: a developer variable only (no row, no key, nothing
     // saved); the rows decided out stay out.
     void TestUnlockAndTheRowsOut()
@@ -350,13 +364,14 @@ namespace
             for (std::string_view key : out)
                 CHECK(std::string_view(o.key) != key, "%s: decided out", o.key);
         }
-        CHECK(fixesRows == 16, "the Fixes page: 16 rows (12 + the three back + the camera signs), %d", fixesRows);
+        CHECK(fixesRows == 17, "the Fixes page: 17 rows (12 + the three back + camera signs + bus depot glass), %d", fixesRows);
     }
 }
 
 int main()
 {
     TestSignRow();  // first: it needs the process's first Load
+    TestBusDepotGlassRow();
     TestTwoClocks();
     TestMirrorRule();
     TestMirrorRow();

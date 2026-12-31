@@ -645,6 +645,7 @@ namespace
         settings::Id::FixLeaderboardRefresh, settings::Id::InGameTraxSkip,
         settings::Id::PercentComplete1Lap, settings::Id::MirrorInChaseCams,
         settings::Id::TipsOnLoadscreens, settings::Id::Subtitles,
+        settings::Id::FixBusDepotGlass,
     };
 
     const char* StateText(settings::Id id)

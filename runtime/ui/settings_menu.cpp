@@ -2129,7 +2129,7 @@ namespace ui
                 RowDescription(o);
             }
             else if (o.id == Id::FixBustedScenes || o.id == Id::FixLeaderboardRefresh
-                || o.id == Id::FixPursuitCrashes || o.id == Id::FixStuckWeather)
+                || o.id == Id::FixPursuitCrashes || o.id == Id::FixStuckWeather || o.id == Id::FixBusDepotGlass)
             {
                 ImGui::TextDisabled("Current: %s", settings::GetBool(o.id) ? "Bugfix." : "Original behavior.");
                 RowDescription(o);
