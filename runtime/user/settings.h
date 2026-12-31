@@ -51,6 +51,8 @@ namespace settings
         Brightness,    // the game's picture (video/display_tone.h)
         DisplayGamma,  // the 360's display gamma ramp (video/display_gamma.h)
         CoolerColors,  // cooler color balance with less yellow (video/display_tone.h)
+        YellowFilter,  // game picture yellow/atmosphere filter strength (%) (video/post_grade.h)
+        Saturation,    // game picture color saturation (%) (video/post_grade.h)
         Hdr,           // extended dynamic range output (macOS; video/hdr_output.h)
         HdrFormat,     // how HDR is encoded: Auto, Extended Linear, HDR10 (PQ)
         HdrStrength,   // brightest highlight over SDR white: 2x, 3x, or 4x

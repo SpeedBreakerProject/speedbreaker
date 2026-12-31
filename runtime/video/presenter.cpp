@@ -34,6 +34,7 @@
 #include "steam_device.h"
 #include "display_tone.h"
 #include "hdr_output.h"
+#include "post_grade.h"
 #include "fsr1.h"
 #include "upscale.h"
 #include "ui_mask_use.h"
@@ -2837,6 +2838,126 @@ void main()
             vkCreateImageView(s_device, &vci, nullptr, &s_post.aaView);
             s_post.aaWidth = width;
             s_post.aaHeight = height;
+        }
+
+        // Whole-picture Yellow Filter and Color Saturation pass (video/post_grade.h):
+        // runs once per frame over the game's resolved framebuffer (3D world, mirror,
+        // HUD, menus, and movies) before AA, scaling, tone, and HDR composition.
+        struct PostGradeState
+        {
+            bool tried = false, ready = false;
+            VkDescriptorSetLayout set = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            VkImage image = VK_NULL_HANDLE;
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+            uint32_t width = 0, height = 0;
+        } s_postGrade;
+
+        bool EnsurePostGrade()
+        {
+            if (s_postGrade.tried)
+                return s_postGrade.ready;
+            s_postGrade.tried = true;
+            VkDescriptorSetLayoutBinding bindings[2] = {
+                { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+                { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+            };
+            VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+            dslci.flags = gpu::pushsets::LayoutFlags();
+            dslci.bindingCount = 2;
+            dslci.pBindings = bindings;
+            VkPushConstantRange range{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 };
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = 1;
+            plci.pSetLayouts = &s_postGrade.set;
+            plci.pushConstantRangeCount = 1;
+            plci.pPushConstantRanges = &range;
+            if (!Check(vkCreateDescriptorSetLayout(s_device, &dslci, nullptr, &s_postGrade.set), "post-grade set layout") ||
+                !Check(gpu::pushsets::CreatePipelineLayout(s_device, &plci, nullptr, &s_postGrade.layout), "post-grade pipeline layout"))
+                return false;
+            VkShaderModule cs = PostModule(video::post_grade::kComputeGlsl, 2);
+            if (!cs)
+                return false;
+            VkComputePipelineCreateInfo cpci{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+            cpci.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cs, "main", nullptr };
+            cpci.layout = s_postGrade.layout;
+            const bool made = Check(vkCreateComputePipelines(s_device, VK_NULL_HANDLE, 1, &cpci, nullptr, &s_postGrade.pipeline), "post-grade pipeline");
+            vkDestroyShaderModule(s_device, cs, nullptr);
+            s_postGrade.ready = made;
+            return s_postGrade.ready;
+        }
+
+        void EnsurePostGradeImage(uint32_t width, uint32_t height)
+        {
+            if (s_postGrade.image && s_postGrade.width == width && s_postGrade.height == height)
+                return;
+            WaitIdle();
+            if (s_postGrade.image)
+            {
+                vkDestroyImageView(s_device, s_postGrade.view, nullptr);
+                vkDestroyImage(s_device, s_postGrade.image, nullptr);
+                vkFreeMemory(s_device, s_postGrade.memory, nullptr);
+            }
+            VkImageCreateInfo ii{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ii.imageType = VK_IMAGE_TYPE_2D;
+            ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ii.extent = { width, height, 1 };
+            ii.mipLevels = 1;
+            ii.arrayLayers = 1;
+            ii.samples = VK_SAMPLE_COUNT_1_BIT;
+            ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            vkCreateImage(s_device, &ii, nullptr, &s_postGrade.image);
+            VkMemoryRequirements req;
+            vkGetImageMemoryRequirements(s_device, s_postGrade.image, &req);
+            VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            ai.allocationSize = req.size;
+            ai.memoryTypeIndex = FindMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            vkAllocateMemory(s_device, &ai, nullptr, &s_postGrade.memory);
+            vkBindImageMemory(s_device, s_postGrade.image, s_postGrade.memory, 0);
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = s_postGrade.image;
+            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCreateImageView(s_device, &vci, nullptr, &s_postGrade.view);
+            s_postGrade.width = width;
+            s_postGrade.height = height;
+        }
+
+        VkImageView ApplyPostGrade(VkCommandBuffer cmd, VkImageView sourceView, uint32_t width, uint32_t height)
+        {
+            const video::post_grade::LiveParams p = video::post_grade::MakeLiveParams(
+                settings::GetInt(settings::Id::Saturation),
+                settings::GetInt(settings::Id::YellowFilter));
+            if (!video::post_grade::NeedsPass(p) || !EnsurePostGrade())
+                return VK_NULL_HANDLE;
+            EnsurePostGradeImage(width, height);
+            Barrier(cmd, s_postGrade.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            VkDescriptorImageInfo in{ s_post.sampler, sourceView, VK_IMAGE_LAYOUT_GENERAL };
+            VkDescriptorImageInfo out{ VK_NULL_HANDLE, s_postGrade.view, VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet writes[2] = {
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr },
+                { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &out, nullptr, nullptr },
+            };
+            struct
+            {
+                int32_t width, height;
+                float saturation, yellowFilter;
+            } pc = { int32_t(width), int32_t(height), p.saturation, p.yellowFilter };
+            static_assert(sizeof(pc) == 16);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_postGrade.pipeline);
+            s_post.pushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s_postGrade.layout, 0, 2, writes);
+            vkCmdPushConstants(cmd, s_postGrade.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
+            Barrier(cmd, s_postGrade.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            return s_postGrade.view;
         }
 
 #ifdef __ANDROID__
@@ -6652,6 +6773,7 @@ void main()
             // Draw into the swapchain image: the scaled game frame (if any),
             // then the UI over it.
             waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            VkImageView gameSource = VK_NULL_HANDLE;
             VkImageView scaleInput = VK_NULL_HANDLE;
             if (post)
             {
@@ -6672,7 +6794,10 @@ void main()
                 vci.format = gpuImage ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;  // the renderer's front image / s_source
                 vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
                 vkCreateImageView(s_device, &vci, nullptr, &f.sourceView);
-                scaleInput = f.sourceView;
+                gameSource = f.sourceView;
+                if (const VkImageView graded = ApplyPostGrade(cmd, f.sourceView, w, h))
+                    gameSource = graded;
+                scaleInput = gameSource;
                 if (s_timestamps)
                 {
                     // From when the work before it is done (the renderer's frame).
@@ -6705,7 +6830,7 @@ void main()
                     const VkRect2D aaSc{ { 0, 0 }, { w, h } };
                     vkCmdSetViewport(cmd, 0, 1, &aaVp);
                     vkCmdSetScissor(cmd, 0, 1, &aaSc);
-                    VkDescriptorImageInfo in{ s_post.sampler, f.sourceView, VK_IMAGE_LAYOUT_GENERAL };
+                    VkDescriptorImageInfo in{ s_post.sampler, gameSource, VK_IMAGE_LAYOUT_GENERAL };
                     VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1,
                         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr };
                     struct
@@ -6724,7 +6849,7 @@ void main()
                         VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | (s_aaFragVerify.on ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0));
                     if (s_aaFragVerify.on)
-                        AaFragVerify(cmd, f.sourceView, w, h, band, bandOn);
+                        AaFragVerify(cmd, gameSource, w, h, band, bandOn);
                     scaleInput = s_aaFrag.view;
                 }
                 else
@@ -6734,7 +6859,7 @@ void main()
                     EnsureAaImage(w, h);
                     Barrier(cmd, s_post.aaImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
                         VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-                    VkDescriptorImageInfo in{ s_post.sampler, f.sourceView, VK_IMAGE_LAYOUT_GENERAL };
+                    VkDescriptorImageInfo in{ s_post.sampler, gameSource, VK_IMAGE_LAYOUT_GENERAL };
                     VkDescriptorImageInfo out{ VK_NULL_HANDLE, s_post.aaView, VK_IMAGE_LAYOUT_GENERAL };
                     VkWriteDescriptorSet writes[2] = {
                         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in, nullptr, nullptr },
@@ -6822,7 +6947,7 @@ void main()
             {
                 DrawPicture(cmd, pass, rcas, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, passSharpen);
                 if (UiPassApplies(s_frameUiMask, pass, bandOn, w, h, dw, dh))
-                    DrawUiPass(cmd, tone, f.sourceView, s_frameUiMask, w, h, dx, dy, dw, dh, band, bandOn);
+                    DrawUiPass(cmd, tone, gameSource, s_frameUiMask, w, h, dx, dy, dw, dh, band, bandOn);
                 if (!captures.empty() && pictureRect.extent.width)
                 {
                     // The game's picture alone: pause the pass, copy it out,
@@ -6877,7 +7002,7 @@ void main()
                     s_drawLandscape = true;
                     DrawPicture(cmd, pass, rcas, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, passSharpen);
                     if (UiPassApplies(s_frameUiMask, pass, bandOn, w, h, dw, dh))
-                        DrawUiPass(cmd, tone, f.sourceView, s_frameUiMask, w, h, dx, dy, dw, dh, band, bandOn);
+                        DrawUiPass(cmd, tone, gameSource, s_frameUiMask, w, h, dx, dy, dw, dh, band, bandOn);
                     s_drawLandscape = false;
                     s_context.cmdEndRendering(cmd);
                     rotVerifyFlat = RecordRegionCapture(cmd, s_rotVerify.image, TargetFormat(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -7057,7 +7182,7 @@ void main()
                 Barrier(cmd, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
             if (captureIndex >= 0 && scaleInput)
-                compareShots = RecordCompare(cmd, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, f.sourceView);
+                compareShots = RecordCompare(cmd, tone, scaleInput, w, h, band, bandOn, dx, dy, dw, dh, gameSource);
             if (post && !gpuImage)
                 Barrier(cmd, s_source, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);

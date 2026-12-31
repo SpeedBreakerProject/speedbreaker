@@ -2095,6 +2095,8 @@ namespace ui
                 ImGui::TextDisabled("This screen shows 60 pictures a second: nothing to add here.");
             else if (o.id == Id::Hdr || o.id == Id::HdrFormat || o.id == Id::HdrStrength || o.id == Id::HdrPaperWhite)
                 ImGui::TextDisabled("In use: %s.", video::HdrStatus());
+            else if (o.id == Id::YellowFilter || o.id == Id::Saturation)
+                ImGui::TextDisabled("Applies live over the whole game picture (menus, HUD, mirror, and movies too; 100%% is original).");
             // What this output is, so a 7.1 owner can tell it applies.
             else if (o.id == Id::Speakers71)
             {

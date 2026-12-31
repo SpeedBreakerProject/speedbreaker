@@ -1,7 +1,9 @@
 // SpeedBreaker tests. GPL-3.0-or-later (see COPYING).
 #include <gpu/shader_translator.h>
 #include <gpu/motion_blur_spread.h>
+#include <video/post_grade.h>
 #include <gpu/skeletal_shader.h>
+#include <cstring>
 #include <cassert>
 
 int main()
@@ -73,4 +75,26 @@ int main()
     assert(skeletalPixel.find("if (!(sbPreviousClip.w > 1e-6))") != std::string::npos);
     assert(skeletalPixel.find("o_c3 = vec4(clamp(sbVelocity, vec2(-16.0), vec2(16.0)), 0.0, 0.0);") != std::string::npos);
     assert(skeletal_shader::Pixel("void main() {}", 16).empty());
+
+    // Live whole-picture Yellow Filter and Color Saturation grading (video/post_grade.h).
+    {
+        using namespace video::post_grade;
+        const LiveParams defParams = MakeLiveParams(100, 100);
+        assert(defParams.saturation == 1.0f && defParams.yellowFilter == 1.0f);
+        assert(!NeedsPass(defParams));
+
+        const LiveParams clamped = MakeLiveParams(-20, 260);
+        assert(clamped.saturation == 0.0f && clamped.yellowFilter == 2.0f);
+        assert(NeedsPass(clamped));
+        assert(defParams != clamped);
+        assert(NeedsPass(MakeLiveParams(100, 95)));
+        assert(NeedsPass(MakeLiveParams(105, 100)));
+
+        const std::string cs(kComputeGlsl);
+        assert(cs.find("rgba8") != std::string::npos);
+        assert(cs.find("texelFetch(src, pix, 0)") != std::string::npos);
+        assert(cs.find("float sbSat = p.saturation;") != std::string::npos);
+        assert(cs.find("float sbYellow = p.yellowFilter;") != std::string::npos);
+        assert(cs.find("imageStore(dst, pix, vec4(sbRgb, texel.a));") != std::string::npos);
+    }
 }

@@ -189,7 +189,7 @@ int main(int argc, char** argv)
     {
         const std::vector<std::string> video = {
             "fullscreen", "vsync", "frame_rate", "smooth_motion", "present_scale", "anti_aliasing", "scaling", "aspect_ratio",
-            "brightness", "xbox_display_gamma", "cooler_colors", "hdr", "hdr_format", "hdr_strength", "hdr_paper_white",
+            "brightness", "xbox_display_gamma", "cooler_colors", "yellow_filter", "saturation", "hdr", "hdr_format", "hdr_strength", "hdr_paper_white",
             "sharpening", "anisotropic_filtering", "mipmaps", "internal_resolution", "shadow_resolution", "shadow_edges",
             "sharper_ui", "movie_upscaling", "motion_blur", "motion_blur_shutter", "window_width", "window_height", "shadow_resolution_version",
         };
