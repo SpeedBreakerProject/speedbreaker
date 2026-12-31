@@ -161,6 +161,13 @@ namespace ui
     // Back and Start are its (Back to assign, Start to cancel), not the menu chord.
     bool SettingsMenuWaitsForPad();
     void DrawPerfOverlay();
+    // On-screen touch controls (ui/touch_overlay.cpp, Android and iOS).
+    bool TouchControlsActive();
+    void ClearTouchControls();
+    void ShutdownTouchControls();
+    void SyncTouchDisplaySize(float width, float height);
+    bool ProcessTouchFinger(const SDL_TouchFingerEvent& finger);
+    void DrawTouchControls();
     // The achievement notification (achievement_toast.cpp): one is showing
     // or waiting its turn; drawn on top of everything, each frame.
     bool AchievementToastActive();
