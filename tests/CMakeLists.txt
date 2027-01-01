@@ -879,6 +879,8 @@ endif()
 # outside its function, and the tables a borrowed bounds check broke (the
 # Performance Tuning labels, GitHub issue #8) as the guest dispatches them.
 sb_test(switch_tables_test ARGS ${ROOT}/config/switch_tables.toml ${ROOT}/config/nfsmw.toml)
+# On-screen touch controls geometry, hit-testing, and multi-touch state (hid/touch_controls.h, header only).
+sb_test(touch_controls_test)
 # The write watch around CPU write faults, on physical memory mapped as the
 # runtime maps it (three windows of one shared object), with kCpSync off and on
 # (the "park storm": a store waiting for submitted work wakes the parked

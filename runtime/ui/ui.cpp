@@ -818,6 +818,7 @@ namespace ui
         ImGui::DestroyContext();
         s_ready = false;
         s_rendererReady = false;
+        ShutdownTouchControls();
         s_modal = nullptr;
         s_modalGivesWay = nullptr;
         s_heldPress.clear();
@@ -926,6 +927,8 @@ namespace ui
         case SDL_EVENT_FINGER_MOTION:
         case SDL_EVENT_FINGER_UP:
         case SDL_EVENT_FINGER_CANCELED:
+            if (ProcessTouchFinger(e.tfinger))
+                return;
             if (TrackFinger(e.tfinger) && SettingsMayToggle())
             {
                 fprintf(stderr, "[ui] three-finger tap\n");
@@ -945,10 +948,16 @@ namespace ui
             if (forward && !s_modal && HoldTouchMouse(e))
                 return;
             break;
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        case SDL_EVENT_DID_ENTER_BACKGROUND:
+            ClearTouchControls();
+            break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
         case SDL_EVENT_WINDOW_FOCUS_LOST:
         case SDL_EVENT_WINDOW_MOUSE_ENTER:
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+                ClearTouchControls();
             forward = true;
             break;
         default:
@@ -1189,6 +1198,8 @@ namespace ui
             return false;
         if (s_settingsOpen || s_modal)
             return true;
+        if (TouchControlsActive())
+            return true;
         if (AchievementToastActive())
             return true;
         std::lock_guard lock(s_toastMutex);
@@ -1223,7 +1234,8 @@ namespace ui
         }
         bool toast = !toastText.empty();
         const bool achievement = AchievementToastActive();
-        if (!s_modal && !s_settingsOpen && !perf && !toast && !achievement)
+        const bool touch = TouchControlsActive();
+        if (!s_modal && !s_settingsOpen && !perf && !toast && !achievement && !touch)
             return false;
         ImGui_ImplVulkan_NewFrame();
         FollowPlayerOne();
@@ -1287,8 +1299,13 @@ namespace ui
         {
             if (s_settingsOpen)
                 DrawSettings();
-            else if (perf)
-                DrawPerfOverlay();
+            else
+            {
+                if (touch)
+                    DrawTouchControls();
+                if (perf)
+                    DrawPerfOverlay();
+            }
         }
         if (toast)
             DrawToast(toastText);
@@ -1354,6 +1371,7 @@ namespace ui
     {
         if (draw && !s_modal && s_ready)
         {
+            ClearTouchControls();
             ImGui::GetIO().ClearInputKeys();
             ImGui::GetIO().ClearInputMouse();
         }
@@ -1379,6 +1397,7 @@ namespace ui
         if (!s_ready || s_settingsOpen)
             return;
         s_settingsOpen = true;
+        ClearTouchControls();
         ResetSettingsMenu();
         // Keys released while the UI wasn't listening would still read as held.
         ImGui::GetIO().ClearInputKeys();

@@ -96,6 +96,22 @@ namespace settings
             { 75, "75", "75%" },
         };
 
+        constexpr EnumEntry kTouchControlsEntries[] = {
+            { int32_t(TouchControlsMode::Auto), "auto", "Auto" },
+            { int32_t(TouchControlsMode::On), "on", "On" },
+            { int32_t(TouchControlsMode::Off), "off", "Off" },
+        };
+
+        constexpr EnumEntry kTouchLayoutEntries[] = {
+            { int32_t(TouchLayoutMode::Buttons), "buttons", "Buttons" },
+            { int32_t(TouchLayoutMode::Tilt), "tilt", "Tilt" },
+        };
+
+        constexpr EnumEntry kTouchMenuEntries[] = {
+            { int32_t(TouchMenuMode::Auto), "auto", "Auto" },
+            { int32_t(TouchMenuMode::Always), "always", "Always" },
+        };
+
         // An iOS app always has the whole screen (video::FullscreenLocked):
         // the Fullscreen row would change nothing there.
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -113,6 +129,11 @@ namespace settings
         constexpr bool kPresentScaleHidden = true;
 #else
         constexpr bool kPresentScaleHidden = !kFullscreenHidden;
+#endif
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
+        constexpr bool kTouchControlsHidden = false;
+#else
+        constexpr bool kTouchControlsHidden = true;
 #endif
 
         // Smooth Motion's description: the screens it draws for (video::HfrOffered).
@@ -571,6 +592,30 @@ namespace settings
               .table = "input", .key = "vibration_strength", .label = "Vibration Strength",
               .description = "How strongly the controller rumbles: both motors at this share of what the game asks for. Below about 30%, some controllers' motors don't start for the lightest effects. Test Vibration (below) tries it.",
               .env = "NFSMW_VIBRATION_STRENGTH", .defaultValue = 100, .min = 10, .max = 100, .step = 10, .unit = "%" },
+            { .id = Id::TouchControls, .category = Category::Input, .type = Type::Enum, .apply = Apply::Live, .hidden = kTouchControlsHidden,
+              .table = "input", .key = "touch_controls", .label = "Touch Controls",
+              .description = "On-screen driving and menu buttons. Auto shows them when no controller or wheel is connected.",
+              .env = "NFSMW_TOUCH_CONTROLS", .defaultValue = double(int32_t(TouchControlsMode::Auto)), .entries = kTouchControlsEntries },
+            { .id = Id::TouchLayout, .category = Category::Input, .type = Type::Enum, .apply = Apply::Live, .hidden = kTouchControlsHidden,
+              .table = "input", .key = "touch_layout", .label = "Touch Layout",
+              .description = "Buttons: steer slider left, pedals and actions right (slide from GAS to NOS to keep gas held). Tilt: steer by tilting; NOS and Speedbreaker left, brake and gas right.",
+              .env = "NFSMW_TOUCH_LAYOUT", .defaultValue = double(int32_t(TouchLayoutMode::Buttons)), .entries = kTouchLayoutEntries },
+            { .id = Id::TouchMenuControls, .category = Category::Input, .type = Type::Enum, .apply = Apply::Live, .hidden = kTouchControlsHidden,
+              .table = "input", .key = "touch_menu_controls", .label = "Touch Menu Buttons",
+              .description = "Auto: shows D-pad and menu buttons in menus, keeping only driving controls during races. Always: keeps D-pad and extra buttons visible while driving too.",
+              .env = "NFSMW_TOUCH_MENU_CONTROLS", .defaultValue = double(int32_t(TouchMenuMode::Auto)), .entries = kTouchMenuEntries },
+            { .id = Id::TouchTiltSensitivity, .category = Category::Input, .type = Type::Int, .apply = Apply::Live, .hidden = kTouchControlsHidden,
+              .table = "input", .key = "touch_tilt_sensitivity", .label = "Tilt Sensitivity",
+              .description = "How far the device tilts for full steering lock in the Tilt layout. Higher reaches full lock with less tilt.",
+              .env = "NFSMW_TOUCH_TILT_SENSITIVITY", .defaultValue = 100, .min = 50, .max = 200, .step = 10, .unit = "%" },
+            { .id = Id::TouchOpacity, .category = Category::Input, .type = Type::Int, .apply = Apply::Live, .hidden = kTouchControlsHidden,
+              .table = "input", .key = "touch_opacity", .label = "Touch Controls Opacity",
+              .description = "How visible the on-screen touch buttons are.",
+              .env = "NFSMW_TOUCH_OPACITY", .defaultValue = 60, .min = 20, .max = 100, .step = 5, .unit = "%" },
+            { .id = Id::TouchScale, .category = Category::Input, .type = Type::Int, .apply = Apply::Live, .hidden = kTouchControlsHidden,
+              .table = "input", .key = "touch_scale", .label = "Touch Controls Size",
+              .description = "Size of the on-screen touch buttons.",
+              .env = "NFSMW_TOUCH_SCALE", .defaultValue = 100, .min = 75, .max = 140, .step = 5, .unit = "%" },
             // Wheel (Settings > Wheel; hid/wheel_map.h and hid/wheel.cpp
             // read them). The page shows only while a wheel is connected.
             { .id = Id::Wheel, .category = Category::Wheel, .type = Type::Bool, .apply = Apply::Live,

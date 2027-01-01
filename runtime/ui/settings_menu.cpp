@@ -744,6 +744,13 @@ namespace ui
             // The Wheel page has no Vibration row of its own: its line says where it is.
             if (id == Id::VibrationStrength && !settings::GetBool(Id::Vibration))
                 return "Vibration is off: turn it on to set this.";
+            if ((id == Id::TouchLayout || id == Id::TouchMenuControls || id == Id::TouchOpacity || id == Id::TouchScale) &&
+                settings::GetInt(Id::TouchControls) == int32_t(settings::TouchControlsMode::Off))
+                return "Touch Controls is off: turn it on or set Auto to adjust this.";
+            if (id == Id::TouchTiltSensitivity &&
+                (settings::GetInt(Id::TouchControls) == int32_t(settings::TouchControlsMode::Off) ||
+                 settings::GetInt(Id::TouchLayout) != int32_t(settings::TouchLayoutMode::Tilt)))
+                return "Choose the Tilt layout to adjust tilt steering sensitivity.";
             if (id == Id::ForceFeedback && !settings::GetBool(Id::Vibration))
                 return "Vibration (Input) is off: turn it on to set this.";
             return nullptr;

@@ -64,6 +64,7 @@ namespace
 
     SDL_Gamepad* s_gamepad = nullptr;
     std::atomic<bool> s_blocked{ false };
+    hid::TouchInput s_touchInput;  // main thread: on-screen touch controls
 
     // Split screen (game/split_screen.h, hid/player_slots.h): XInput users
     // 1-3 are the other players' controllers. Under s_mutex, written by
@@ -1023,7 +1024,8 @@ namespace
             return;
         s_noControllerAt = 0;
         // (NFSMW_INPUT_SCRIPT is the controller of an automated run.)
-        if (s_gamepad || hid::wheel::Playing() || SDL_HasKeyboard() || !s_script.empty())
+        if (s_gamepad || hid::wheel::Playing() || SDL_HasKeyboard() || !s_script.empty() ||
+            settings::GetInt(settings::Id::TouchControls) != int32_t(settings::TouchControlsMode::Off))
             return;
         fprintf(stderr, "[input] no controller: %s\n", s_noControllerText);
         ui::Toast(s_noControllerText, 10.0);
@@ -1348,6 +1350,7 @@ namespace hid
 
     void Suspend()
     {
+        s_touchInput = TouchInput{};
         // Update sends a rumble for 5 s at a time and doesn't run meanwhile:
         // stop it now rather than buzz on for a game that stands still.
         if (s_gamepad)
@@ -1485,6 +1488,17 @@ namespace hid
         p.ry = ToShort(ry);
         p.leftTrigger = Trigger(lt, triggerDeadzone);
         p.rightTrigger = Trigger(rt, triggerDeadzone);
+        // On-screen touch controls bypass stick/trigger deadzones and the
+        // Back+Start chord hold (they have a dedicated Menu button).
+        if (s_touchInput.active)
+        {
+            p.buttons |= s_touchInput.buttons;
+            const int16_t touchLx = ToShort(s_touchInput.lx);
+            if (std::abs(int(touchLx)) > std::abs(int(p.lx)))
+                p.lx = touchLx;
+            p.leftTrigger = std::max(p.leftTrigger, uint8_t(std::clamp(s_touchInput.lt, 0.0f, 1.0f) * 255.0f + 0.5f));
+            p.rightTrigger = std::max(p.rightTrigger, uint8_t(std::clamp(s_touchInput.rt, 0.0f, 1.0f) * 255.0f + 0.5f));
+        }
         if (s_gamepad || onWheel)
             LogStick(rawX, rawY, lx, ly, rawLt, rawRt, p.leftTrigger, p.rightTrigger);
         if (!padSteps.empty())
@@ -1639,6 +1653,11 @@ namespace hid
         wheel::Update();
 
         UpdateOtherPlayers(blocked, menuClosed, deadzone, triggerDeadzone, vibration, strength, vibrationChanged, padTaken);
+    }
+
+    void SetTouchInput(const TouchInput& touch)
+    {
+        s_touchInput = touch;
     }
 
     hid::Sources PlayerOneSources()

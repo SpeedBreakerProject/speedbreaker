@@ -55,6 +55,8 @@ namespace
     constexpr uint32_t kControlsPlayer = 0x82A2C518;    // the controls screen's player
     constexpr uint32_t kFeDatabase = 0x82A2C684;        // its +0x10: the players' settings
     constexpr uint32_t kGameFlowState = 0x82A39AD8;     // 3 = Frontend
+    constexpr uint32_t kFrontendPauseRequests = 0x82A2C5CC;
+    std::atomic<bool> s_gameplayActive{ false };
 
     enum class Map : uint8_t { Other, Type, Hud };
 
@@ -548,6 +550,7 @@ namespace
             if (std::find(cycleHolders.begin(), cycleHolders.end(), holder) != cycleHolders.end())
             {
                 gameplayWasActive = cycleHadGameplay && !FrontendActive(base);
+                s_gameplayActive.store(gameplayWasActive, std::memory_order_relaxed);
                 cycleHolders.clear();
                 cycleHadGameplay = false;
             }
@@ -871,4 +874,19 @@ SB_HOOK(sub_822BA768)
     WithLayoutLabels(base, 0, [&] { SB_ORIGINAL(sub_822BA768)(ctx, base); });
     SyncDetectedTypeFromJoystick(base, 0);
     mods::HideGuideText(ctx, base, screen);
+}
+
+namespace game::controller
+{
+    bool InMenu()
+    {
+        uint8_t* base = g_memory.base;
+        if (!base)
+            return true;
+        if (FrontendActive(base))
+            return true;
+        if (int32_t(PPC_LOAD_U32(region::Addr(kFrontendPauseRequests))) > 0)
+            return true;
+        return !s_gameplayActive.load(std::memory_order_relaxed);
+    }
 }

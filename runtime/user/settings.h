@@ -80,6 +80,12 @@ namespace settings
         TriggerDeadzone,
         Vibration,
         VibrationStrength,  // hid/input.cpp: both motors scaled; inactive while Vibration is off
+        TouchControls,      // ui/touch_overlay.cpp: on-screen touch controls (Android, iOS)
+        TouchLayout,
+        TouchMenuControls,
+        TouchTiltSensitivity,
+        TouchOpacity,
+        TouchScale,
         // Wheel (the [wheel] table): a USB steering wheel as the pad
         // (hid/wheel_map.h). The page shows itself only while one is
         // connected; the four axis options are hidden, and hold what
@@ -241,6 +247,9 @@ namespace settings
     // shown at their size or smaller take the bicubic pass
     // (video/upscale.h, whose Mode has the same values).
     enum class ScalingMode : int32_t { Bicubic = 0, Linear = 1, Fsr1 = 2 };
+    enum class TouchControlsMode : int32_t { Auto = 0, On = 1, Off = 2 };
+    enum class TouchLayoutMode : int32_t { Buttons = 0, Tilt = 1 };
+    enum class TouchMenuMode : int32_t { Auto = 0, Always = 1 };
     // Frame Rate: 60, 30, or Auto (video/frame_rate.h: 60, or 30 while the
     // device is hot or can't hold 60).
     constexpr int32_t kFrameRateAuto = 0;
