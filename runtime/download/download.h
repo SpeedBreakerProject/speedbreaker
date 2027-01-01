@@ -81,7 +81,7 @@ namespace download
         // GETs a small file (up to maxBytes). False and `failure` on anything
         // but a 2xx answer. `what` is for the log.
         bool Get(const std::string& url, size_t maxBytes, std::string& body,
-            Failure& failure, const char* what, bool followRedirects = true) const;
+            Failure& failure, const char* what, bool followRedirects = true, bool allowHttp = false) const;
 
     private:
         const JobData& m_job;
@@ -93,6 +93,7 @@ namespace download
         bool local = false;           // resolve asks no server (shown as "Preparing...")
         std::string host = "GitHub";  // "Contacting GitHub...", "Couldn't reach GitHub."
         std::filesystem::path folder; // the part and its .sha256
+        bool keepFolder = false;      // `folder` stays when it is empty (the task's owner holds a lock on it)
         std::string userAgent;        // for every request
         // Contacting: what to fetch. False: `failure`.
         std::function<bool(const Context&, Target&, Failure&)> resolve;

@@ -18,6 +18,7 @@
 #include <stdafx.h>
 #include "ui.h"
 
+#include <update/apply.h>
 #include <update/updater.h>
 
 #include <thirdparty/qrcodegen/qrcodegen.h>
@@ -26,7 +27,9 @@
 #include <imgui_internal.h>  // SetKeyOwner: up and down scroll the notes, never move the cursor
 
 #include <SDL3/SDL_error.h>
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_misc.h>
+#include <SDL3/SDL_timer.h>
 
 namespace ui
 {
@@ -36,6 +39,8 @@ namespace ui
 
         bool s_openRequested = false;  // OpenUpdateDialog: open it inside the settings window, next frame
         bool s_showing = false;        // drawn last frame
+        enum class Ask : uint8_t { Nothing, Update, GoBack } s_ask = Ask::Nothing;  // OpenRestartDialog
+        std::string s_restartError;    // why the restart can't be made
         std::string s_focusKey;        // what the dialog showed when its button was last focused
         std::string s_seenTag;         // the release the dialog last showed (update::NoteSeen)
 
@@ -138,6 +143,19 @@ namespace ui
             }
         }
 
+        // The download, in its own dialog; then the question to restart.
+        void UpdateNow(const update::Result& r)
+        {
+            fprintf(stderr, "[update] Update Now: %s\n", r.latestTag.c_str());
+            DownloadDialog dialog;
+            dialog.title = "Update to " + r.label;
+            dialog.name = SB_APP_NAME;
+            dialog.begin = true;
+            dialog.start = [r] { download::Start(update::apply::UpdateTask(r)); };
+            dialog.then = [] { OpenRestartDialog(false); };
+            OpenDownloadDialog(std::move(dialog));
+        }
+
         void DrawNotes(const update::Result& r, ImVec2 size)
         {
             const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
@@ -201,11 +219,14 @@ namespace ui
             const float s = Scale();
             TitleText(r.headline.c_str());
             ImGui::TextDisabled("%s", r.message.c_str());
-            // Why there's no Update Now here (update/check.h NoUpdateNow).
-            if (!r.whyLine.empty())
+            // What Update Now does, or why there's none here (update/check.h
+            // NoUpdateNow; update/apply.h Blocked: this copy, where it is).
+            const bool installs = r.why == update::NoUpdateNow::None && update::apply::Blocked().empty();
+            const bool ready = installs && update::apply::ReadyTag() == r.latestTag;
+            if (const std::string& line = r.why == update::NoUpdateNow::None && !installs ? update::apply::Blocked() : r.whyLine; !line.empty())
             {
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(r.whyLine.c_str());
+                ImGui::TextUnformatted(line.c_str());
                 ImGui::PopTextWrapPos();
             }
             ImGui::Spacing();
@@ -266,13 +287,73 @@ namespace ui
                      ImGuiKey_UpArrow, ImGuiKey_DownArrow })
                 ImGui::SetKeyOwner(key, ImHashStr("update-notes"));
             FocusOnce("available " + r.latest);
+            bool now = false;
+            if (installs)
+            {
+                now = ImGui::Button(ready ? "Restart Now" : "Update Now");
+                ImGui::SameLine();
+            }
             bool open = ImGui::Button("Open download page");
             ImGui::SameLine();
             bool close = ImGui::Button("Close");
             Legend("D-pad: scroll, choose   A: select   B: back");
             if (open)
                 OpenPage(r.url);
-            return close;
+            if (now && ready)
+                OpenRestartDialog(false);
+            else if (now)
+                UpdateNow(r);
+            return close || (now && !ready);
+        }
+
+        // Restart into the update, or back to the version before. True: close.
+        bool DrawRestart()
+        {
+            const bool back = s_ask == Ask::GoBack;
+            const std::string label = back ? update::apply::PreviousLabel() : update::apply::ReadyLabel();
+            if (!s_restartError.empty() || label.empty())
+            {
+                TitleText(back ? "Go Back" : "Update");
+                ImGui::Spacing();
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(s_restartError.empty() ? "There is nothing to restart into." : s_restartError.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::Spacing();
+                ImGui::Spacing();
+                FocusOnce("restart failed");
+                const bool ok = ImGui::Button("OK");
+                Legend("A or B: back");
+                return ok;
+            }
+            TitleText(back ? ("Go back to " + label + "?").c_str() : (label + " is ready").c_str());
+            ImGui::Spacing();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(back ? ("The game restarts as " + label + ". Your saves and settings stay, and the newer version can be downloaded again.").c_str()
+                                        : "It is downloaded and checked. The game has to restart to finish the update.");
+            ImGui::TextUnformatted("Progress since your last save will be lost.");
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            ImGui::Spacing();
+            FocusOnce("restart");
+            const bool restart = ImGui::Button(back ? "Go Back" : "Restart Now");
+            ImGui::SameLine();
+            const bool later = ImGui::Button(back ? "Cancel" : "Later");
+            Legend("D-pad: choose   A: select   B: back");
+            if (!restart)
+                return later;
+            if (!(back ? update::apply::RestartToGoBack(s_restartError) : update::apply::RestartToUpdate(s_restartError)))
+                return false;
+            // The way out a window close takes (quit_game.h); main() then
+            // hands over to the other version as its last step.
+            SDL_Event e{};
+            e.type = SDL_EVENT_QUIT;
+            e.quit.timestamp = SDL_GetTicksNS();
+            if (!SDL_PushEvent(&e))
+            {
+                fprintf(stderr, "[update] couldn't queue the quit: %s\n", SDL_GetError());
+                Toast("Couldn't quit. Close the game's window instead.");
+            }
+            return true;
         }
 
         // Up to date, or why not: one line, and OK (and Try again).
@@ -366,12 +447,23 @@ namespace ui
     {
         fprintf(stderr, "[update] Check for Updates pressed\n");
         update::StartCheck();
+        s_ask = Ask::Nothing;
         s_openRequested = true;
     }
 
     void ShowUpdateDialog()
     {
         fprintf(stderr, "[update] %s pressed\n", update::FooterLabel().c_str());
+        if (update::WaitsForRestart())
+            return OpenRestartDialog(false);
+        s_ask = Ask::Nothing;
+        s_openRequested = true;
+    }
+
+    void OpenRestartDialog(bool goBack)
+    {
+        s_ask = goBack ? Ask::GoBack : Ask::Update;
+        s_restartError.clear();
         s_openRequested = true;
     }
 
@@ -392,7 +484,7 @@ namespace ui
         const float s = Scale();
         update::Status status = update::GetStatus();
         const update::Result* result = status.phase == update::Phase::Done ? status.result.get() : nullptr;
-        const bool available = result && result->outcome == update::Outcome::Available;
+        const bool available = result && result->outcome == update::Outcome::Available && s_ask == Ask::Nothing;
         ImGuiViewport* viewport = ImGui::GetMainViewport();
         const float width = std::min(viewport->WorkSize.x - 2 * kSpaceL * s, (available ? 900.0f : 760.0f) * s);
         const float height = available ? std::min(viewport->WorkSize.y - 2 * kSpaceL * s, 600.0f * s) : 0.0f;  // 0: fit
@@ -418,7 +510,9 @@ namespace ui
             update::SetDialogShowing(true);
         }
         bool close;
-        if (!result)
+        if (s_ask != Ask::Nothing)
+            close = DrawRestart();
+        else if (!result)
             close = DrawChecking();
         else if (available)
             close = DrawAvailable(*result);
@@ -430,6 +524,7 @@ namespace ui
         {
             ImGui::CloseCurrentPopup();
             ForgetUpdateDialog();
+            s_ask = Ask::Nothing;
         }
         ImGui::EndPopup();
         return true;

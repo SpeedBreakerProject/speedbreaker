@@ -34,7 +34,8 @@
 #   hang reports), the three tester documents, and licenses\ with every
 #   third-party notice the exe needs and a README.txt listing them, which
 #   says the source code is in <zip name>-source.zip beside it (made
-#   separately, from the commit).
+#   separately, from the commit); and SHA256SUMS, every other file's checksum
+#   (the game's Update Now needs it).
 #
 # It refuses (exit 1), naming why, when:
 #   - the build isn't a labelled one, is dirty (--allow-dirty), or the exe
@@ -296,6 +297,8 @@ def licenses(deps):
           [add("qrcodegen-LICENSE.txt", t(ROOT, "runtime", "thirdparty", "qrcodegen", "LICENSE"))])
     entry("Zstandard (Meta): .zst files of texture mods", "BSD-3-Clause",
           [add("zstd-LICENSE.txt", t(ROOT, "runtime", "thirdparty", "zstd", "LICENSE"))])
+    entry("Monocypher (Loup Vaillant, Michael Savage, Fabio Scotoni): an update's signature", "BSD-2-Clause, or CC0-1.0",
+          [add("monocypher-LICENCE.txt", t(ROOT, "LICENSES", "monocypher-BSD-2-Clause.txt"))])
     entry("AMD FidelityFX Super Resolution 1 (Advanced Micro Devices): Settings > Graphics > Upscaling's FSR 1 "
           "(its shader code and constant setup, unmodified)", "MIT",
           [add("FidelityFX-FSR-LICENSE.txt", t(ROOT, "runtime", "thirdparty", "fsr1", "LICENSE.txt"))])
@@ -500,10 +503,13 @@ def main():
                                                                 (commit, version) if args.public else None)).encode("utf-8")))
     for name, text in license_files:
         members.append(("licenses/" + name, crlf(text).encode("utf-8")))
+    # Every file's checksum: Update Now checks an unpacked version by it, and
+    # knows by both versions' lists which files to change (update/swap.h).
+    members.append(("SHA256SUMS", "".join("%s  %s\n" % (sha256(data), name) for name, data in sorted(members)).encode("ascii")))
 
     # Checks.
     hashes = game_hashes()
-    allowed = re.compile(r"(SpeedBreaker\.(exe|pdb)|[A-Z-]+\.(txt|md)|licenses/[A-Za-z0-9.+_-]+\.txt)")
+    allowed = re.compile(r"(SpeedBreaker\.(exe|pdb)|[A-Z-]+\.(txt|md)|SHA256SUMS|licenses/[A-Za-z0-9.+_-]+\.txt)")
     for name, data in members:
         ext = os.path.splitext(name)[1].lower()
         if not allowed.fullmatch(name):
@@ -513,7 +519,7 @@ def main():
         if sha256(data) in hashes:
             fail("%s: has the SHA-256 of a game file" % name)
     for name, data in members:
-        if name.endswith((".txt", ".md")):
+        if name.endswith((".txt", ".md")) or name == "SHA256SUMS":
             third_party = name.startswith("licenses/") and name != "licenses/README.txt"
             scan(name, data, args.forbid, binary=False, emails_fail=not third_party, report=notes.append)
             if not third_party:

@@ -193,6 +193,9 @@ namespace install
     // absolute path as argv[0]; the bundled C library's loader would be
     // /proc/self/exe).
     void SetProgramPath(const char* argv0);
+    // The running program's own file (the Mac app's inside it, SteamOS's
+    // lib/SpeedBreaker, SpeedBreaker.exe). Empty if unknown.
+    std::filesystem::path RunningProgram();
 
     // SpeedBreaker's own folder: the Mac app (SpeedBreaker.app), the SteamOS
     // bundle (the folder with speedbreaker.sh; also when the program is in

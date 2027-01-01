@@ -27,4 +27,10 @@ namespace hostcpu
     // Linux: a 1 us timer slack for the calling thread (the default 50 us
     // turns a 50 us sleep into ~100 us). Cheap to call again.
     void TightenTimerSlack();
+
+    // Before this process becomes another program (an update's restart on
+    // Linux): every core it was started with again, and the usual timer
+    // slack. A program inherits both, so the restarted game would otherwise
+    // have a core less each time.
+    void RestoreForExec();
 }

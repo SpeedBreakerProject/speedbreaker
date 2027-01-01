@@ -111,10 +111,11 @@ namespace download
             fs::remove(path, ec);
         }
 
-        void RemoveIfEmpty(const fs::path& folder)
+        void RemoveIfEmpty(const Task& task)
         {
+            const fs::path& folder = task.folder;
             std::error_code ec;
-            if (fs::is_directory(folder, ec) && fs::is_empty(folder, ec) && !ec)
+            if (!task.keepFolder && fs::is_directory(folder, ec) && fs::is_empty(folder, ec) && !ec)
                 fs::remove(folder, ec);
         }
 
@@ -302,7 +303,7 @@ namespace download
                     Remove(sidecar);
                 }
             }
-            RemoveIfEmpty(task.folder);
+            RemoveIfEmpty(task);
 
             const uint64_t have = FileSize(part);
             const std::string downloaded =
@@ -337,7 +338,7 @@ namespace download
             auto dropPart = [&] {
                 Remove(part);
                 Remove(sidecar);
-                RemoveIfEmpty(task.folder);
+                RemoveIfEmpty(task);
             };
 
             std::error_code ec;
@@ -354,7 +355,7 @@ namespace download
             if (free && *free < need)
             {
                 Fail(job, NoSpace(need, *free, "before downloading"));
-                RemoveIfEmpty(task.folder);
+                RemoveIfEmpty(task);
                 return;
             }
             const std::string sidecarText =
@@ -474,6 +475,7 @@ namespace download
                     hashed += n;
                     Post(job, [&](Status& st) { st.have = hashed; });
                 }
+                in.close();  // (Windows removes no file that is open)
                 const std::string got = install::ToHex(sha.Finish());
                 if (hashed != size || got != job.target.sha256)
                 {
@@ -577,11 +579,11 @@ namespace download
     }
 
     bool Context::Get(const std::string& url, size_t maxBytes, std::string& body,
-        Failure& failure, const char* what, bool followRedirects) const
+        Failure& failure, const char* what, bool followRedirects, bool allowHttp) const
     {
         const Fetched got = update::Fetch({ .url = url,
             .userAgent = m_job.task->userAgent, .headers = {}, .maxBytes = maxBytes,
-            .followRedirects = followRedirects,
+            .allowHttp = allowHttp, .followRedirects = followRedirects,
             .cancel = m_job.cancel.get() });
         if (!Answered(got, what, failure))
             return false;

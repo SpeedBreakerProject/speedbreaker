@@ -102,7 +102,11 @@ namespace update
     // and shows its toast once no panel is up.
     void Tick();
 
+    // A downloaded update waits for its restart (and the last check found
+    // none newer than it).
+    bool WaitsForRestart();
     // "Update to v0.2.5" ("Update to v0.2.4 beta 7") while the last check
-    // found a newer version; "" otherwise.
+    // found a newer version, "Restart to Update" once it is downloaded
+    // (update/apply.h); "" otherwise.
     std::string FooterLabel();
 }

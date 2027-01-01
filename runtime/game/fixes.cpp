@@ -324,13 +324,14 @@ bool AliasListNameFits(PPCRegister&) { return false; }
 // (with the Gamepad Prompts pack's "Xbox Guide" hiding) and the
 // ControllerPictureChosen [[midasm_hook]]s.
 
-// Skip EA Trax In-Game: in a race, D-pad Up (Engage Event) plays the next song,
-// and the race standings it showed move to D-pad Down, which races don't use
-// otherwise. Free roam is the original's: D-pad Up engages events and shops
-// and shows a pursuit's standings, and D-pad Down keeps its own use. It plays
-// the next song through the menus' next-song function with its "in the menus"
-// check passed, then shows the EA Trax banner at once, as the menus do. Off
-// (the default), every hook checks the setting before anything else.
+// Skip EA Trax In-Game: in a race, Enter Shop / Engage Event (kActionEngage,
+// default D-pad Up / L-Stick Up) plays the next song, and the race standings it
+// showed move to Blacklist (kActionPadDown, default D-pad Down / L-Stick Down).
+// Free roam Engage / Blacklist stays the original's, while Controls > Driving & HUD >
+// Next Song (kActionNextSong, 0x33, default L-Stick Click) skips tracks in both free
+// roam and races. It plays the next song through sub_822862A0 with its menu check
+// bypassed, then shows the EA Trax banner at once. Off (default): every hook
+// checks the setting before acting.
 // Inspired by NFSMWExOpts (SkipTrackAnywhere); PR #109's row without Modern
 // Gamepad Layouts (no RB skip) and without its free-roam part (a song skip
 // when there was no event in reach, and a pursuit's standings on D-pad Down).
@@ -352,7 +353,7 @@ namespace
     constexpr uint32_t kRaceStatus = 0x82A2CB18;
     constexpr uint32_t kRaceStatusMode = 0x1A28;
 
-    // What stops Engage Event in pursuits; D-pad Up in a race checks it too.
+    // What stops Engage Event in pursuits; in-race skip checks it too.
     constexpr uint32_t kPursuitCounts[] = { 0x82A2D848, 0x82A2D86C };
     constexpr uint32_t kEngageBlocked = 0x82C5A261;
 
@@ -387,17 +388,22 @@ void EngageAvailabilityChecked(PPCRegister&) {}
 void HudActionDispatched(PPCRegister& r11, PPCRegister&)
 {
     namespace rules = fixes::rules;
-    if (!TraxSkipOn() || (r11.u32 != rules::kActionEngage && r11.u32 != rules::kActionPadDown))
+    if (!TraxSkipOn())
+        return;
+    if (r11.u32 != rules::kActionNextSong && r11.u32 != rules::kActionEngage && r11.u32 != rules::kActionPadDown)
         return;
     uint8_t* base = g_memory.base;
     const bool inRace = InRace(base);
     const rules::TraxChoice choice = rules::TraxSkip(true, r11.u32, inRace, inRace && InPursuit(base));
-    if (choice.action == r11.u32)
+    if (choice.action == r11.u32 && !choice.nextSong)
         return;
-    fprintf(stderr, "[fixes] Skip EA Trax In-Game: D-pad %s in a race: %s\n",
-        r11.u32 == rules::kActionEngage ? "Up" : "Down",
-        choice.action == rules::kActionEngage ? "the standings (D-pad Up's)"
-            : choice.nextSong ? "the next song" : "nothing (a pursuit)");
+    if (r11.u32 == rules::kActionNextSong)
+        fprintf(stderr, "[fixes] Skip EA Trax In-Game: Next Song: the next song\n");
+    else
+        fprintf(stderr, "[fixes] Skip EA Trax In-Game: %s in a race: %s\n",
+            r11.u32 == rules::kActionEngage ? "Engage Event" : "Blacklist / Pad Down",
+            choice.action == rules::kActionEngage ? "the standings (Engage Event's)"
+                : choice.nextSong ? "the next song" : "nothing (a pursuit)");
     r11.u64 = choice.action;
     t_skipTrax = choice.nextSong;
 }
@@ -477,14 +483,14 @@ bool RaceProgressLapText(PPCRegister& r3, PPCRegister& r31)
     return fixes::rules::PercentInsteadOfLap(r3.u32, PPC_LOAD_U32(r31.u32 + 60));
 }
 
-// Main Menu Quit: B on the main menu (unused there) opens the Yes/No
-// dialog with QUIT_GAME; Yes quits as Settings > Quit Game does.
+// Main Menu Quit: Menus & Shops > Back (fe::kPadBack) on the main menu opens
+// the Yes/No dialog with QUIT_GAME; Accept quits as Settings > Quit Game does.
 namespace
 {
     constexpr uint32_t kMainMenuScreen = 0x82079AAC;  // MainMenu's screen vtable
     constexpr uint32_t kQuitYes = fe::Hash("SB_QUIT_GAME_YES");
 
-    uint32_t s_pressedScreen = 0;  // B was pressed in the main menu root
+    uint32_t s_pressedScreen = 0;  // Menus & Shops > Back was pressed in the main menu root
 
     void NoteMainMenuBack(uint32_t message, uint32_t package)
     {
@@ -499,6 +505,7 @@ namespace
 // The main menu's message handler (r3: the screen, r4: the message).
 SB_HOOK(sub_82237498)
 {
+    fe::MarkFrontendSeen();
     const uint32_t screen = ctx.r3.u32;
     const uint32_t message = ctx.r4.u32;
     SB_ORIGINAL(sub_82237498)(ctx, base);
@@ -547,6 +554,7 @@ namespace
 // Fixes that skip one of its calls check here.
 SB_HOOK(sub_8227FF60)
 {
+    fe::MarkFrontendSeen();
     if (HideEsrbNotice(ctx, base))
         return;
     SB_ORIGINAL(sub_8227FF60)(ctx, base);
@@ -645,6 +653,7 @@ namespace
         settings::Id::FixLeaderboardRefresh, settings::Id::InGameTraxSkip,
         settings::Id::PercentComplete1Lap, settings::Id::MirrorInChaseCams,
         settings::Id::TipsOnLoadscreens, settings::Id::Subtitles,
+        settings::Id::FixBusDepotGlass,
     };
 
     const char* StateText(settings::Id id)

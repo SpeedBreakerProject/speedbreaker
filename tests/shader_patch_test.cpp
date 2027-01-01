@@ -1,6 +1,7 @@
 // SpeedBreaker tests. GPL-3.0-or-later (see COPYING).
 #include <gpu/shader_translator.h>
 #include <gpu/motion_blur_spread.h>
+#include <gpu/glass_fix.h>
 #include <gpu/skeletal_shader.h>
 #include <cassert>
 
@@ -73,4 +74,113 @@ int main()
     assert(skeletalPixel.find("if (!(sbPreviousClip.w > 1e-6))") != std::string::npos);
     assert(skeletalPixel.find("o_c3 = vec4(clamp(sbVelocity, vec2(-16.0), vec2(16.0)), 0.0, 0.0);") != std::string::npos);
     assert(skeletal_shader::Pixel("void main() {}", 16).empty());
+
+    // Issue #22 world architectural glass shader patch (gpu/glass_fix.h).
+    {
+        using namespace gpu::glass_fix;
+
+        // The game's two general reflection shaders must NOT match: they draw the police cars' windows, lettering and stripes.
+        // Unshadowed worldreflect (ps_ca76762889702178: c[255] in constUsed[3])
+        gpu::TranslatedShader reflect{};
+        reflect.texture2DMask = 1u;
+        reflect.textureCubeMask = 2u;
+        reflect.colorTargetMask = 1u;
+        reflect.constUsed[3] = 1ull << 63;
+        assert(!IsDedicatedGlassShader(reflect));
+
+        // Shadowed worldreflect (ps_781d5cda69b100b2: 2d=5, cube=2, c0=0xF + c[254..255])
+        gpu::TranslatedShader reflectShadowed{};
+        reflectShadowed.texture2DMask = 5u;
+        reflectShadowed.textureCubeMask = 2u;
+        reflectShadowed.colorTargetMask = 1u;
+        reflectShadowed.constUsed[0] = 0xFull;
+        reflectShadowed.constUsed[3] = 0xC000000000000000ull;
+        assert(!IsDedicatedGlassShader(reflectShadowed));
+
+        // HUD rearview mirror / car shader (ps_40d7f669a326708d: 2d=1, cube=2, c[0..7]+c[255]) must NOT match
+        gpu::TranslatedShader glassFresnel{};
+        glassFresnel.texture2DMask = 1u;
+        glassFresnel.textureCubeMask = 2u;
+        glassFresnel.colorTargetMask = 1u;
+        glassFresnel.constUsed[0] = 0xFFull;
+        glassFresnel.constUsed[3] = 1ull << 63;
+        assert(!IsDedicatedGlassShader(glassFresnel));
+
+        // Dedicated glassreflectshader.fx.o (ps_a0910baf65176645: 2d=7, cube=0, rt=1, c0=7, c3=0xf000..., !usesKill)
+        gpu::TranslatedShader dedicatedGlassInfo{};
+        dedicatedGlassInfo.texture2DMask = 7u;
+        dedicatedGlassInfo.textureCubeMask = 0u;
+        dedicatedGlassInfo.colorTargetMask = 1u;
+        dedicatedGlassInfo.constUsed[0] = 7ull;
+        dedicatedGlassInfo.constUsed[3] = 0xF000000000000000ull;
+        assert(IsDedicatedGlassShader(dedicatedGlassInfo));
+
+        gpu::TranslatedShader nonDedicatedGlass = dedicatedGlassInfo;
+        nonDedicatedGlass.usesKill = true;
+        assert(!IsDedicatedGlassShader(nonDedicatedGlass));
+        nonDedicatedGlass = dedicatedGlassInfo;
+        nonDedicatedGlass.constUsed[0] = 0x3FFFFFFFull;  // worldreflect 2d=7
+        assert(!IsDedicatedGlassShader(nonDedicatedGlass));
+        nonDedicatedGlass = dedicatedGlassInfo;
+        nonDedicatedGlass.constUsed[0] = 0xFull;  // waterseashader 2d=7
+        nonDedicatedGlass.constUsed[3] = 0xE000000000000000ull;
+        assert(!IsDedicatedGlassShader(nonDedicatedGlass));
+
+        // Only blended glass that writes no depth is changed; its blend becomes SRC_ALPHA/INV_SRC_ALPHA.
+        uint32_t effBlend = ~0u;
+        assert(ResolveWorldGlassBlend(false, true, false, 0x07060706u, effBlend) == 0u);  // the option off
+        assert(effBlend == 0x07060706u);
+        assert(ResolveWorldGlassBlend(true, false, false, 0x07010701u, effBlend) == 0u);  // another shader
+        assert(effBlend == 0x07010701u);
+        assert(ResolveWorldGlassBlend(true, true, true, ~0u, effBlend) == 0u);  // a shop front: opaque, writes depth
+        assert(effBlend == ~0u);
+        assert(ResolveWorldGlassBlend(true, true, true, 0x07060706u, effBlend) == 0u);  // writes depth
+        assert(effBlend == 0x07060706u);
+        assert(ResolveWorldGlassBlend(true, true, false, ~0u, effBlend) == 0u);  // not blended
+        assert(effBlend == ~0u);
+        assert(ResolveWorldGlassBlend(true, true, false, 0x07060706u, effBlend) == 1u);
+        assert(effBlend == kGlassBlendSrcAlpha);
+        assert(ResolveWorldGlassBlend(true, true, false, 0x00010001u, effBlend) == 1u);
+        assert(effBlend == kGlassBlendSrcAlpha);
+
+        uint8_t buf[16]{};
+        WriteDrawInfo(buf, 1u);
+        uint32_t outWords[4]{};
+        std::memcpy(outWords, buf, sizeof(outWords));
+        assert(outWords[0] == 0u && outWords[1] == 0u && outWords[2] == 0u && outWords[3] == 1u);
+
+        const std::string baseOut = "void main() {\n    vec4 o_color[4];\n@@UI_MASK@@#ifdef OUT0\n    o_c0 = o_color[0];\n#endif\n}\n";
+        std::string dedicatedGlsl =
+            "void main() {\n"
+            "    vec4 o_color[4];\n"
+            "    vec4 r[8];\n"
+            "    {\n"
+            "        vec4 tdata = texture(t2d_0, vec2(r[0].x, r[0].y), fetchLodBias(0u));\n"
+            "        r[2].w = tdata.w;\n"
+            "    }\n"
+            "    {\n"
+            "        vec4 tdata = texture(t2d_1, vec2(r[3].z, r[3].w), fetchLodBias(1u));\n"
+            "        r[1].x = tdata.x;\n"
+            "    }\n"
+            "@@UI_MASK@@#ifdef OUT0\n"
+            "    o_c0 = o_color[0];\n"
+            "#endif\n"
+            "}\n";
+        assert(PatchPixelShaderGlsl(dedicatedGlassInfo, dedicatedGlsl));
+        assert(dedicatedGlsl.find("vec4 sbGlassDiffuse = vec4(0.45);") != std::string::npos);
+        assert(dedicatedGlsl.find("sbGlassDiffuse = tdata;") != std::string::npos);
+        assert(dedicatedGlsl.find("vec4 sbTex1 = texture(t2d_1, vec2(r[3].z, r[3].w), fetchLodBias(1u));") != std::string::npos);
+        assert(dedicatedGlsl.find("vec4 tdata = (u.drawInfo[3].w != 0u) ? vec4(0.0) : sbTex1;") != std::string::npos);
+        assert(dedicatedGlsl.find("sbGlassFix") != std::string::npos);
+        assert(dedicatedGlsl.find("sbPaneMask") != std::string::npos);
+        assert(dedicatedGlsl.find("sbBorderColor") != std::string::npos);
+        const std::string dedicatedOnce = dedicatedGlsl;
+        assert(!PatchPixelShaderGlsl(dedicatedGlassInfo, dedicatedGlsl));
+        assert(dedicatedGlsl == dedicatedOnce);
+
+        std::string untouched = baseOut;
+        assert(!PatchPixelShaderGlsl(reflect, untouched));
+        assert(!PatchPixelShaderGlsl(reflectShadowed, untouched));
+        assert(untouched == baseOut);
+    }
 }

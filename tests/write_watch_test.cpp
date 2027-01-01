@@ -24,6 +24,7 @@
 // the shorter way back from that copy, case 20 the question that a store
 // anywhere in the host page answers. A few seconds.
 #include <stdafx.h>
+#include <kernel/fault_access.h>
 #include <kernel/write_watch.h>
 #include <gpu/command_processor.h>
 #include <cpu/efficiency.h>
@@ -120,14 +121,7 @@ static LONG CALLBACK FaultHandler(EXCEPTION_POINTERS* info)
 #else
 static void FaultHandler(int sig, siginfo_t* info, void* context)
 {
-    bool isWrite = true;
-#if defined(__APPLE__) && defined(__aarch64__)
-    isWrite = (static_cast<ucontext_t*>(context)->uc_mcontext->__es.__esr >> 6) & 1;  // ESR WnR
-#elif defined(__linux__) && defined(__x86_64__)
-    isWrite = (static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
-#else
-    (void)context;
-#endif
+    const bool isWrite = fault::WasWrite(context);
     if (writewatch::HandleFault(info->si_addr, isWrite))
         return;
     fprintf(stderr, "unexpected signal %d at %p\n", sig, info->si_addr);

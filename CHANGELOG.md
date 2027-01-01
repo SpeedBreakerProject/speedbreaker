@@ -4,6 +4,36 @@ What changed in each SpeedBreaker release, newest first. Each release's notes on
 its entry here, and the game shows the entry once, the first time a new version starts (offline:
 it's built into the game).
 
+## v0.2.12
+
+### What's new
+
+- **Update from inside the game** (GitHub issue #165, asked for by HunterAshen1), on Mac, SteamOS,
+  Linux and Windows: when a newer version is out, the settings have an **Update to v...** button.
+  **Update Now** downloads the new version and checks it, and **Restart Now** restarts the game into
+  it. Nothing is installed without your press, and your saves, settings and installed game stay.
+  v0.2.12 itself is still installed by hand; the version after it is the first one the game can
+  fetch itself. On iPhone and iPad the button opens the download page, as before.
+- **Go Back**: after an update the version before it is kept, and Settings > Advanced > Go Back
+  restarts the game as that one. If a new version fails to start twice, the one before it comes back
+  by itself.
+- **Only real updates**: the game installs an update only if it is signed by the SpeedBreaker
+  project and every file in it is whole.
+- **Keys for each menu** (pull request #162 by SOHAM4884): Settings > Controls now has rows of their
+  own for menus and shops, for the garage and Showcase, and for the World Map, for the keyboard and
+  the controller. Some keys are new: on the World Map the arrow keys move the cursor and Q and E
+  switch the tabs; in shops Q and E switch the tabs (before: W and S) and R opens the Showcase
+  (before: E). Keys you chose yourself stay.
+- **The next song in free roam** (pull request #163 by SOHAM4884): with Settings > Fixes > Skip EA
+  Trax In-Game on, a click of the left stick, or Z on the keyboard, plays the next song in free roam
+  as well as in a race. Settings > Controls > Next Song changes the button and the key.
+- **The bus depot's glass** (pull request #166 by SOHAM4884): the windows of Rosewood's bus depot no
+  longer glare white from inside. The original game has the glare too; to get it back, set
+  Settings > Fixes > Fix Bus Depot Glass to Off. The footbridges over the highway in Downtown
+  Rockport have the same glass, so they change too.
+- **Bug reports on Windows** say how fast the processor runs, which shows when a laptop slows itself
+  down.
+
 ## v0.2.11
 
 ### What's new

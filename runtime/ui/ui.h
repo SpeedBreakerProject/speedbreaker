@@ -185,6 +185,9 @@ namespace ui
     // Opens the dialog with the last check's result, without asking again
     // (the footer's "Update to v0.2.5": update::FooterLabel).
     void ShowUpdateDialog();
+    // "Restart now?": into the downloaded update, or (Settings > Advanced >
+    // Go Back to v0.2.12) the version before it (update/apply.h).
+    void OpenRestartDialog(bool goBack);
     // Every frame inside the settings window, at its top level (not in a
     // child or a table: the popup's ID). True while the dialog is open: B
     // closes it, not the menu.
@@ -207,6 +210,9 @@ namespace ui
         std::string notice;  // Ready: the notice that goes with it
         // Starts the job (download::Start): on open and on Try again.
         std::function<void()> start;
+        bool begin = false;                    // no Download button first: the press before this was it
+        // Done: the dialog closes and this runs, instead of all that follows.
+        std::function<void()> then;
         // "Turn on HD HUD Mod?" ("" or unset: none).
         std::function<std::string()> question;
         std::string yes = "Yes";               // button for the question

@@ -1,13 +1,11 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// Settings > Controls' footer legend: what the controller's buttons do on the
-// row the cursor is on. The keyboard's rows: A sets a key, Y clears it, X
-// puts the default back. The Controller rows (GitHub #27) take no Y: a row
-// always has a button (assigning swaps, so none is ever unbound), so their
-// legend leaves "Y: clear" out; their Reset to Default row takes only A.
-// While a Controller row waits for a button, every button but Start is one
-// it can take (LB, RB and B too: no page turn, no close), and Start cancels.
-// Header only; tests/controller_split_test.cpp checks it.
+// Settings > Controls' footer legend: what the controller's buttons and
+// keyboard page shortcuts do on the selected cell. Keyboard cells take A to
+// set, Y to clear, X to reset; Controller Primary swaps within the same
+// screen context (no Y clear); Controller Secondary adds Y to clear. While a
+// Controller cell waits for input, any button except Start (which cancels) can
+// be bound. Header only; tests/controller_split_test.cpp checks it.
 #pragma once
 
 namespace ui::controls

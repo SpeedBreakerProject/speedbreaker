@@ -1401,12 +1401,25 @@ def read_list(path, names_header, addresses):
     return replaced, dict(caller_reads)
 
 
+def default_jobs():
+    """Up to 8 processes, but no more than this one may use: a build held to some processors (taskset, a container)
+    or to fewer jobs (CMAKE_BUILD_PARALLEL_LEVEL) stays within that."""
+    try:
+        n = len(os.sched_getaffinity(0))    # (Linux)
+    except AttributeError:
+        n = os.cpu_count() or 1
+    level = os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL', '')
+    if level.isdigit() and int(level) > 0:
+        n = min(n, int(level))
+    return max(1, min(n, 8))
+
+
 def rewrite(a):
     replaced, caller_reads = read_list(a.replaced, a.names, a.addresses)
     files = sorted(glob.glob(os.path.join(a.ppc, 'ppc_recomp.*.cpp')))
     if not files:
         sys.exit(f'{a.ppc}: no ppc_recomp.*.cpp')
-    jobs = a.jobs or min(os.cpu_count() or 1, 8)
+    jobs = a.jobs or default_jobs()
     with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
         functions = [f for l in pool.map(summarize, files, chunksize=2) for f in l]
     unknown = [(f[0], f[5]) for f in functions if f[5]]

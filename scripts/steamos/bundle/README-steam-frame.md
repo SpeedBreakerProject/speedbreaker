@@ -39,7 +39,11 @@ should say OK.
 Keep the folder on the Frame's internal storage, and don't use `:`, `;` or
 `$` in the names of the folders it's in: the game can't start from there.
 
-To update later, unpack the newer download over the same folder (the same
+To update from inside the game (v0.2.12 and newer): open the settings,
+press **Update to v...**, then **Update Now** and **Restart Now**. To
+return to the version before: Settings > Advanced > **Go Back**.
+
+To update by hand, unpack the newer download over the same folder (the same
 command). Your Steam shortcut keeps working, and your saves, settings and the
 installed game are kept (they're elsewhere, below), so no disc image is
 needed. Over v0.1.0, which kept the program at the top of this folder, the

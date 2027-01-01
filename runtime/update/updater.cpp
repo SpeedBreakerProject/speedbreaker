@@ -1,6 +1,7 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING). See updater.h.
 #include <stdafx.h>
 #include "updater.h"
+#include "apply.h"
 #include "fetch.h"
 #include "startup_toast.h"
 
@@ -346,6 +347,7 @@ namespace update
             r.tag = "v" + r.version;
         r.devBuild = r.tag.empty() || report::Dirty();
         r.device = ThisDevice();
+        r.installs = apply::Supported();
         return r;
     }
 
@@ -386,8 +388,17 @@ namespace update
 
     void Tick()
     {
+        apply::NoteFrame();
         if (!s_windowUp)
             return;
+        // What an update's restart has to say, once no panel is up.
+        static bool noted = false;
+        if (!noted && !ui::HasModal())
+        {
+            noted = true;
+            if (const std::string note = apply::TakeNote(); !note.empty())
+                ui::Toast(note, 12.0);
+        }
         if (!s_startupSettled &&
             std::chrono::duration<double>(std::chrono::steady_clock::now() - s_windowUpAt).count() >= kStartupDelaySeconds)
         {
@@ -495,10 +506,20 @@ namespace update
         }
     }
 
+    bool WaitsForRestart()
+    {
+        const std::string ready = apply::ReadyTag();
+        const Status status = GetStatus();
+        return !ready.empty() && (!status.result || status.result->outcome != Outcome::Available || status.result->latestTag == ready);
+    }
+
     std::string FooterLabel()
     {
         const Status status = GetStatus();
-        if (!status.result || status.result->outcome != Outcome::Available)
+        const bool available = status.result && status.result->outcome == Outcome::Available;
+        if (WaitsForRestart())
+            return "Restart to Update";
+        if (!available)
             return {};
         return "Update to " + status.result->label;
     }

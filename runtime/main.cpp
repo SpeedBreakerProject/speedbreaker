@@ -10,6 +10,7 @@
 
 #include "stdafx.h"
 #include "kernel/arena.h"
+#include "kernel/fault_access.h"
 #include "kernel/memory_status.h"
 #include "kernel/module.h"
 #include "kernel/frame_sync.h"
@@ -31,9 +32,11 @@
 #include <mods/mods.h>  // mod downloads: swap on start, mod state
 #include <platform/quit_signals.h>
 #include <region/region.h>
+#include <report/clock_watch.h>
 #include <report/report.h>
 #include <ui/installer_screen.h>
 #include <ui/ui.h>
+#include <update/apply.h>    // Update Now: --after-update, --version, the restart
 #include <update/updater.h>  // the startup check: --after-update, NoteWindowUp
 #include <user/paths.h>
 #include <user/settings.h>
@@ -254,54 +257,11 @@ namespace
     }
 
 #ifndef _WIN32
-#if defined(__linux__) && defined(__aarch64__)
-    // Whether a data abort was a write: ESR_EL1's ISS bit 6 (WnR), which the
-    // kernel passes in an esr_context record among those after the
-    // registers (asm/sigcontext.h; declared here, as that header clashes
-    // with glibc's). No record: a write, which unprotects.
-    bool FaultWasWrite(const ucontext_t* uc)
-    {
-        struct Record { uint32_t magic, size; };
-        constexpr uint32_t kEsrMagic = 0x45535201;
-        const uint8_t* p = uc->uc_mcontext.__reserved;
-        const uint8_t* end = p + sizeof(uc->uc_mcontext.__reserved);
-        while (p + sizeof(Record) + sizeof(uint64_t) <= end)
-        {
-            Record head;
-            memcpy(&head, p, sizeof(head));
-            if (head.magic == 0 || head.size < sizeof(Record))
-                break;
-            if (head.magic == kEsrMagic)
-            {
-                uint64_t esr;
-                memcpy(&esr, p + sizeof(Record), sizeof(esr));
-                return (esr >> 6) & 1;
-            }
-            p += head.size;
-        }
-        return true;
-    }
-#endif
-
     void CrashHandler(int sig, siginfo_t* info, void* context)
     {
         // A store to a write-watched page (textures), or an access to one
         // the GPU still uses: unprotect (after waiting) and retry.
-        bool isWrite = true;
-#if defined(__APPLE__) && defined(__aarch64__)
-        // ESR_EL1 data abort, ISS bit 6: WnR.
-        isWrite = (static_cast<ucontext_t*>(context)->uc_mcontext->__es.__esr >> 6) & 1;
-#elif defined(__APPLE__) && defined(__x86_64__)
-        // Page-fault error code, bit 1: the access was a write.
-        isWrite = (static_cast<ucontext_t*>(context)->uc_mcontext->__es.__err & 2) != 0;
-#elif defined(__linux__) && defined(__x86_64__)
-        // Page-fault error code, bit 1: the access was a write.
-        isWrite = (static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
-#elif defined(__linux__) && defined(__aarch64__)
-        isWrite = FaultWasWrite(static_cast<ucontext_t*>(context));
-#else
-        (void)context;
-#endif
+        const bool isWrite = fault::WasWrite(context);
 #if defined(__APPLE__) && defined(__aarch64__)
         writewatch::t_faultPc = reinterpret_cast<const void*>(static_cast<ucontext_t*>(context)->uc_mcontext->__ss.__pc);
 #elif defined(__APPLE__) && defined(__x86_64__)
@@ -340,6 +300,19 @@ static void SetReleaseDefaults(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+    // --version: one line on stdout and nothing else, no folder or file
+    // touched (an update asks the new version this before installing it).
+    if (argc > 1 && std::strcmp(argv[1], "--version") == 0)
+    {
+        puts(update::apply::VersionLine().c_str());
+        fflush(stdout);
+        std::_Exit(0);
+    }
+#ifdef _WIN32
+    // The same exe as an update's helper (update/apply.h).
+    if (argc > 1 && std::strcmp(argv[1], "--finish-update") == 0)
+        std::_Exit(update::apply::FinishUpdate(argc, argv));
+#endif
     // Windows: no drive-error dialogs, UTF-8 in the console
     // (platform/startup.h), and 1 ms sleeps instead of the 15.6 ms tick
     // (platform/timer.h).
@@ -475,17 +448,15 @@ int main(int argc, char** argv)
         ~ClearMarkerOnReturn() { report::ClearCrashMarker(); }
     } clearMarkerOnReturn;
 
-    // --after-update [<pid>]: this start is an update's restart (the
-    // updater's relaunch, update/updater.h): no startup check, the update
-    // just checked. The rest of the command line is as without it.
-    if (argc > 1 && std::strcmp(argv[1], "--after-update") == 0)
+    // --after-update [<pid>]: this start is an update's restart
+    // (update/apply.h): no startup check, the update just checked. The rest
+    // of the command line is as without it. An update that was cut off is
+    // finished here, and one that never showed its picture is taken back.
+    if (update::apply::AtStart(argc, argv))
     {
-        int skip = argc > 2 && argv[2][0] >= '0' && argv[2][0] <= '9' ? 2 : 1;
-        fprintf(stderr, "[runtime] started after an update%s%s\n", skip == 2 ? " from pid " : "", skip == 2 ? argv[2] : "");
-        update::NoteAfterUpdate();
-        argv[skip] = argv[0];
-        argv += skip;
-        argc -= skip;
+        report::ClearCrashMarker();
+        report::FlushLog();
+        std::_Exit(0);
     }
     // Anything else starting with '-' is a mistake, not a XEX path.
     if (argc > 1 && argv[1][0] == '-')
@@ -760,6 +731,7 @@ int main(int argc, char** argv)
         }
     }
     report::LogSystemSummary();
+    report::StartClockWatch();
     // Black Edition (#100): the game's own flag, once, before any guest code runs.
     game::black_edition::ApplyAtLaunch();
     // The 360's achievements (game/achievements.h): the SPA among the XEX's
@@ -850,6 +822,8 @@ int main(int argc, char** argv)
     // A clean end: no crash marker left (a crash in the shutdown above still
     // reported one).
     report::ClearCrashMarker();
+    // Restart Now or Go Back was pressed: the other version takes over.
+    update::apply::RestartIfAsked(argc, argv);
     // The session log's last lines are still in its pipe: let them out
     // before _Exit takes the thread that copies them.
     report::FlushLog();

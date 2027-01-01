@@ -155,4 +155,17 @@ namespace hostcpu
         }
 #endif
     }
+
+    void RestoreForExec()
+    {
+#ifdef __linux__
+        if (s_reserving)
+        {
+            cpu_set_t all;
+            CPU_OR(&all, &s_shared, &s_reserved);
+            sched_setaffinity(0, sizeof(all), &all);
+        }
+        prctl(PR_SET_TIMERSLACK, 50'000UL, 0, 0, 0);
+#endif
+    }
 }

@@ -16,6 +16,7 @@
 // speedbreaker-bug-report-v0.1.0-<date>_<time>.zip (a labelled build's, its
 // label and commit after that).
 #include <stdafx.h>
+#include "clock_watch.h"
 #include "report.h"
 #include "internal.h"
 #include "scrub.h"
@@ -256,7 +257,10 @@ namespace report
 
             std::vector<Item> items;
             std::vector<std::string> notes;  // for README.txt
-            items.push_back({ "system.txt", SystemSummary(), now });
+            std::string system = SystemSummary();
+            if (const std::string clock = ClockText(); !clock.empty())
+                system.insert(std::min(system.find("Session: "), system.size()), "Processor clock: " + clock + "\n");  // (below "Power:")
+            items.push_back({ "system.txt", std::move(system), now });
             notes.push_back("system.txt      this computer, the game install, and the settings in effect now");
 
             std::filesystem::path settingsPath = settings::DefaultPath();

@@ -682,12 +682,12 @@ static void Complete()
     // Phase 2's hook: with the signed update list required, it and its signature must be there too.
     std::vector<Asset> listed = full;
     c = CheckComplete(listed, kMac, "0.2.4", false, true);
-    CHECK(!c.complete && c.missing == "SpeedBreaker-update.json missing, SpeedBreaker-update.json.minisig missing", "the list required: '%s'",
+    CHECK(!c.complete && c.missing == "SpeedBreaker-update.json missing, SpeedBreaker-update.json.sig missing", "the list required: '%s'",
         c.missing.c_str());
     listed.push_back(A("SpeedBreaker-update.json", 2000));
     c = CheckComplete(listed, kMac, "0.2.4", false, true);
-    CHECK(!c.complete && c.missing == "SpeedBreaker-update.json.minisig missing" && !c.updateList, "the signature too: '%s'", c.missing.c_str());
-    listed.push_back(A("SpeedBreaker-update.json.minisig", 300));
+    CHECK(!c.complete && c.missing == "SpeedBreaker-update.json.sig missing" && !c.updateList, "the signature too: '%s'", c.missing.c_str());
+    listed.push_back(A("SpeedBreaker-update.json.sig", 300));
     c = CheckComplete(listed, kMac, "0.2.4", false, true);
     CHECK(c.complete && c.updateList, "the list and its signature");
     CHECK(CheckComplete(listed, kMac, "0.2.4", false).updateList, "seen (for the log) when not required");
@@ -702,6 +702,7 @@ struct Rel
     bool prerelease = false;
     std::vector<const char*> files = {};  // each with its .sha256
     bool draft = false;
+    bool list = false;  // the signed update list
 };
 
 static std::string RelJson(const Rel& rel)
@@ -711,6 +712,9 @@ static std::string RelJson(const Rel& rel)
         for (std::string name : { std::string(f), std::string(f) + ".sha256" })
             assets += std::string(assets.empty() ? "" : ",") + R"({"name":")" + name +
                       R"(","state":"uploaded","size":4096,"digest":"sha256:00","uploader":{"login":"x"}})";
+    if (rel.list)
+        for (const char* name : { "SpeedBreaker-update.json", "SpeedBreaker-update.json.sig" })
+            assets += std::string(assets.empty() ? "" : ",") + R"({"name":")" + name + R"(","state":"uploaded","size":900})";
     // This game's repository (release_names.h), so the page is used as is in either game's build.
     return std::string(R"({"tag_name":")") + rel.tag + R"(","name":"SpeedBreaker )" + rel.tag +
            R"(","html_url":"https://github.com/)" SB_GITHUB_REPO R"(/releases/tag/)" + rel.tag +
@@ -819,8 +823,24 @@ static void DesignTable()
               r.why == NoUpdateNow::NotYet && r.headline == "v0.2.4 is available" && r.message == "You have v0.2.3.",
         "row 7: %s", r.log.c_str());
     CHECK(r.log == "v0.2.4 is available (running v0.2.3): https://github.com/" SB_GITHUB_REPO "/releases/tag/v0.2.4; "
-                   "complete for this device (SpeedBreaker-macos.dmg); no update list yet",
+                   "complete for this device (SpeedBreaker-macos.dmg); no update list",
         "row 7 log: '%s'", r.log.c_str());
+    // Update Now: only with the signed list in the release AND a build that installs updates.
+    Rel signedRel = Stable("v0.2.4");
+    signedRel.list = true;
+    Running installs = mac;
+    CHECK(Evaluate(Answer(200, RelJson(signedRel)), installs, now).why == NoUpdateNow::NotYet, "a list, but this build installs nothing");
+    installs.installs = true;
+    CHECK(Evaluate(Answer(200, RelJson(Stable("v0.2.4"))), installs, now).why == NoUpdateNow::NotYet, "no list");
+    r = Evaluate(Answer(200, RelJson(signedRel)), installs, now);
+    CHECK(r.why == NoUpdateNow::None && r.complete && r.asset == "SpeedBreaker-macos.dmg", "Update Now: %s", r.log.c_str());
+    installs.devBuild = true;
+    CHECK(Evaluate(Answer(200, RelJson(signedRel)), installs, now).why == NoUpdateNow::DevBuild, "never a development build");
+    installs = mac;
+    installs.installs = true;
+    installs.device.platform = Platform::IOS;
+    signedRel.files.push_back("SpeedBreaker-0.2.4-ios.ipa");
+    CHECK(Evaluate(Answer(200, RelJson(signedRel)), installs, now).why == NoUpdateNow::Phone, "never an iPhone");
     // Row 8: SteamOS v0.2.4, the latest moved back to v0.2.3 by hand: up to date, never a downgrade.
     r = Evaluate(Answer(200, RelJson(Stable("v0.2.3"))), Run(kDeck, "0.2.4", "v0.2.4"), now);
     CHECK(r.outcome == Outcome::UpToDate && r.message == "The newest release is v0.2.3; this build is newer.", "row 8: %s", r.log.c_str());

@@ -18,6 +18,9 @@
 // The folder reads are std::filesystem's; what it has no word for (the
 // device a folder is on, permission to write, the file system's name, macOS
 // ACLs) is POSIX, and assumed fine on Windows (placement.h).
+#ifdef _WIN32
+#include <platform/os.h>
+#endif
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
@@ -854,6 +857,17 @@ namespace install
             ProgramPath() = Resolved(argv0);
         else
             ProgramPath() = ExecutablePath();
+    }
+
+    std::filesystem::path RunningProgram()
+    {
+#ifdef _WIN32
+        std::wstring name(32768, L'\0');
+        name.resize(GetModuleFileNameW(nullptr, name.data(), DWORD(name.size())));
+        return name;
+#else
+        return ProgramPath().empty() ? ExecutablePath() : ProgramPath();
+#endif
     }
 
     std::filesystem::path BundleFolder()

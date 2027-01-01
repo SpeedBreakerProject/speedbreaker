@@ -1589,11 +1589,11 @@ namespace update
         c.asset = find(file) ? file : "";
         std::vector<std::string> wanted = { file, file + ".sha256" };
         const std::string list = UpdateListName(device);
-        c.updateList = whole(find(list)) && whole(find(list + ".minisig"));
+        c.updateList = whole(find(list)) && whole(find(list + ".sig"));
         if (requireUpdateList)
         {
             wanted.push_back(list);
-            wanted.push_back(list + ".minisig");
+            wanted.push_back(list + ".sig");
         }
         for (const std::string& name : wanted)
             if (!whole(find(name)))
@@ -1725,6 +1725,11 @@ namespace update
                 r.why = NoUpdateNow::Phone;
                 r.whyLine = "Install it with the app you used to install " SB_APP_NAME ", over this one. Deleting the app deletes its saves.";
             }
+            else if (running.installs && c.updateList)
+            {
+                r.why = NoUpdateNow::None;
+                r.whyLine = "Update Now downloads it, checks it, and restarts the game into it. Your saves and settings stay.";
+            }
             else
             {
                 r.why = NoUpdateNow::NotYet;
@@ -1732,7 +1737,7 @@ namespace update
             }
             std::string state = c.complete ? "complete for this device (" + c.asset + ")" : "not complete for this device (" + c.missing + ")";
             if (c.complete && !c.updateList)
-                state += "; no update list yet";
+                state += "; no update list";
             r.log = std::format("{} is available (running {}): {}; {}{}", r.latestTag, running.tag.empty() ? "v" + r.current : running.tag,
                 r.url, state, running.devBuild ? "; a development build" : "");
         }

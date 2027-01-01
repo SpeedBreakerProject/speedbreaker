@@ -39,11 +39,20 @@ BIN="$HERE/lib/SpeedBreaker"
 PORTABLE=0
 [ -f "$HERE/portable.txt" ] && PORTABLE=1
 
+# --version: what this folder's game says it is (an update asks the new
+# version this before installing it: it shows that the game starts here at
+# all). No log file, no message on screen, nothing in the folder changed.
+VERSION_ONLY=0
+if [ "${1:-}" = --version ]; then
+    VERSION_ONLY=1
+    unset DISPLAY WAYLAND_DISPLAY
+fi
+
 # The log: here, or in the data folder if this one isn't writable (or /tmp,
 # the last place a log can go; in portable mode, straight there). On a
 # terminal it's shown as well (`speedbreaker.sh --install ...`).
 LOG_DIR="$HERE"
-if [ ! -w "$LOG_DIR" ]; then
+if [ "$VERSION_ONLY" = 0 ] && [ ! -w "$LOG_DIR" ]; then
     if [ "$PORTABLE" = 1 ]; then
         LOG_DIR="${TMPDIR:-/tmp}"
     else
@@ -52,8 +61,16 @@ if [ ! -w "$LOG_DIR" ]; then
         [ -w "$LOG_DIR" ] || LOG_DIR="${TMPDIR:-/tmp}"
     fi
 fi
-[ -f "$LOG_DIR/last-run.log" ] && mv -f "$LOG_DIR/last-run.log" "$LOG_DIR/previous-run.log"
-if [ -t 2 ]; then
+SWAPPED=${SB_SWAPPED:-}  # the launcher before this one put an update in place and became this one: its log goes on
+unset SB_SWAPPED
+if [ "$VERSION_ONLY" = 1 ]; then
+    exec 3>&1 >&2  # what the launcher says goes to stderr, the game's line to stdout
+elif [ -z "$SWAPPED" ] && [ -f "$LOG_DIR/last-run.log" ]; then
+    mv -f "$LOG_DIR/last-run.log" "$LOG_DIR/previous-run.log"
+fi
+if [ "$VERSION_ONLY" = 1 ] || [ -n "$SWAPPED" ]; then
+    :
+elif [ -t 2 ]; then
     exec > >(tee "$LOG_DIR/last-run.log") 2>&1
 else
     exec > "$LOG_DIR/last-run.log" 2>&1
@@ -63,13 +80,210 @@ say() { echo "[launcher] $*"; }
 say "$(cat "$HERE/VERSION" 2>/dev/null || echo "SpeedBreaker (no VERSION file)"), started $(date '+%F %T %z')"
 [ "$PORTABLE" = 1 ] && say "portable mode: portable.txt in $HERE (data/ and cache/ beside it)"
 
+# An update the game downloaded (Settings > Advanced > Check for Updates >
+# Update Now) waits in .update/; the player's Restart Now wrote the plan,
+# .update/swap, and started this script again. Here, with no game running,
+# the new files take the old ones' places (runtime/update/swap.h explains the
+# folder, and swap.cpp has the same steps in the same order). Each step is a
+# rename and can be repeated: what is done is read from which files are
+# where, so after a power cut the next start, from Steam or anywhere, finishes
+# it. Only names in the plan are moved (they come from the two versions'
+# SHA256SUMS): never the player's own things in this folder. This script
+# comes last, in one step, so there is always one to start.
+# tests/launcher_swap_test.sh runs these functions alone, cut off everywhere.
+
+# swap_entry <folder> <dir|file|gone> <name>: one entry of the plan; fails if
+# it can't be done (then the old one is still, or again, in its place).
+swap_entry() {
+    local now="$1/$3" next="$1/.update/incoming/$3" old="$1/.update/outgoing/$3"
+    case "$2" in
+        gone)
+            [ -e "$now" ] || return 0
+            [ ! -e "$old" ] && mv "$now" "$old" ;;
+        dir)
+            [ -e "$next" ] || return 0
+            if [ -e "$now" ]; then
+                [ ! -e "$old" ] && mv "$now" "$old" || return 1
+            fi
+            mv "$next" "$now" && return 0
+            [ ! -e "$now" ] && [ -e "$old" ] && mv "$old" "$now"
+            return 1 ;;
+        file)
+            [ -e "$next" ] || return 0
+            if [ -e "$now" ] && [ ! -e "$old" ]; then
+                ln "$now" "$old" 2>/dev/null || { cp -p "$now" "$old.part" && mv "$old.part" "$old"; } || return 1
+            fi
+            mv -f "$next" "$now" ;;
+        *) return 1 ;;
+    esac
+}
+
+# finish_swap <folder>: 0 when a decided swap was carried out, 1 when there
+# was none, 2 when it can't be finished (the log says why; the game starts as
+# it is).
+finish_swap() {
+    local dir=$1 u="$1/.update" line word name n=0 ended=0 from="" to="" keep="" plan="" nl=$'\n'
+    [ -f "$u/swap" ] || return 1
+    while IFS= read -r line; do
+        n=$((n + 1))
+        word=${line%% *}
+        name=${line#* }
+        case "$n:$word" in
+            1:*) [ "$line" = "speedbreaker-swap 1" ] || break ;;
+            2:from) from=$name ;;
+            3:to) to=$name ;;
+            4:keep | 4:drop) keep=$word ;;
+            [1-4]:*) break ;;
+            *:dir | *:file | *:gone)
+                case "$name" in
+                    "" | .* | *[!A-Za-z0-9._-]* | data | cache | game | save | saves | portable.txt) break ;;
+                esac
+                plan="$plan$word $name$nl" ;;
+            *:end) ended=1; break ;;
+            *) break ;;
+        esac
+    done < "$u/swap"
+    if [ "$ended" != 1 ] || [ -z "$from" ] || [ -z "$to" ] || [ -z "$plan" ]; then
+        say "update: .update/swap isn't a plan this version knows (line $n): left as it is"
+        return 2
+    fi
+    say "update: $from -> $to"
+    mkdir -p "$u/outgoing" || return 2
+    while read -r word name; do
+        [ -n "$word" ] || continue
+        if ! swap_entry "$dir" "$word" "$name"; then
+            say "update: $name can't be replaced: the game starts as it is"
+            return 2
+        fi
+    done <<< "$plan"
+    # Everything is in place. The version that left is kept for Go Back, or
+    # goes (after going back).
+    if [ "$keep" = keep ]; then
+        if [ -n "$(ls -A "$u/outgoing")" ]; then
+            rm -rf "$u/previous" && mv "$u/outgoing" "$u/previous" || return 2
+        fi
+        [ ! -f "$u/back.new" ] || mv -f "$u/back.new" "$u/back" || return 2
+        echo 0 > "$u/trial"
+    else
+        rm -f "$u/trial"
+    fi
+    rm -rf "$u/outgoing" "$u/incoming"
+    rm -f "$u/ready"
+    sync -f "$u" 2> /dev/null || sync  # (this drive only, where sync can)
+    rm -f "$u/swap" || return 2
+    say "update: done, this is $to now"
+    return 0
+}
+
+# check_trial <folder>: counts the starts of a version that hasn't shown its
+# picture yet (the game removes .update/trial when it does). Started twice
+# without: the version before comes back by itself (0: the swap back is
+# decided, and the game tells the player). 1 otherwise.
+check_trial() {
+    local u="$1/.update" n
+    [ -f "$u/trial" ] || return 1
+    n="$(head -c 1 "$u/trial")"
+    case "$n" in [0-9]) ;; *) n=0 ;; esac
+    if [ "$n" -ge 2 ] && [ -f "$u/back" ]; then
+        if [ -d "$u/previous" ]; then
+            rm -f "$u/ready"
+            rm -rf "$u/incoming"
+            mv "$u/previous" "$u/incoming" || return 1
+        fi
+        if [ -d "$u/incoming" ]; then
+            sed -n '2s/^from //p' "$u/back" > "$u/rolledback"
+            say "update: $(cat "$u/rolledback") was started twice and never showed its picture: the version before comes back"
+            rm -rf "$u/outgoing"
+            rm -f "$u/back.new"
+            mv -f "$u/back" "$u/swap" && return 0
+        fi
+    fi
+    [ "$n" -lt 9 ] && n=$((n + 1))
+    echo "$n" > "$u/trial"
+    return 1
+}
+
+# tidy_update <folder>: an update that was under way, or a version on trial,
+# while the version here is neither of them: the player unpacked another
+# download over this folder meanwhile (the README's way to update by hand).
+# That one stays, and what was left for the others goes. (The game has the
+# same: swap.cpp, Tidy.)
+tidy_update() {
+    local u="$1/.update" here from to
+    here="$(sed -n '1s/^SpeedBreaker[^(]* \(v[0-9][0-9A-Za-z._-]*\) (.*/\1/p' "$1/VERSION" 2> /dev/null)"
+    [ -n "$here" ] || return 0
+    if [ -f "$u/swap" ]; then
+        from="$(sed -n '2s/^from //p' "$u/swap")"
+        to="$(sed -n '3s/^to //p' "$u/swap")"
+        [ -n "$from" ] && [ -n "$to" ] && [ "$here" != "$from" ] && [ "$here" != "$to" ] || return 0
+        say "update: $from -> $to was under way, but this is $here, put here by hand: dropped"
+        rm -f "$u/ready" "$u/trial" "$u/back.new"
+        rm -rf "$u/incoming" "$u/outgoing"
+        rm -f "$u/swap"  # last: cut off before this, the next start does it again
+    elif [ -f "$u/trial" ]; then
+        from="$(sed -n '2s/^from //p' "$u/back" 2> /dev/null)"
+        [ "$here" != "$from" ] || return 0
+        say "update: ${from:-another version} was on trial, but this is $here, put here by hand"
+        rm -f "$u/trial"
+    fi
+    return 0
+}
+
+# hold_update <folder>: .update is this start's alone (file descriptor 9)
+# until let_update_go. The game keeps it locked while it runs, and another
+# start while it swaps. 0: held, or this system has no flock. 1: a game runs
+# here: a second copy beside it changes nothing, and isn't counted as a start
+# without a picture. 3: another start has just put an update in place.
+hold_update() {
+    command -v flock > /dev/null 2>&1 || return 0
+    { exec 9< "$1/.update"; } 2> /dev/null || return 0
+    flock -n 9 2> /dev/null
+    [ $? = 1 ] || return 0
+    [ -f "$1/.update/swap" ] || return 1
+    say "update: another start is putting it in place: waiting for that"
+    flock -w 20 9 2> /dev/null || return 1
+    [ -f "$1/.update/swap" ] || return 3
+    return 0
+}
+let_update_go() { { exec 9<&-; } 2> /dev/null; }
+
+# update_at_start <folder> [<the first argument>]: 0 when another version is
+# in place now than when this start began.
+update_at_start() {
+    local swapped
+    hold_update "$1"
+    case $? in
+        1) let_update_go; return 1 ;;
+        3) let_update_go; return 0 ;;
+    esac
+    tidy_update "$1"
+    finish_swap "$1"
+    swapped=$?
+    # A command (--where, --install ...) shows no picture: it doesn't count.
+    case "${2:-}" in
+        --after-update) ;;
+        --*) [ "$swapped" = 1 ] && swapped=4 ;;
+    esac
+    if [ "$swapped" = 1 ] && check_trial "$1"; then
+        finish_swap "$1"
+        swapped=$?
+    fi
+    let_update_go
+    return "$swapped"
+}
+
+if [ "$VERSION_ONLY" = 0 ] && [ -d "$HERE/.update" ] && update_at_start "$HERE" "${1:-}"; then
+    # The launcher of the version that is here now starts it.
+    SB_SWAPPED=1 exec "$HERE/speedbreaker.sh" "$@"
+fi
+
 # Up to v0.1.0 the game was here at the top, beside this script; since v0.1.1
 # it is lib/SpeedBreaker. A newer release unpacked over an older folder (the
 # README's way to update) leaves the old program behind: an old version that
 # runs if started directly. With the new one in lib/, it goes (or, if it
 # can't be removed, it's renamed aside), once, and the log says so.
 OLD="$HERE/SpeedBreaker"
-if [ -f "$BIN" ] && [ -f "$OLD" ] && [ ! -L "$OLD" ]; then
+if [ "$VERSION_ONLY" = 0 ] && [ -f "$BIN" ] && [ -f "$OLD" ] && [ ! -L "$OLD" ]; then
     if rm -f "$OLD" 2>/dev/null && [ ! -e "$OLD" ]; then
         say "removed SpeedBreaker at the top of this folder: an earlier release's program, left by unpacking this one over it (the game is lib/SpeedBreaker now)"
     elif mv -f "$OLD" "$OLD.old" 2>/dev/null; then
@@ -97,6 +311,10 @@ fi
 # lib/ file it names here (otherwise one line, and the folder is left as it
 # is). tests/launcher_leftovers_test.sh runs this function alone.
 old_libraries() {
+    [ "${VERSION_ONLY:-0}" = 0 ] || return 0
+    # (Half way through an update lib/ can be the new version's while
+    # SHA256SUMS is still the old one's.)
+    [ ! -f "$1/.update/swap" ] || { say "an update isn't finished: libraries of earlier releases not looked for"; return 0; }
     local dir=$1 nl=$'\n' cr=$'\r' line listed rest name f rel
     listed=$nl  # the names SHA256SUMS lists, one a line
     if [ ! -f "$dir/SHA256SUMS" ]; then
@@ -452,5 +670,6 @@ game_logs() {
 game_logs
 say "Game Mode $NFSMW_GAME_MODE, video $SDL_VIDEODRIVER, display ${DISPLAY:-none}${GAMESCOPE_WAYLAND_DISPLAY:+, gamescope $GAMESCOPE_WAYLAND_DISPLAY}"
 
+[ "$VERSION_ONLY" = 1 ] && exec >&3 3>&-
 # exec: Steam's Exit Game stops the game itself (no lifeline needed).
 exec "$LOADER" --library-path "$LIBS" --argv0 "$BIN" "$BIN" "$@"

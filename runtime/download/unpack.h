@@ -1,6 +1,7 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING).
 //
-// Unpacking what downloads bring: sha256sum lines and stored zips.
+// Unpacking what downloads bring: sha256sum lines and zips (stored ones;
+// deflated ones too where the caller says so: an update's on Windows).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -58,7 +59,9 @@ namespace download
         // Below the root: "fonts/a.zst", "fonts" ("" for "<root>/").
         std::string path;
         bool directory = false;
-        uint64_t size = 0;    // stored, so packed = unpacked
+        uint64_t size = 0;    // unpacked
+        uint64_t packed = 0;  // in the archive: the same when stored
+        bool deflated = false;  // method 8 (only where the caller takes it)
         uint64_t headerOffset = 0;  // its local header
     };
 
@@ -72,10 +75,10 @@ namespace download
     // Bytes of the central directory (`dir.size` of them, from `dir.offset`).
     // What gets accepted: README.md.
     ZipCheck ReadZipDirectory(std::string_view bytes, const ZipDirectory& dir,
-        std::string_view root, ZipContents& out);
+        std::string_view root, ZipContents& out, bool deflated = false);
 
     // A local header (kZipLocalHeaderBytes at entry.headerOffset): where the
-    // entry data starts, else 0 (Damaged: not a header, not stored, or the
+    // entry data starts, else 0 (Damaged: not a header, another method, or the
     // data goes past `limit`, which is the central directory offset).
     uint64_t LocalDataOffset(std::string_view header, const ZipEntry& entry,
         uint64_t limit);
@@ -89,7 +92,7 @@ namespace download
     };
 
     ZipCheck OpenZip(const std::filesystem::path& file, std::string_view root,
-        ZipArchive& out);
+        ZipArchive& out, bool deflated = false);
 
     enum class Extract : uint8_t { Ok, Damaged, CantWrite, Cancelled };
 

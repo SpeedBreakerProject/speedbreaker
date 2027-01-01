@@ -1,11 +1,11 @@
-SPEEDBREAKER v0.2.11 FOR WINDOWS: BETA 14
+SPEEDBREAKER v0.2.12 FOR WINDOWS: BETA 15
 =========================================
 
 SpeedBreaker is an unofficial, native port of the Xbox 360 version of
 Need for Speed: Most Wanted (2005) for Windows. It's a static
 recompilation, not an emulator. SpeedBreaker is made by project(u).
 
-THIS IS A BETA. It's the same v0.2.11 as the Mac and SteamOS downloads,
+THIS IS A BETA. It's the same v0.2.12 as the Mac and SteamOS downloads,
 but the Windows version has been tested here on one laptop with Intel
 UHD Graphics and a 60 Hz screen, and players have reported it on NVIDIA
 and AMD graphics cards. 120 and 144 Hz monitors and recent Intel Arc
@@ -89,8 +89,11 @@ Driving:   A / D steer       W gas            S brake, reverse
            Right SMS         Down Blacklist
            (The Left and Right arrows steer too.)
 In menus:  Arrow keys move   Space = A        Backspace or Esc = B
-           Left Shift = X    Left Ctrl = Y    Q / E = LB / RB
-           S / W = LT / RT   Enter = Start    O / L, K / ; = right stick
+           Left Shift = X    Left Ctrl = Y    F / R = LB / RB
+           Q / E = tabs      Enter = Start    O / L, K / ; turn the car
+           W / S zoom (Showcase)
+World Map: Arrow keys move the cursor        Q / E = tabs
+           W / S zoom        Space = GPS      Left Shift = icons
 
 Settings > Controls changes any key and any controller button, by what it
 does: every action has a row with two buttons and two keys. Press A or
@@ -146,10 +149,14 @@ makes the game keep all of that in data and cache folders beside it
 instead, so the folder can move to a USB drive or another PC. It starts
 from scratch there: the game needs installing again into that folder.
 
-To update (from beta 13, for example), extract the new zip into a new
-folder and run it from there: the installed game, your saves and your
-settings in %LOCALAPPDATA%\SpeedBreaker carry over. Then delete the old
-folder. (The game says when a new beta or release is out, once as it
+To update from inside the game (v0.2.12 and newer): open the settings,
+press Update to v..., then Update Now and Restart Now. To return to
+the version before: Settings > Advanced > Go Back.
+
+To update by hand (from beta 14, for example), extract the new zip into
+a new folder and run it from there: the installed game, your saves and
+your settings in %LOCALAPPDATA%\SpeedBreaker carry over. Then delete the
+old folder. (The game says when a new beta or release is out, once as it
 starts: Settings > Advanced > Check for Updates at Startup turns that
 off, and Check for Updates asks by hand. Only the question goes out.)
 
@@ -161,7 +168,7 @@ there. That deletes your saves too.
 REPORTING A BUG
 1. Open the settings, go to the Advanced page and choose Save Bug Report
    (press A or Enter on it, or click it).
-2. A zip file whose name starts with speedbreaker-bug-report-v0.2.11
+2. A zip file whose name starts with speedbreaker-bug-report-v0.2.12
    appears on your Desktop, and a notice says where it went.
 3. Open an issue on the project's GitHub page,
    https://github.com/SpeedBreakerProject/speedbreaker/issues

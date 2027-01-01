@@ -4,6 +4,7 @@
 #include <region/region.h>
 
 #include <array>
+#include <atomic>
 
 #include <kernel/function.h>
 #include <kernel/memory.h>
@@ -28,6 +29,7 @@ namespace
 
     std::array<UnhandledButton, 8> s_listeners{};
     size_t s_listenerCount = 0;
+    std::atomic<bool> s_frontendSeen{ false };
 
     uint32_t Load32(uint32_t address)
     {
@@ -45,6 +47,16 @@ namespace
 
 namespace game::fe
 {
+    void MarkFrontendSeen()
+    {
+        s_frontendSeen.store(true, std::memory_order_relaxed);
+    }
+
+    bool FrontendSeen()
+    {
+        return s_frontendSeen.load(std::memory_order_relaxed);
+    }
+
     uint32_t ScreenOf(uint32_t package)
     {
         const uint32_t callback = package ? Load32(package + kPackageCallback) : 0;

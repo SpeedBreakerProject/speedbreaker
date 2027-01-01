@@ -43,6 +43,10 @@ list(APPEND RUNTIME_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/qrcodegen/qrc
 # .zst files of the texture packs (mods/pack_list.h), on every platform.
 # Part of the runtime, same as qrcodegen, so the iOS app links it too.
 list(APPEND RUNTIME_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/zstd/zstddeclib.c)
+# Monocypher with its SHA-512 Ed25519 (thirdparty/monocypher, vendored, C,
+# unmodified): an update list's signature (update/signature.h).
+list(APPEND RUNTIME_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/monocypher/monocypher.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/monocypher/monocypher-ed25519.c)
 if(APPLE)
     # Apple's own glue for macOS and iOS (the thermal state) is
     # Objective-C++ on Foundation alone, platform/apple/*.mm. Built with the
@@ -200,6 +204,18 @@ if(NOT SB_RELEASE_TAG STREQUAL "")
     if(NOT SB_RELEASE_TAG MATCHES "${sb_tag_re}")
         message(FATAL_ERROR "SB_RELEASE_TAG \"${SB_RELEASE_TAG}\" doesn't match this build's version and platform: expected ${sb_tag_want}")
     endif()
+endif()
+# -DSB_UPDATE_TEST_KEY=<64 hex digits>: a build for tests of Update Now,
+# which trusts lists signed with this key instead of the owner's
+# (update/signature.h). scripts/release/make_update_list.py refuses to list one.
+set(SB_UPDATE_TEST_KEY "" CACHE STRING "Tests only: the public key whose update lists this build trusts")
+if(NOT SB_UPDATE_TEST_KEY STREQUAL "")
+    string(LENGTH "${SB_UPDATE_TEST_KEY}" sb_key_length)
+    if(NOT SB_UPDATE_TEST_KEY MATCHES "^[0-9a-f]+$" OR NOT sb_key_length EQUAL 64)
+        message(FATAL_ERROR "SB_UPDATE_TEST_KEY: 64 lower-case hex digits")
+    endif()
+    message(WARNING "SB_UPDATE_TEST_KEY is set: this build is for tests of Update Now, never for a release")
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/update/signature.cpp PROPERTIES COMPILE_DEFINITIONS "SB_UPDATE_TEST_KEY=\"${SB_UPDATE_TEST_KEY}\"")
 endif()
 add_custom_target(nfsmw_build_info
     COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/build_info.inc

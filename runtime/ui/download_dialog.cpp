@@ -43,6 +43,7 @@ namespace ui
         DownloadDialog s_dialog;
         Step s_step = Step::Job;
         std::string s_focusKey;
+        bool s_begin = false;  // download as soon as the size is known
 
         // Download rate: an average since the download started.
         Clock::time_point s_downloadStart{};
@@ -102,6 +103,7 @@ namespace ui
             if (s_dialog.start)
                 s_dialog.start();
             s_step = Step::Job;
+            s_begin = s_dialog.begin;
             s_downloadStart = {};
         }
 
@@ -370,6 +372,7 @@ namespace ui
         ImGui::Spacing();
 
         bool close = false;
+        std::function<void()> then;
         switch (st.phase)
         {
         case Phase::Idle:
@@ -377,7 +380,13 @@ namespace ui
             close = DrawContacting(st);
             break;
         case Phase::Ready:
-            close = DrawReady(st);
+            if (s_begin)
+            {
+                s_begin = false;
+                download::Download();
+            }
+            else
+                close = DrawReady(st);
             break;
         case Phase::Downloading:
             DrawDownloading(st);
@@ -389,7 +398,13 @@ namespace ui
             DrawInstalling(st);
             break;
         case Phase::Done:
-            close = DrawAfterDone(st);
+            if (s_dialog.then)
+            {
+                then = s_dialog.then;
+                close = true;
+            }
+            else
+                close = DrawAfterDone(st);
             break;
         case Phase::Failed:
             close = DrawFailed(st);
@@ -402,6 +417,8 @@ namespace ui
             ForgetDownloadDialog();
         }
         ImGui::EndPopup();
+        if (then)
+            then();
         return true;
     }
 

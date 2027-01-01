@@ -21,7 +21,7 @@
 
 #include <apu/audio.h>       // the 7.1 Speakers row's note: the output's channels
 #include <game/achievements.h>  // the achievement list, manual import and reset
-#include <game/controller_keys.h>    // NFSMW operation key table and Control Type 1-10 mapping
+#include <game/controller_keys.h>    // NFSMW operation key & screen-aware mapping
 #include <game/controller_layout.h>  // Settings > Controls > Controller (#27)
 #include <game/controller_remap.h>   // detected Xbox 360 Control Type (1-10)
 #include <game/language.h>   // the Language row's note: what the installed files give
@@ -32,6 +32,7 @@
 #include <mods/mods.h>       // mod rows on the Mods page: downloaded or not
 #include <region/region.h>   // the ESRB row: USA only
 #include <report/report.h>
+#include <update/apply.h>
 #include <update/updater.h>  // the footer's "Update to v0.2.5"; CheckOffered: whether the rows are there
 #include <user/key_names.h>  // a key's name in the file, when SDL has none
 #include <user/settings.h>
@@ -57,6 +58,7 @@ namespace ui
     {
         using settings::Category;
         using settings::Id;
+        namespace pad = game::controller;
 
         Category s_category = Category::Display;
         bool s_tabPending = false;   // s_category was changed by LB/RB; the tab bar catches up next frame
@@ -66,10 +68,11 @@ namespace ui
         bool s_describedBugReport = false;  // ...or Save Bug Report's
         bool s_describedTestVibration = false;  // Settings > Input > Test Vibration
         bool s_describedUpdate = false;     // ...or Check for Updates'
+        bool s_describedGoBack = false;     // ...or Go Back's
         bool s_opened = true;        // just opened: take focus
         // The Controls page: each row has up to 4 cells:
-        //   0 = Controller Primary   (all 38 operations)
-        //   1 = Controller Secondary (all 38 operations)
+        //   0 = Controller Primary   (all operations)
+        //   1 = Controller Secondary (all operations)
         //   2 = Keyboard Primary
         //   3 = Keyboard Secondary
         Id s_waiting = Id::Count;    // the Key option a row waits for; Count: no wait
@@ -81,7 +84,6 @@ namespace ui
         int s_slot = 2;              // 0: Ctrl Primary, 1: Ctrl Secondary, 2: Kb Primary, 3: Kb Secondary
         constexpr const char* kPressAKey = "Press a key";
         constexpr const char* kNoKey = "none";
-        namespace pad = game::controller;
         game::keys::Operation s_padWaitingOp = game::keys::Operation::Count;
         bool s_padWaitingSecondary = false;
         uint32_t s_padHeld = 0;      // PadInputsHeld's bits when wait began
@@ -250,7 +252,7 @@ namespace ui
             const pad::Action padAct = game::keys::ControllerActionFor(op);
             if (padAct != pad::Action::Count && customLayoutMap)
                 return game::keys::PadInputFromControllerInput(padLayout[size_t(padAct)]);
-            if (padAct == pad::Action::Count)
+            if (padAct == pad::Action::Count && game::keys::HasPadControl(op))
                 if (const hid::keymap::Control custom = StoredOpPadPrimaryCtrl(op); custom != hid::keymap::Control::Count)
                     return custom;
             return Non27NativeDefault(op, activeType, customLayoutMap);
@@ -259,13 +261,21 @@ namespace ui
         bool SameNon27Group(game::keys::Operation a, game::keys::Operation b)
         {
             using Op = game::keys::Operation;
+            if (!game::keys::HasPadControl(a) || !game::keys::HasPadControl(b))
+                return false;
+            if (game::keys::ControllerActionFor(a) != pad::Action::Count ||
+                game::keys::ControllerActionFor(b) != pad::Action::Count)
+                return false;
             const auto ctxA = game::keys::kEntries[size_t(a)].context;
             const auto ctxB = game::keys::kEntries[size_t(b)].context;
             if (ctxA == game::keys::Context::Menu || ctxB == game::keys::Context::Menu)
                 return ctxA == game::keys::Context::Menu && ctxB == game::keys::Context::Menu;
-            if (game::keys::ControllerActionFor(a) != pad::Action::Count ||
-                game::keys::ControllerActionFor(b) != pad::Action::Count)
-                return false;
+            const bool garageA = (ctxA == game::keys::Context::Camera || ctxA == game::keys::Context::Showcase);
+            const bool garageB = (ctxB == game::keys::Context::Camera || ctxB == game::keys::Context::Showcase);
+            if (garageA || garageB)
+                return garageA && garageB;
+            if (ctxA == game::keys::Context::WorldMap || ctxB == game::keys::Context::WorldMap)
+                return ctxA == game::keys::Context::WorldMap && ctxB == game::keys::Context::WorldMap;
             const bool steerA = (a == Op::SteerLeft || a == Op::SteerRight);
             const bool steerB = (b == Op::SteerLeft || b == Op::SteerRight);
             return steerA == steerB;
@@ -372,15 +382,15 @@ namespace ui
             return name == "?" || name == kNoKey ? "That key" : name;
         }
 
-        // The other operations in the same context group (Driving+HUD vs Menus)
-        // that have any of this row's keys, in page order, each once; "" when none.
-        std::string SharedWith(settings::Id id1, settings::Id id2, game::keys::Context context)
+        // The other operations in the same active screen scope that share any of
+        // this row's keys, in page order, each once; "" when none.
+        std::string SharedWith(settings::Id id1, settings::Id id2, game::keys::Operation op)
         {
             const double mine[2] = { settings::GetStoredValue(id1), settings::GetStoredValue(id2) };
             std::string text;
             for (const auto& other : game::keys::kEntries)
             {
-                if (other.id == id1 || !game::keys::SameGroup(other.context, context))
+                if (other.id == id1 || !game::keys::OperationsConflict(op, other.op))
                     continue;
                 const double theirs[2] = { settings::GetStoredValue(other.id), settings::GetStoredValue(other.id2) };
                 bool shared = false;
@@ -412,14 +422,13 @@ namespace ui
         {
             if (size_t(targetCtrl) >= hid::keymap::kControls)
                 return {};
-            const auto& selfEntry = game::keys::kEntries[size_t(selfOp)];
             std::string text;
             auto addLabel = [&](const char* name) {
                 text += (text.empty() ? "" : ", ") + std::string(name);
             };
             for (const auto& other : game::keys::kEntries)
             {
-                if (!game::keys::SameGroup(other.context, selfEntry.context))
+                if (other.op != selfOp && !game::keys::OperationsConflict(selfOp, other.op))
                     continue;
                 const bool samePrim = other.op == selfOp && !selfSecondary;
                 if (!samePrim)
@@ -441,6 +450,26 @@ namespace ui
                 }
             }
             return text;
+        }
+
+        std::string FormatOpBindings(game::keys::Operation op, int activeType)
+        {
+            const auto& entry = game::keys::kEntries[size_t(op)];
+            const pad::Layout padLayout = pad::StoredLayout();
+            const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout());
+            std::string pad = PadCtrlLabel(EffectiveOpPadPrimaryCtrl(op, padLayout, customLayoutMap, activeType));
+            if (const hid::keymap::Control sec = StoredOpPadSecondaryCtrl(op); sec != hid::keymap::Control::Count)
+                pad += "/" + std::string(PadCtrlLabel(sec));
+            const std::string k1 = KeyLabel(settings::GetStoredValue(entry.id));
+            const std::string k2 = KeyLabel(settings::GetStoredValue(entry.id2));
+            std::string key;
+            if (k1 != kNoKey && k2 != kNoKey)
+                key = k1 + "/" + k2;
+            else if (k1 != kNoKey)
+                key = k1;
+            else if (k2 != kNoKey)
+                key = k2;
+            return key.empty() ? pad : (key + " (" + pad + ")");
         }
 
         // A key cell is as wide as the widest name among the operation keys,
@@ -480,7 +509,7 @@ namespace ui
 
         bool IsPadOption(Id id)
         {
-            return id >= Id::PadGas && id <= Id::PadMenuExtraRS;
+            return id >= Id::PadGas && id <= Id::PadMapBack;
         }
 
         ImU32 XboxBadgeColor(hid::keymap::Control in)
@@ -635,6 +664,21 @@ namespace ui
             return true;
         }
 
+        void RestartApplyLine(const settings::Option& o)
+        {
+            if (const char* env = settings::EnvOverride(o.id))
+                ImGui::TextDisabled("%s sets this for this run: %s. The choice here is saved for later runs.", env,
+                    ValueText(o, settings::GetValue(o.id)).c_str());
+            else if (settings::RestartPending(o.id))
+            {
+                PushAccentText();
+                ImGui::TextUnformatted("Takes effect the next time the game starts.");
+                PopAccentText();
+            }
+            else
+                ImGui::TextDisabled("Changes take effect the next time the game starts.");
+        }
+
         // Row of a Restart option (Fixes, Mods): current state (currentText,
         // or the entry label), description, restart note.
         void RestartRow(const settings::Option& o, const char* (*currentText)(double choice) = nullptr)
@@ -673,17 +717,8 @@ namespace ui
             }
             if (ModActionLine(o, choice))
                 ;  // the RESTART marker covers the rest
-            else if (env)
-                ImGui::TextDisabled("%s sets this for this run: %s. The choice here is saved for later runs.", env,
-                    ValueText(o, settings::GetValue(o.id)).c_str());
-            else if (settings::RestartPending(o.id))
-            {
-                PushAccentText();
-                ImGui::TextUnformatted("Takes effect the next time the game starts.");
-                PopAccentText();
-            }
             else
-                ImGui::TextDisabled("Changes take effect the next time the game starts.");
+                RestartApplyLine(o);
         }
 
         // A row the menu shows: not hidden, a mod's only while its pack is on
@@ -749,6 +784,14 @@ namespace ui
             return nullptr;
         }
 
+        void FocusRow(ImGuiID rowId, bool& focused)
+        {
+            ImGui::SetFocusID(rowId, ImGui::GetCurrentWindow());
+            if (ImGuiContext* g = ImGui::GetCurrentContext())
+                g->NavCursorVisible = true;
+            focused = true;
+        }
+
         void OptionRow(const settings::Option& o, float valueWidth, bool focus)
         {
             float s = Scale();
@@ -770,7 +813,10 @@ namespace ui
             // Locked rows stay focusable so controller users can read the reason.
             bool activated = ImGui::Selectable("##row", false,
                 ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap, ImVec2(0, rowHeight));
+            const ImGuiID rowId = ImGui::GetItemID();
             bool focused = ImGui::IsItemFocused();
+            if (focus)
+                FocusRow(rowId, focused);
             bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
             if (o.category == Category::Achievements ? hovered || activated : focused || (hovered && s_described == Id::Count))
                 s_described = o.id;
@@ -1085,17 +1131,13 @@ namespace ui
 
         void FocusHoveredRow(ImGuiID rowId, bool hoverMove, bool& focused)
         {
-            if (!hoverMove || focused)
-                return;
-            ImGui::SetFocusID(rowId, ImGui::GetCurrentWindow());
-            if (ImGuiContext* g = ImGui::GetCurrentContext())
-                g->NavCursorVisible = true;
-            focused = true;
+            if (hoverMove && !focused)
+                FocusRow(rowId, focused);
         }
 
         // Unified Controls row with 4 cells:
-        //   0 = Controller Primary   (all 38 operations)
-        //   1 = Controller Secondary (all 38 operations)
+        //   0 = Controller Primary   (#27, non-#27 editable, or fixed native label)
+        //   1 = Controller Secondary
         //   2 = Keyboard Primary
         //   3 = Keyboard Secondary
         void ControlsRow(const char* label, settings::Id id1, settings::Id id2,
@@ -1104,11 +1146,12 @@ namespace ui
             const char* padText2, ImU32 padColor2, bool padDimmed2,
             const pad::Layout& padLayout, bool padCustom, int activeType,
             float padCellWidth, float badgeColWidth, float keyColWidth, bool focus,
-            bool* outFocused = nullptr)
+            bool* outFocused = nullptr, bool disabled = false)
         {
             const float s = Scale();
             const float rowHeight = RowHeight();
             const bool hasPad27 = padAction != pad::Action::Count;
+            const bool padEditable = game::keys::HasPadControl(op);
             const int uiId = int(id1);
             const int minSlot = 0;
             const int maxSlot = 3;
@@ -1128,7 +1171,10 @@ namespace ui
             const bool hoverMove = HoverCanMoveFocus(hovered);
             const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
             const ImGuiIO& io = ImGui::GetIO();
-            FocusHoveredRow(rowId, hoverMove, focused);
+            if (focus)
+                FocusRow(rowId, focused);
+            else
+                FocusHoveredRow(rowId, hoverMove, focused);
             if (outFocused)
                 *outFocused = focused;
 
@@ -1140,15 +1186,15 @@ namespace ui
                 s_describedSlotIsPad = activeSlot <= 1;
                 s_describedPadSec = s_describedSlotIsPad && activeSlot == 1;
             }
-            const float mid = RowLabel(labelPos, label);
+            const float mid = RowLabel(labelPos, label, disabled);
 
             if (focused && s_slotRow != uiId)
                 s_slotRow = uiId;
             const bool waitingKey = s_waiting == id1 || s_waiting == id2;
-            if (waitingKey && !focused)
+            if (waitingKey && (disabled || !focused))
                 EndWait();
             const bool waitingPad = s_padWaitingOp == op;
-            if (waitingPad && !focused)
+            if (waitingPad && (disabled || !padEditable || !focused))
             {
                 fprintf(stderr, "[settings] menu: %s: no new button (the cursor moved on)\n", settings::Info(id1).label);
                 EndPadWait();
@@ -1174,7 +1220,7 @@ namespace ui
             const float cellX[2] = { min.x, min.x + cell + gap };
             ImDrawList* draw = ImGui::GetWindowDrawList();
 
-            if (hoverMove)
+            if (!disabled && hoverMove)
             {
                 const float mx = io.MousePos.x;
                 if (mx >= padCellX[0] && mx < padCellX[0] + padCellWidth)
@@ -1192,7 +1238,7 @@ namespace ui
                 || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)
                 || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
 
-            if (waitingPad && focused)
+            if (!disabled && padEditable && waitingPad && focused)
             {
                 const bool sec = s_padWaitingSecondary;
                 const bool allowLS = !hasPad27;
@@ -1211,6 +1257,7 @@ namespace ui
                     const pad::Layout baseLayout = pad::IsDefault(padLayout)
                         ? game::keys::SeedPadLayoutFromControlType(activeType)
                         : padLayout;
+                    const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout());
                     if (hasPad27 && (!sec || op == game::keys::Operation::LookBack))
                     {
                         const pad::Input input = game::keys::ControllerInputFromPadInput(ctrl);
@@ -1231,7 +1278,7 @@ namespace ui
                     }
                     else if (!hasPad27 && !sec)
                     {
-                        AssignNon27Primary(op, ctrl, padLayout, !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout()), activeType);
+                        AssignNon27Primary(op, ctrl, padLayout, customLayoutMap, activeType);
                     }
                     else
                     {
@@ -1239,14 +1286,14 @@ namespace ui
                             SetPadLayout(baseLayout);
                         const hid::keymap::Control primaryCtrl = hasPad27
                             ? game::keys::PadInputFromControllerInput(baseLayout[size_t(padAction)])
-                            : EffectiveOpPadPrimaryCtrl(op, padLayout, !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout()), activeType);
+                            : EffectiveOpPadPrimaryCtrl(op, padLayout, customLayoutMap, activeType);
                         SetOpPadSecondaryCtrl(op, ctrl == primaryCtrl ? hid::keymap::Control::Count : ctrl);
                     }
                     s_padTaken = 1u << bitIdx;
                     EndPadWait();
                 }
             }
-            else if (activated && byPointer)
+            else if (!disabled && activated && byPointer)
             {
                 if (waitingKey)
                     EndWait();
@@ -1265,15 +1312,18 @@ namespace ui
                         break;
                     }
             }
-            else if (activated && !byPointer && byActivateKey && s_waiting == Id::Count && !WaitingForPad())
+            else if (!disabled && activated && !byPointer && byActivateKey && s_waiting == Id::Count && !WaitingForPad())
             {
                 if (activeSlot <= 1)
                 {
-                    s_padWaitingOp = op;
-                    s_padWaitingSecondary = (activeSlot == 1);
-                    s_padHeld = PadInputsHeld(!hasPad27);
-                    fprintf(stderr, "[settings] menu: %s (%s): waiting for a button\n",
-                        settings::Info(id1).label, s_padWaitingSecondary ? "secondary" : "primary");
+                    if (padEditable)
+                    {
+                        s_padWaitingOp = op;
+                        s_padWaitingSecondary = (activeSlot == 1);
+                        s_padHeld = PadInputsHeld(!hasPad27);
+                        fprintf(stderr, "[settings] menu: %s (%s): waiting for a button\n",
+                            settings::Info(id1).label, s_padWaitingSecondary ? "secondary" : "primary");
+                    }
                 }
                 else
                 {
@@ -1281,14 +1331,14 @@ namespace ui
                     s_refused = SDL_SCANCODE_UNKNOWN;
                 }
             }
-            else if (focused && s_waiting == Id::Count && !WaitingForPad() && !popupOpen)
+            else if (!disabled && focused && s_waiting == Id::Count && !WaitingForPad() && !popupOpen)
             {
                 if (Pressed(ImGuiKey_GamepadDpadLeft) || Pressed(ImGuiKey_GamepadLStickLeft) || Pressed(ImGuiKey_LeftArrow))
                     s_slot = std::max(minSlot, activeSlot - 1);
                 if (Pressed(ImGuiKey_GamepadDpadRight) || Pressed(ImGuiKey_GamepadLStickRight) || Pressed(ImGuiKey_RightArrow))
                     s_slot = std::min(maxSlot, activeSlot + 1);
                 const bool plain = !ShiftHeld(io) && !OtherModHeld(io);
-                if (activeSlot == 0)
+                if (activeSlot == 0 && padEditable)
                 {
                     if ((plain && ImGui::IsKeyPressed(ImGuiKey_1, false))
                         || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false))
@@ -1310,7 +1360,7 @@ namespace ui
                         }
                     }
                 }
-                else if (activeSlot == 1)
+                else if (activeSlot == 1 && padEditable)
                 {
                     if (op == game::keys::Operation::LookBack)
                     {
@@ -1340,7 +1390,7 @@ namespace ui
                         }
                     }
                 }
-                else
+                else if (activeSlot >= 2)
                 {
                     const int keyIdx = activeSlot - 2;
                     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false) || (plain && ImGui::IsKeyPressed(ImGuiKey_2, false)))
@@ -1363,28 +1413,33 @@ namespace ui
             // for both Rect and AddText inside the Xbox badge pills.
             ImGui::TablePushColumnChannel(1);
             {
-                const bool wait1 = waitingPad && !s_padWaitingSecondary;
-                const bool wait2 = waitingPad && s_padWaitingSecondary;
-                const bool chosen1 = focused && activeSlot == 0;
-                const bool chosen2 = focused && activeSlot == 1;
+                const ImU32 disabledCol = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+                const bool wait1 = !disabled && padEditable && waitingPad && !s_padWaitingSecondary;
+                const bool wait2 = !disabled && padEditable && waitingPad && s_padWaitingSecondary;
+                const bool chosen1 = !disabled && focused && activeSlot == 0;
+                const bool chosen2 = !disabled && focused && activeSlot == 1;
                 const char* disp1 = wait1 ? "Press btn" : padText1;
-                const ImU32 col1 = (padDimmed1 && !chosen1 && !wait1) ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : padColor1;
-                DrawBadge(ImVec2(padCellX[0], badgeMin.y), padCellWidth, mid, disp1, col1, true, chosen1, wait1);
+                const ImU32 col1 = disabled ? disabledCol
+                    : ((padDimmed1 && !chosen1 && !wait1) ? disabledCol : padColor1);
+                DrawBadge(ImVec2(padCellX[0], badgeMin.y), padCellWidth, mid, disp1, col1, !disabled && padEditable, chosen1, wait1);
                 const char* disp2 = wait2 ? "Press btn" : padText2;
-                const ImU32 col2 = (padDimmed2 && !chosen2 && !wait2) ? ImGui::GetColorU32(ImGuiCol_TextDisabled) : padColor2;
-                DrawBadge(ImVec2(padCellX[1], badgeMin.y), padCellWidth, mid, disp2, col2, true, chosen2, wait2);
+                const ImU32 col2 = disabled ? disabledCol
+                    : ((padDimmed2 && !chosen2 && !wait2) ? disabledCol : padColor2);
+                DrawBadge(ImVec2(padCellX[1], badgeMin.y), padCellWidth, mid, disp2, col2, !disabled && padEditable, chosen2, wait2);
             }
             ImGui::TablePopColumnChannel();
 
             for (int i = 0; i < 2; i++)
             {
-                const bool waitingHere = s_waiting == ids[i];
-                const bool chosen = focused && activeSlot == (2 + i);
+                const bool waitingHere = !disabled && s_waiting == ids[i];
+                const bool chosen = !disabled && focused && activeSlot == (2 + i);
                 const double stored = settings::GetStoredValue(ids[i]);
                 const std::string text = waitingHere ? kPressAKey : KeyLabel(stored);
                 const ImVec2 size = ImGui::CalcTextSize(text.c_str());
                 ImU32 color;
-                if (waitingHere)
+                if (disabled)
+                    color = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+                else if (waitingHere)
                 {
                     PushAccentText();
                     color = ImGui::GetColorU32(ImGuiCol_Text);
@@ -1396,7 +1451,7 @@ namespace ui
                     color = ImGui::GetColorU32(stored == double(settings::keynames::kNone) ? ImGuiCol_TextDisabled : ImGuiCol_Text);
                 const ImVec2 at(cellX[i] + (cell - size.x) * 0.5f, CentredTextTop(mid));
                 draw->AddText(at, color, text.c_str());
-                if (chosen)
+                if (!disabled && chosen)
                     draw->AddLine(ImVec2(at.x, at.y + size.y + 2.0f * s), ImVec2(at.x + size.x, at.y + size.y + 2.0f * s), color, 1.0f * s);
             }
             ImGui::PopID();
@@ -1539,6 +1594,14 @@ namespace ui
         {
             if (ActionRow("check-updates", "Check for Updates", UpdateRowValue(), valueWidth, s_describedUpdate))
                 OpenUpdateDialog();
+        }
+
+        // The version before the last update, while it is kept (update/apply.h).
+        void GoBackRow(float valueWidth)
+        {
+            if (const std::string previous = update::apply::PreviousLabel(); !previous.empty())
+                if (ActionRow("go-back", ("Go Back to " + previous).c_str(), "Restart", valueWidth, s_describedGoBack))
+                    OpenRestartDialog(true);
         }
 
         // A second press on the same row confirms the same operation.
@@ -1731,6 +1794,12 @@ namespace ui
                 UpdateRowHelp();
                 return;
             }
+            if (s_describedGoBack)
+            {
+                ImGui::TextWrapped("The last update kept the version before it. Going back restarts the game as that version; your saves "
+                                   "and settings stay.");
+                return;
+            }
             if (s_describedBugReport)
             {
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -1816,21 +1885,37 @@ namespace ui
             {
                 const auto& waitEntry = game::keys::kEntries[size_t(s_padWaitingOp)];
                 const char* opLabel = settings::Info(waitEntry.id).label;
-                const pad::Action padAct = game::keys::ControllerActionFor(s_padWaitingOp);
-                const bool is27Slot = padAct != pad::Action::Count && (!s_padWaitingSecondary || s_padWaitingOp == game::keys::Operation::LookBack);
-                const bool isMenuPrim = waitEntry.context == game::keys::Context::Menu && !s_padWaitingSecondary;
-                const char* slotName = s_padWaitingSecondary ? "Secondary" : "Primary";
+                const char* ctxName = [&] {
+                    switch (waitEntry.context)
+                    {
+                    case game::keys::Context::Driving:  return "driving";
+                    case game::keys::Context::Hud:      return "HUD";
+                    case game::keys::Context::Menu:     return "menu";
+                    case game::keys::Context::Camera:   return "car camera";
+                    case game::keys::Context::Showcase: return "showcase";
+                    case game::keys::Context::WorldMap: return "world map";
+                    }
+                    return "menu";
+                }();
                 PushAccentText();
-                if (is27Slot)
-                    ImGui::TextWrapped("Press the Xbox 360 input for %s (%s; swaps if used elsewhere).", opLabel, slotName);
-                else if (isMenuPrim)
-                    ImGui::TextWrapped("Press the Xbox 360 input for %s (Primary; swaps with menu actions).", opLabel);
-                else if (!s_padWaitingSecondary)
-                    ImGui::TextWrapped("Press the Xbox 360 input for %s (Primary).", opLabel);
+                if (!s_padWaitingSecondary)
+                    ImGui::TextWrapped("Press the Xbox 360 input for %s (Primary; swaps with %s actions).", opLabel, ctxName);
                 else
-                    ImGui::TextWrapped("Press a second Xbox 360 input for %s (%s).", opLabel, slotName);
+                    ImGui::TextWrapped("Press a second Xbox 360 input for %s (Secondary).", opLabel);
                 PopAccentText();
                 DrawKeyHints({ { "Start", "Cancel" }, { "Esc", "Cancel" } });
+                return;
+            }
+            if (s_describedOp == game::keys::Operation::NextSong && !settings::GetBool(Id::InGameTraxSkip))
+            {
+                const int activeType = game::controller::DetectedControlType();
+                ImGui::TextWrapped("%s", settings::Info(Id::KeyNextSong).description);
+                PushAccentText();
+                ImGui::TextWrapped("Disabled: turn on \"%s\" in Settings > Fixes to enable and edit this.",
+                    settings::Info(Id::InGameTraxSkip).label);
+                PopAccentText();
+                ImGui::TextDisabled("Original game ignores HUD Next Song (%s) while driving.",
+                    PadCtrlLabel(game::keys::PadInputFor(game::keys::Operation::NextSong, activeType)));
                 return;
             }
             if (s_describedSlotIsPad && s_describedOp != game::keys::Operation::Count)
@@ -1839,12 +1924,11 @@ namespace ui
                 const auto& opEntry = game::keys::kEntries[size_t(op)];
                 const settings::Option& rowOpt = settings::Info(opEntry.id);
                 const pad::Action padAct = game::keys::ControllerActionFor(op);
-                const bool isLookBackSec = s_describedPadSec && op == game::keys::Operation::LookBack;
+                const bool isLookBackSec = op == game::keys::Operation::LookBack && s_describedPadSec;
                 const bool is27Slot = padAct != pad::Action::Count && (!s_describedPadSec || isLookBackSec);
-                const int activeType = game::controller::DetectedControlType();
                 const pad::Layout padLayout = pad::StoredLayout();
-                const pad::SecondaryLayout secLayout = pad::StoredSecondaryLayout();
-                const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(secLayout);
+                const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout());
+                const int activeType = game::controller::DetectedControlType();
                 bool canReset = false;
                 ImGui::TextWrapped("%s", rowOpt.description);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -1852,10 +1936,10 @@ namespace ui
                 {
                     const hid::keymap::Control cur = StoredOpPadSecondaryCtrl(op);
                     const std::string also = PadSharedWith(cur, op, true, padLayout, customLayoutMap, activeType);
-                    ImGui::TextWrapped("Controller Secondary: %s%s%s.",
+                    ImGui::TextWrapped("Controller Secondary: %s.%s%s",
                         size_t(cur) < hid::keymap::kControls ? PadCtrlLabel(cur) : "none (optional dual button)",
-                        also.empty() ? "" : " (Also: ",
-                        also.empty() ? "" : (also + ")").c_str());
+                        also.empty() ? "" : "  Also: ",
+                        also.empty() ? "" : (also + ".").c_str());
                     canReset = cur != hid::keymap::Control::Count;
                 }
                 else if (is27Slot)
@@ -1876,7 +1960,7 @@ namespace ui
                         ImGui::TextWrapped("Controller %s: Custom (%s; Control Type %d default: %s).%s%s",
                             isLookBackSec ? "Secondary" : "Primary",
                             pad::Info(cur).label, activeType, pad::Info(defIn).label,
-                            also.empty() ? "" : " Also: ", also.c_str());
+                            also.empty() ? "" : "  Also: ", also.empty() ? "" : (also + ".").c_str());
                     }
                 }
                 else
@@ -1887,7 +1971,16 @@ namespace ui
                     if (!canReset)
                     {
                         if (opEntry.context == game::keys::Context::Menu)
-                            ImGui::TextWrapped("Controller Primary: Menu default (%s; changing switches Menus to Custom).",
+                            ImGui::TextWrapped("Controller Primary: Menu default (%s; changing switches Menus & Shops to Custom).",
+                                PadCtrlLabel(defCtrl));
+                        else if (opEntry.context == game::keys::Context::Camera)
+                            ImGui::TextWrapped("Controller Primary: Car Camera default (%s; changing switches Garage & Showcase to Custom).",
+                                PadCtrlLabel(defCtrl));
+                        else if (opEntry.context == game::keys::Context::Showcase)
+                            ImGui::TextWrapped("Controller Primary: Showcase default (%s; changing switches Garage & Showcase to Custom).",
+                                PadCtrlLabel(defCtrl));
+                        else if (opEntry.context == game::keys::Context::WorldMap)
+                            ImGui::TextWrapped("Controller Primary: World Map default (%s; changing switches World Map to Custom).",
                                 PadCtrlLabel(defCtrl));
                         else
                             ImGui::TextWrapped("Controller Primary: Control Type %d (%s; changing switches to Custom).",
@@ -1898,7 +1991,7 @@ namespace ui
                         const std::string also = PadSharedWith(storedPrim, op, false, padLayout, customLayoutMap, activeType);
                         ImGui::TextWrapped("Controller Primary: Custom (%s; default: %s).%s%s",
                             PadCtrlLabel(storedPrim), PadCtrlLabel(defCtrl),
-                            also.empty() ? "" : " Also: ", also.c_str());
+                            also.empty() ? "" : "  Also: ", also.empty() ? "" : (also + ".").c_str());
                     }
                 }
                 ImGui::PopStyleColor();
@@ -1927,7 +2020,6 @@ namespace ui
                 const auto& opEntry = game::keys::EntryOf(o.id);
                 const settings::Id id1 = opEntry.id;
                 const settings::Id id2 = opEntry.id2;
-                const game::keys::Context kctx = opEntry.context;
                 if (s_waiting == id1 || s_waiting == id2)
                 {
                     const char* slotName = s_waiting == id1 ? "Primary" : "Secondary";
@@ -1942,30 +2034,29 @@ namespace ui
                     return;
                 }
                 const int activeType = game::controller::DetectedControlType();
-                const pad::Layout padLayout = pad::StoredLayout();
-                const pad::SecondaryLayout secLayout = pad::StoredSecondaryLayout();
-                const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(secLayout);
                 const game::keys::Operation op = opEntry.op;
+                const pad::Layout padLayout = pad::StoredLayout();
+                const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(pad::StoredSecondaryLayout());
                 std::string xboxLabel = PadCtrlLabel(EffectiveOpPadPrimaryCtrl(op, padLayout, customLayoutMap, activeType));
                 if (op == game::keys::Operation::LookBack)
                 {
                     if (customLayoutMap)
-                        xboxLabel += std::string(" / ") + PadBadgeLabel(padLayout[size_t(pad::Action::LookBack2)]);
+                    {
+                        if (padLayout[size_t(pad::Action::LookBack2)] != pad::Input::Count)
+                            xboxLabel += std::string(" / ") + PadBadgeLabel(padLayout[size_t(pad::Action::LookBack2)]);
+                    }
                     else if (activeType == 1 || activeType == 6)
                         xboxLabel += " / LB";
                 }
-                else
+                else if (const hid::keymap::Control secCtrl = StoredOpPadSecondaryCtrl(op); secCtrl != hid::keymap::Control::Count)
                 {
-                    const hid::keymap::Control secCtrl = StoredOpPadSecondaryCtrl(op);
-                    if (secCtrl != hid::keymap::Control::Count)
-                        xboxLabel += std::string(" / ") + PadCtrlLabel(secCtrl);
+                    xboxLabel += std::string(" / ") + PadCtrlLabel(secCtrl);
                 }
+                const std::string also = SharedWith(id1, id2, op);
                 ImGui::TextWrapped("%s", o.description);
-                std::string also = SharedWith(id1, id2, kctx);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                ImGui::TextWrapped("Xbox 360: %s.%s%s%s",
-                    xboxLabel.c_str(),
-                    also.empty() ? "" : "  Also: ", also.c_str(), also.empty() ? "" : ".");
+                ImGui::TextWrapped("Xbox 360: %s.%s%s", xboxLabel.c_str(),
+                    also.empty() ? "" : "  Also: ", also.empty() ? "" : (also + ".").c_str());
                 ImGui::PopStyleColor();
                 DrawKeyHints({
                     { "Enter", "Set" },
@@ -2019,7 +2110,14 @@ namespace ui
             }
             if (o.id == Id::MainMenuQuit)
             {
-                RestartRow(o, [](double choice) { return choice != 0.0 ? "Quit enabled" : "Original behavior"; });
+                const char* env = settings::EnvOverride(o.id);
+                const double choice = env ? settings::GetValue(o.id) : settings::GetStoredValue(o.id);
+                const int activeType = game::controller::DetectedControlType();
+                ImGui::TextDisabled("Current: %s   |   Trigger: Menus & Shops > Back (%s)",
+                    choice != 0.0 ? "Quit enabled." : "Original behavior.",
+                    FormatOpBindings(game::keys::Operation::MenuBack, activeType).c_str());
+                RowDescription(o);
+                RestartApplyLine(o);
                 return;
             }
             if (o.id == Id::FixCopSpoilerDamage || o.id == Id::FixTimebug || o.id == Id::FixSpeedCameraSigns)
@@ -2120,8 +2218,13 @@ namespace ui
             }
             else if (o.id == Id::InGameTraxSkip)
             {
+                const int activeType = game::controller::DetectedControlType();
                 ImGui::TextDisabled("Current: %s", settings::GetBool(o.id) ? "Allow skip." : "Original behavior.");
                 RowDescription(o);
+                ImGui::TextDisabled("Active — Race skip: %s  |  Standings: %s  |  Next Song: %s",
+                    FormatOpBindings(game::keys::Operation::Engage, activeType).c_str(),
+                    FormatOpBindings(game::keys::Operation::Blacklist, activeType).c_str(),
+                    FormatOpBindings(game::keys::Operation::NextSong, activeType).c_str());
             }
             else if (o.id == Id::PercentComplete1Lap)
             {
@@ -2129,7 +2232,7 @@ namespace ui
                 RowDescription(o);
             }
             else if (o.id == Id::FixBustedScenes || o.id == Id::FixLeaderboardRefresh
-                || o.id == Id::FixPursuitCrashes || o.id == Id::FixStuckWeather)
+                || o.id == Id::FixPursuitCrashes || o.id == Id::FixStuckWeather || o.id == Id::FixBusDepotGlass)
             {
                 ImGui::TextDisabled("Current: %s", settings::GetBool(o.id) ? "Bugfix." : "Original behavior.");
                 RowDescription(o);
@@ -2235,6 +2338,7 @@ namespace ui
         s_describedBugReport = false;
         s_describedTestVibration = false;
         s_describedUpdate = false;
+        s_describedGoBack = false;
         s_describedCal = false;
         if (s_waiting != Id::Count && settings::Info(s_waiting).category != s_category)
             EndWait();
@@ -2331,7 +2435,7 @@ namespace ui
                 const float overhang = std::ceil(std::max(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.5f - cellPadding.y + s));
                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() - overhang);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, overhang));
-                if (category == Category::Controls && focusFirst)
+                if (focusFirst)
                     ImGui::SetNextWindowScroll(ImVec2(-1.0f, 0.0f));
                 bool rows = ImGui::BeginChild("rows", ImVec2(0, -footer),
                     ImGuiChildFlags_NavFlattened | ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -2368,12 +2472,13 @@ namespace ui
                         const pad::Layout padLayout = pad::StoredLayout();
                         const pad::SecondaryLayout secLayout = pad::StoredSecondaryLayout();
                         const bool customLayoutMap = !pad::IsDefault(padLayout) || !pad::IsSecondaryDefault(secLayout);
-                        const bool padDefault = !customLayoutMap && !game::keys::HasExtraDrivingPrimary() && !game::keys::HasExtraDrivingSecondary();
-                        const bool menuCustom = game::keys::HasMenuPadPrimary() || game::keys::HasMenuPadSecondary();
-                        const bool padCustom = !padDefault;
-                        const std::string typeNote = padDefault
-                            ? std::format("Control Type {}", activeType)
-                            : std::string("Custom");
+                        const bool padCustom = customLayoutMap || game::keys::HasExtraDrivingPrimary() || game::keys::HasExtraDrivingSecondary();
+                        const bool menuCustom = game::keys::HasMenuPadCustom();
+                        const bool garageCustom = game::keys::HasCameraPadCustom();
+                        const bool worldMapCustom = game::keys::HasWorldMapPadCustom();
+                        const std::string typeNote = padCustom
+                            ? std::string("Custom")
+                            : std::format("Control Type {}", activeType);
                         const float padCellWidth = PadCellWidth();
                         const float badgeColWidth = PadColumnWidth(padCellWidth);
                         if (ImGui::BeginTable("controls_ops", 3))
@@ -2381,13 +2486,14 @@ namespace ui
                             ImGui::TableSetupColumn("operation", ImGuiTableColumnFlags_WidthStretch);
                             ImGui::TableSetupColumn("xbox", ImGuiTableColumnFlags_WidthFixed, badgeColWidth);
                             ImGui::TableSetupColumn("keys", ImGuiTableColumnFlags_WidthFixed, valueWidth);
-                            ControlsHeading("Driving & HUD", typeNote.c_str(), padCellWidth,
-                                badgeColWidth, valueWidth, true, 0, padCustom);
                             bool firstRowFocused = false;
-                            for (const auto& e : game::keys::kEntries)
-                                if (e.context != game::keys::Context::Menu)
+                            auto drawRows = [&](auto&& pred) {
+                                for (const auto& e : game::keys::kEntries)
                                 {
+                                    if (!pred(e.context))
+                                        continue;
                                     const pad::Action padAction = game::keys::ControllerActionFor(e.op);
+                                    const bool padEditable = game::keys::HasPadControl(e.op);
                                     const hid::keymap::Control padIn1 = EffectiveOpPadPrimaryCtrl(e.op, padLayout, customLayoutMap, activeType);
                                     const char* padText1 = PadCtrlLabel(padIn1);
                                     const ImU32 color1 = XboxBadgeColor(padIn1);
@@ -2402,7 +2508,7 @@ namespace ui
                                             const pad::Input lbIn = padLayout[size_t(pad::Action::LookBack2)];
                                             padText2 = PadBadgeLabel(lbIn);
                                             color2 = XboxBadgeColor(game::keys::PadInputFromControllerInput(lbIn));
-                                            dimmed2 = false;
+                                            dimmed2 = lbIn == pad::Input::Count;
                                         }
                                         else if (activeType == 1 || activeType == 6)
                                         {
@@ -2422,30 +2528,32 @@ namespace ui
                                         }
                                     }
 
+                                    const bool rowDisabled = e.op == game::keys::Operation::NextSong
+                                        && !settings::GetBool(Id::InGameTraxSkip);
                                     ControlsRow(settings::Info(e.id).label, e.id, e.id2, e.op, padAction,
-                                        padText1, color1, false, padText2, color2, dimmed2,
-                                        padLayout, customLayoutMap, activeType,
-                                        padCellWidth, badgeColWidth, valueWidth, focusFirst,
-                                        e.op == game::keys::Operation::Accelerate ? &firstRowFocused : nullptr);
+                                        padText1, color1, !padEditable,
+                                        padText2, color2, !padEditable || dimmed2,
+                                        padLayout, customLayoutMap, activeType, padCellWidth, badgeColWidth, valueWidth, focusFirst,
+                                        e.op == game::keys::Operation::Accelerate ? &firstRowFocused : nullptr, rowDisabled);
                                     focusFirst = false;
                                 }
-                            ControlsHeading("Menus", menuCustom ? "Custom" : nullptr,
+                            };
+                            ControlsHeading("Driving & HUD", typeNote.c_str(), padCellWidth,
+                                badgeColWidth, valueWidth, true, 0, padCustom);
+                            drawRows([](game::keys::Context c) {
+                                return c == game::keys::Context::Driving || c == game::keys::Context::Hud;
+                            });
+                            ControlsHeading("Menus & Shops", menuCustom ? "Custom" : nullptr,
                                 padCellWidth, badgeColWidth, valueWidth, false, 0, menuCustom);
-                            for (const auto& e : game::keys::kEntries)
-                                if (e.context == game::keys::Context::Menu)
-                                {
-                                    const hid::keymap::Control padIn1 = EffectiveOpPadPrimaryCtrl(e.op, padLayout, customLayoutMap, activeType);
-                                    const hid::keymap::Control secCtrl = StoredOpPadSecondaryCtrl(e.op);
-                                    const char* padText2 = secCtrl != hid::keymap::Control::Count ? PadCtrlLabel(secCtrl) : kNoKey;
-                                    const ImU32 color2 = secCtrl != hid::keymap::Control::Count
-                                        ? XboxBadgeColor(secCtrl)
-                                        : IM_COL32(0xB4, 0xBA, 0xC4, 0xFF);
-                                    ControlsRow(settings::Info(e.id).label, e.id, e.id2, e.op, pad::Action::Count,
-                                        PadCtrlLabel(padIn1), XboxBadgeColor(padIn1), false,
-                                        padText2, color2, secCtrl == hid::keymap::Control::Count,
-                                        padLayout, customLayoutMap, activeType,
-                                        padCellWidth, badgeColWidth, valueWidth, false);
-                                }
+                            drawRows([](game::keys::Context c) { return c == game::keys::Context::Menu; });
+                            ControlsHeading("Garage & Showcase", garageCustom ? "Custom" : nullptr,
+                                padCellWidth, badgeColWidth, valueWidth, false, 0, garageCustom);
+                            drawRows([](game::keys::Context c) {
+                                return c == game::keys::Context::Camera || c == game::keys::Context::Showcase;
+                            });
+                            ControlsHeading("World Map", worldMapCustom ? "Custom" : nullptr,
+                                padCellWidth, badgeColWidth, valueWidth, false, 0, worldMapCustom);
+                            drawRows([](game::keys::Context c) { return c == game::keys::Context::WorldMap; });
                             ImGui::EndTable();
                             const bool navUp = ImGui::IsKeyPressed(ImGuiKey_UpArrow, false)
                                 || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, false)
@@ -2480,6 +2588,7 @@ namespace ui
                             {
                                 UpdateRow(valueWidth);
                                 OptionRow(settings::Info(Id::UpdateCheck), valueWidth, false);
+                                GoBackRow(valueWidth);
                             }
                         }
                         ImGui::EndTable();
@@ -2558,13 +2667,18 @@ namespace ui
                 if (WaitingForPad())
                     return ui::controls::Row::ControllerWaiting;
                 if (s_describedSlotIsPad)
-                    return (s_describedPadSec && s_describedOp != game::keys::Operation::LookBack)
+                    return s_describedPadSec
                         ? ui::controls::Row::ControllerSecondary
                         : ui::controls::Row::Controller;
                 return ui::controls::Row::Keyboard;
             };
-            const char* legend = s_category == Category::Controls ? ui::controls::Legend(controlsLegendRow())
-                                                                 : "D-pad: choose, change   Q E / LB RB: page   B: close";
+            const bool controlsRowLocked = (s_describedSlotIsPad
+                    && s_describedOp != game::keys::Operation::Count
+                    && !game::keys::HasPadControl(s_describedOp))
+                || (s_describedOp == game::keys::Operation::NextSong && !settings::GetBool(Id::InGameTraxSkip));
+            const char* legend = s_category == Category::Controls
+                ? (controlsRowLocked ? "Q E / LB RB: page   B: close" : ui::controls::Legend(controlsLegendRow()))
+                : "D-pad: choose, change   Q E / LB RB: page   B: close";
             for (const char* shorter : { "Q E / LB RB: page   B: close", "B: close" })
                 if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(legend).x > ImGui::GetWindowContentRegionMax().x)
                     legend = shorter;
@@ -2641,6 +2755,8 @@ namespace ui
     void ResetSettingsMenu()
     {
         s_opened = true;
+        s_category = Category::Display;
+        s_tabPending = true;
         s_focusFirstRow = true;
         s_controlsTopFocused = false;
         EndWait();  // a wait the menu was closed under is over

@@ -1,6 +1,8 @@
 // SpeedBreaker runtime. GPL-3.0-or-later (see COPYING). See unpack.h.
 #include "unpack.h"
 
+#include "inflate.h"
+
 #include <update/json.h>
 
 #include <algorithm>
@@ -47,6 +49,7 @@ namespace download
         constexpr uint32_t kCentralSig = 0x02014b50, kLocalSig = 0x04034b50;
         constexpr size_t kEndBytes = 22, kCentralBytes = 46, kZip64LocatorBytes = 20;
         constexpr size_t kChunk = 1 << 20;
+        constexpr uint64_t kMaxDeflated = 256 << 20;
 
         ZipCheck Bad(ZipError e, std::string detail)
         {
@@ -192,7 +195,7 @@ namespace download
     }
 
     ZipCheck ReadZipDirectory(std::string_view bytes, const ZipDirectory& dir,
-        std::string_view root, ZipContents& out)
+        std::string_view root, ZipContents& out, bool deflated)
     {
         out = {};
         if (bytes.size() != dir.size)
@@ -227,23 +230,25 @@ namespace download
                 return Bad(ZipError::Rejected, std::format("{}: zip64", name));
             if (flags & (1 | 1 << 6))
                 return Bad(ZipError::Rejected, std::format("{}: encrypted", name));
-            if (method != 0)
+            if (method != 0 && !(deflated && method == 8))
                 return Bad(ZipError::Rejected,
                     std::format("{}: compressed (method {})", name, method));
-            if (packed != size)
+            if (method == 0 && packed != size)
                 return Bad(ZipError::Damaged,
                     std::format("{}: stored with two sizes", name));
             if (startDisk != 0)
                 return Bad(ZipError::Rejected, std::format("{}: on another disk", name));
             if ((made >> 8) == 3 && ((external >> 16) & 0xF000) == 0xA000)
                 return Bad(ZipError::Rejected, std::format("{}: a symlink", name));
-            if (uint64_t(local) + kZipLocalHeaderBytes + nameLen + size > dir.offset)
+            if (uint64_t(local) + kZipLocalHeaderBytes + nameLen + packed > dir.offset)
                 return Bad(ZipError::Damaged,
                     std::format("{}: data past the central directory", name));
             ZipEntry e;
             e.name = name;
             e.directory = !name.empty() && name.back() == '/';
             e.size = size;
+            e.packed = packed;
+            e.deflated = method == 8;
             e.headerOffset = local;
             if (!SplitName(name, root, e.directory, e.path, why))
                 return Bad(ZipError::Rejected, std::format("{}: {}", name, why));
@@ -279,11 +284,11 @@ namespace download
         uint64_t limit)
     {
         if (header.size() < kZipLocalHeaderBytes || U32(header, 0) != kLocalSig
-            || U16(header, 8) != 0)
+            || U16(header, 8) != (entry.deflated ? 8 : 0))
             return 0;
         const uint64_t data =
             entry.headerOffset + kZipLocalHeaderBytes + U16(header, 26) + U16(header, 28);
-        if (U16(header, 26) != entry.name.size() || data + entry.size > limit)
+        if (U16(header, 26) != entry.name.size() || data + entry.packed > limit)
             return 0;
         return data;
     }
@@ -300,7 +305,7 @@ namespace download
         }
     }
 
-    ZipCheck OpenZip(const fs::path& file, std::string_view root, ZipArchive& out)
+    ZipCheck OpenZip(const fs::path& file, std::string_view root, ZipArchive& out, bool deflated)
     {
         out = {};
         out.file = file;
@@ -318,7 +323,7 @@ namespace download
             return check;
         if (!ReadAt(in, out.directory.offset, size_t(out.directory.size), bytes))
             return Bad(ZipError::Damaged, "can't read the central directory");
-        return ReadZipDirectory(bytes, out.directory, root, out.contents);
+        return ReadZipDirectory(bytes, out.directory, root, out.contents, deflated);
     }
 
     Extracted ExtractZip(const ZipArchive& zip, const fs::path& target,
@@ -367,7 +372,16 @@ namespace download
                 std::ofstream out(path, std::ios::binary | std::ios::trunc);
                 in.clear();
                 in.seekg(std::streamoff(data));
-                for (uint64_t left = e.size; out && left;)
+                if (e.deflated)
+                {
+                    // (In memory: the largest is the game's own exe, some 25 MB packed.)
+                    std::string packed, why;
+                    if (e.packed > kMaxDeflated || !ReadAt(in, data, size_t(e.packed), packed))
+                        result = Extract::Damaged;
+                    else if (!Inflate(packed, e.size, [&](const char* p, size_t n) { return bool(out.write(p, std::streamsize(n))); }, why))
+                        result = out ? Extract::Damaged : Extract::CantWrite;
+                }
+                for (uint64_t left = e.deflated ? 0 : e.size; out && left;)
                 {
                     const size_t n = size_t(std::min<uint64_t>(left, buffer.size()));
                     in.read(buffer.data(), std::streamsize(n));

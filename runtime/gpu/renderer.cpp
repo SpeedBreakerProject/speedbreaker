@@ -13,6 +13,7 @@
 #include "block_ranges.h"
 #include "covers.h"
 #include "bloom.h"
+#include "glass_fix.h"
 #include "cube_aa.h"
 #include "edram_clears.h"
 #include "edge_bars.h"
@@ -967,6 +968,22 @@ namespace gpu::renderer
         // y scale) with this SplitFrame() yScale: consecutive opaque marker draws reuse the upload.
         bool s_lastConstMarkerOnly = false;
         bool s_lastConstMarkerSplit = false;
+        std::atomic<bool> s_fixBusDepotGlass{ false };
+        std::atomic<uint64_t> s_glassFixGeneration{ ~0ull };
+        uint32_t s_lastConstGlassMode = 0;
+
+        bool CurrentFixBusDepotGlass()
+        {
+            const uint64_t gen = settings::Generation();
+            if (gen != s_glassFixGeneration.load(std::memory_order_acquire))
+            {
+                const bool enabled = settings::GetBool(settings::Id::FixBusDepotGlass);
+                s_fixBusDepotGlass.store(enabled, std::memory_order_relaxed);
+                s_glassFixGeneration.store(gen, std::memory_order_release);
+                return enabled;
+            }
+            return s_fixBusDepotGlass.load(std::memory_order_relaxed);
+        }
         VkCommandBuffer s_cmd = VK_NULL_HANDLE;
         bool s_recording = false;
         std::chrono::steady_clock::time_point s_recordStart;
@@ -3133,7 +3150,8 @@ vec4 sbVehicleInfo(uint i)
             // NFSMW_MV_JFA: the per-object blur reads the JFA dilation map too (never the cutscene
             // shot's blur, which keeps the original form).
             const bool jfaBlur = !shot && (variant & kPipelineVariantJfaBlur) != 0;
-            if (!o && !shot && !(variant & (kPipelineVariantVehicleVelocity | kPipelineVariantSkeletalVelocity | kPipelineVariantVelocityMarker)))
+            const bool glassFix = gpu::glass_fix::IsDedicatedGlassShader(ps.info);
+            if (!o && !shot && !glassFix && !(variant & (kPipelineVariantVehicleVelocity | kPipelineVariantSkeletalVelocity | kPipelineVariantVelocityMarker)))
                 return source;
             std::string glsl = source;
             auto patch = [&](std::string_view find, std::string_view replace) {
@@ -3204,6 +3222,10 @@ vec4 sbVehicleInfo(uint i)
                 if (glsl.empty())
                     fprintf(stderr, "[skinmv] ps_%016llx: skeletal velocity patch failed\n", (unsigned long long)ps.hash);
             }
+            // Built in whether the option is on or off (drawInfo[3].w switches it, live); the log says
+            // it only while the option is on, so that a report shows what the player saw.
+            if (!glsl.empty() && gpu::glass_fix::PatchPixelShaderGlsl(ps.info, glsl) && settings::GetBool(settings::Id::FixBusDepotGlass))
+                fprintf(stderr, "[fixes] Fix Bus Depot Glass: ps_%016llx\n", (unsigned long long)ps.hash);
             return glsl;
         }
 
@@ -13360,6 +13382,7 @@ void main()
             if (generation != s_liveGeneration)
             {
                 s_liveGeneration = generation;
+                (void)CurrentFixBusDepotGlass();
                 s_longMotionBlurShutter = settings::GetInt(settings::Id::MotionBlurShutter) == settings::kMotionBlurShutterLong;
                 bool mips = settings::GetBool(settings::Id::Mipmaps);
                 if (mips != s_loadMips)
@@ -14400,7 +14423,7 @@ void main()
         uint32_t s_constCur = 0;         // the image of the upload at s_lastConstantsOffset
         bool s_constImageValid = false;  // ...while true (an upload the other way clears it)
 
-        void BuildConstImage(ConstImage& im, const Shader* packedVs, const Shader* packedPs)
+        void BuildConstImage(ConstImage& im, const Shader* packedVs, const Shader* packedPs, uint32_t glassFixMode)
         {
             auto stage = [&](const Shader* packed, uint32_t base) -> uint32_t {
                 const uint32_t* src = &s_regs[XE_GPU_REG_SHADER_CONSTANT_000_X + base * 4];
@@ -14420,7 +14443,8 @@ void main()
             memcpy(im.bytes + 512 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], 48 * 16);
             memcpy(im.bytes + 560 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], 2 * 16);
             memcpy(im.bytes + 562 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 8 * 16);
-            memset(im.bytes + 570 * 16, 0, 4 * 16);
+            memset(im.bytes + 570 * 16, 0, 3 * 16);
+            gpu::glass_fix::WriteDrawInfo(im.bytes + 573 * 16, glassFixMode);
         }
 
         bool SameConstImage(const ConstImage& a, const ConstImage& b)
@@ -15384,11 +15408,19 @@ void main()
         }
         if (color[3] && (color[3] == s_velocityTarget.get() || color[3] == s_heldVelocityTarget.get()))
             key.blend[3] = ~0u;  // (no blending into the host-only target)
+        const bool fixBusDepotGlass = CurrentFixBusDepotGlass();
+        const bool isGlassDraw = gpu::RunsGuestPixelShader(edramMode, s_depthOnlyGuestPs) && color[0] && color[0]->blendable &&
+            !(adoptedColor & 1u) && (s_vs->info.interpolatorMask != 0x3u) && gpu::glass_fix::IsDedicatedGlassShader(s_ps->info);
+        const uint32_t glassFixMode = gpu::glass_fix::ResolveWorldGlassBlend(
+            fixBusDepotGlass, isGlassDraw, depthControl.z_write_enable != 0, key.blend[0], key.blend[0]);
         key.colorMask = writeMask;  // (none for adopted targets)
         if (depth)
         {
             key.depthFormat = depth->vkFormat;
-            key.depthControl = adoptedDepth ? 0u : depthControl.value;  // adopted: no depth or stencil test or write
+            auto dc = depthControl;
+            if (glassFixMode != 0u)
+                dc.z_write_enable = 0;
+            key.depthControl = adoptedDepth ? 0u : dc.value;  // adopted: no depth or stencil test or write
         }
         auto clipCntl = Reg<reg::PA_CL_CLIP_CNTL>();
         bool depthBias = polygonal && (modeCntl.poly_offset_front_enable || modeCntl.poly_offset_para_enable);
@@ -15396,8 +15428,9 @@ void main()
         if (polygonal && initiator.prim_type != xenos::PrimitiveType::kRectangleList)
             cull = (modeCntl.cull_front ? VK_CULL_MODE_FRONT_BIT : 0) | (modeCntl.cull_back ? VK_CULL_MODE_BACK_BIT : 0);
         auto colorControlKey = Reg<reg::RB_COLORCONTROL>();
-        // (The alpha test tests the pixel shader's alpha: none depth-only.)
-        bool alphaTest = colorControlKey.alpha_test_enable && colorControlKey.alpha_func != xenos::CompareFunction::kAlways &&
+        // (The alpha test tests the pixel shader's alpha: none depth-only, and bypassed on forced world glass tint.)
+        bool alphaTest = (glassFixMode == 0u) && colorControlKey.alpha_test_enable &&
+            colorControlKey.alpha_func != xenos::CompareFunction::kAlways &&
             gpu::RunsGuestPixelShader(edramMode, s_depthOnlyGuestPs);
         key.raster = cull | (modeCntl.face ? 4u : 0u) | (clipCntl.clip_disable ? 8u : 0u) | (depthBias ? 16u : 0u) |
             (alphaTest ? 32u : 0u);
@@ -16013,6 +16046,7 @@ void main()
         const Shader* constLayoutPs = s_ps->info.constPacked ? s_ps : nullptr;
         const VkDeviceSize constantBytes = kConstantsSize + (vehicleIndex >= 0 && !staticMarker ? kVehicleInfoBytes : 0) +
             (skeletalDraw ? sizeof(velocityDrawResult.skeletalPrevious) : 0);
+        const bool glassFixChanged = glassFixMode != s_lastConstGlassMode;
 #ifdef __ANDROID__
         // NFSMW_CP_CONST_REUSE: constants written again with the values the
         // last upload holds (this submission, the same layouts) aren't dirty.
@@ -16021,10 +16055,10 @@ void main()
         const bool perDrawVelocityData = velocityDraw || (vehicleIndex >= 0 && !staticMarker) || skeletalDraw;
         const bool constReuse = gpu::cptune::g_on.constReuse && !perDrawVelocityData;
         bool constImageBuilt = false;
-        if (constReuse && g_constantsDirty.load(std::memory_order_relaxed))
+        if (constReuse && (g_constantsDirty.load(std::memory_order_relaxed) || glassFixChanged))
         {
             ConstImage& next = s_constImage[s_constCur ^ 1];
-            BuildConstImage(next, constLayoutVs, constLayoutPs);
+            BuildConstImage(next, constLayoutVs, constLayoutPs, glassFixMode);
             constImageBuilt = true;
             if (s_constImageValid && s_recording && s_lastConstantsSubmission == s_submissionCounter && constLayoutVs == s_lastConstLayoutVs &&
                 constLayoutPs == s_lastConstLayoutPs)
@@ -16042,7 +16076,7 @@ void main()
         {
             const bool splitNow = SplitFrame();
             const bool markerCached = markerOnly && s_lastConstMarkerOnly && s_lastConstMarkerSplit == splitNow;
-            bool uploadConstants = g_constantsDirty.load(std::memory_order_relaxed) ||
+            bool uploadConstants = g_constantsDirty.load(std::memory_order_relaxed) || glassFixChanged ||
                 s_lastConstantsSubmission != s_submissionCounter || !s_recording ||
                 constLayoutVs != s_lastConstLayoutVs || constLayoutPs != s_lastConstLayoutPs ||
                 ((velocityDraw || (vehicleIndex >= 0 && !staticMarker)) && !markerCached);
@@ -16111,13 +16145,14 @@ void main()
                 g_constantsDirty.store(false, std::memory_order_relaxed);
                 constantsOffset = at;
                 if (!constImageBuilt)
-                    BuildConstImage(s_constImage[s_constCur ^ 1], constLayoutVs, constLayoutPs);
+                    BuildConstImage(s_constImage[s_constCur ^ 1], constLayoutVs, constLayoutPs, glassFixMode);
                 constImageBuilt = false;
                 s_constCur ^= 1;
                 CopyConstImage(s_ringHost + at, s_constImage[s_constCur]);
                 s_constImageValid = true;
                 s_lastConstLayoutVs = constLayoutVs;
                 s_lastConstLayoutPs = constLayoutPs;
+                s_lastConstGlassMode = glassFixMode;
                 s_lastConstantsOffset = at;
                 s_lastConstantsSubmission = s_submissionCounter;
                 s_stats.constantUploads++;
@@ -16154,6 +16189,9 @@ void main()
                 memcpy(c + 512 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0], 48 * 16);
                 memcpy(c + 560 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], 2 * 16);
                 memcpy(c + 562 * 16, &s_regs[XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 8 * 16);
+                memset(c + 570 * 16, 0, 3 * 16);
+                gpu::glass_fix::WriteDrawInfo(c + 573 * 16, glassFixMode);
+                s_lastConstGlassMode = glassFixMode;
                 s_lastConstantsOffset = at;
                 s_lastConstantsSubmission = s_submissionCounter;
                 s_lastConstMarkerOnly = markerOnly;
@@ -17383,7 +17421,7 @@ void main()
         pc.psConstBase = 256;
         pc.indexOffset = s_regs[XE_GPU_REG_VGT_INDX_OFFSET];
         auto colorControl = Reg<reg::RB_COLORCONTROL>();
-        pc.alphaTest = colorControl.alpha_test_enable ? uint32_t(colorControl.alpha_func) : 7u;
+        pc.alphaTest = (glassFixMode != 0u) ? 7u : (colorControl.alpha_test_enable ? uint32_t(colorControl.alpha_func) : 7u);
         pc.alphaRef = RegF(XE_GPU_REG_RB_ALPHA_REF);
 
         float zmin = std::clamp(oz, 0.0f, 1.0f), zmax = std::clamp(oz + sz, 0.0f, 1.0f);

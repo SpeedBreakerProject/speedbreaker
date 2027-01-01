@@ -153,11 +153,10 @@ namespace update
 
     // A newer release counts only if it is complete for this device: its
     // file and the file's .sha256 are both among its assets, "uploaded",
-    // and not empty. (Phase 2 adds the signed update list,
-    // <prefix>-update.json and its .minisig: `requireUpdateList`, which
-    // kUpdateListRequired turns on for every check once the release side
-    // makes them. Until then the check reports the list's absence in the log
-    // and doesn't hold it against the release.) An incomplete release is
+    // and not empty. (Update Now also needs the signed update list,
+    // <prefix>-update.json and its .sig: `updateList`. A release without
+    // them is complete all the same, for a download by hand; the log says
+    // so. `requireUpdateList` would hold it against the release.) An incomplete release is
     // still "available", with the download page only: a release without the
     // Steam Frame's build, or one still being uploaded.
     inline constexpr bool kUpdateListRequired = false;
@@ -226,15 +225,15 @@ namespace update
 
     enum class Outcome : uint8_t { UpToDate, Available, Offline, Timeout, RateLimited, Unreadable, ServerError, Unavailable };
     // Why the dialog offers no Update Now for an available release (one line
-    // in it says so). Phase 1 offers it nowhere: a complete release for a
-    // release build on a device that updates in place is NotYet, the one
-    // later phases turn into Update Now.
+    // in it says so), or that it does: a complete release with its signed
+    // update list, for a release build that installs updates.
     enum class NoUpdateNow : uint8_t
     {
         DevBuild,    // no release tag, or uncommitted changes: "This is a development build"
         Incomplete,  // the release lacks this device's file or its .sha256 (or, from Phase 2, the update list)
         Phone,       // iPhone and iPad: installed with the player's own sideloading tool
-        NotYet,      // everything is there; this version doesn't install updates itself yet
+        NotYet,      // everything is there, but no signed update list, or this build installs none
+        None,        // Update Now (update/apply.h)
     };
     struct Result
     {
@@ -263,6 +262,7 @@ namespace update
         std::string tag;       // the tag it was published as (NFSMW_BUILD_TAG): "v0.2.4", "v0.2.4-windows-beta.7"; "" untagged
         bool devBuild = true;  // untagged or dirty: never installs an update, only shows the link
         Device device;
+        bool installs = false; // this build can install updates (update/apply.h Supported)
     };
     // As the player reads the running build: "v0.2.4", a Windows beta's
     // "v0.2.4 beta 7" (its tag has the number; an untagged build has none).

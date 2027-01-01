@@ -22,6 +22,11 @@ namespace game::fe
 
     // Pad messages.
     constexpr uint32_t kPadBack = Hash("PAD_BACK");
+    constexpr uint32_t kScreenPackageOffset = 0x10;  // screen -> package
+
+    // Marks that the FE package list (cFEng) has been initialized and run.
+    void MarkFrontendSeen();
+    bool FrontendSeen();
 
     // A package's screen object (0 if none), and its class check by vtable
     // (the running release's address: region::Addr).

@@ -39,7 +39,8 @@ which read the zip file and write out its contents. Tests are in
 
 A zip is only accepted if:
 
-- every entry is stored (method 0) and not encrypted
+- every entry is stored (method 0), or deflated where the caller takes that
+  (an update on Windows: `inflate.h`), and not encrypted
 - every entry is under `<root>/` (or anywhere, if `root` is empty)
 - no path has `..`, `.`, empty, absolute or drive parts, backslashes or
   control characters

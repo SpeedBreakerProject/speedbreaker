@@ -2,10 +2,10 @@
 #include "settings.h"
 #include <user/paths.h>
 #include <user/version_check.h>  // MigrateShadowResolution: last_version against 0.2.4
-#include <game/controller_keys.h>    // Control-Type-aware legacy v0.2.8 [keys] migration
-#include <game/controller_layout.h>  // Settings > Controls > Controller (GitHub #27)
+#include <game/controller_keys.h>    // Per-operation keyboard controls & legacy v0.2.8 migration
+#include <game/controller_layout.h>  // GitHub #27 Controller layout options
 #include <game/language.h>  // Settings > Game > Language: the languages
-#include <hid/key_map.h>    // All 24 Xbox 360 hardware controls for non-#27 controller slots
+#include <hid/key_map.h>    // All 24 Xbox 360 hardware controls for [controller] options
 #include <ui/quit_game.h>  // Main Menu Quit: kOffered
 
 #include <algorithm>
@@ -202,7 +202,7 @@ namespace settings
             return entries;
         }();
 
-        // One action's row: hidden (the page draws its own cells), live.
+        // One #27 action's row: hidden (the page draws its own cells), live.
         constexpr Option PadOption(Id id, const char* key, const char* label, const char* description, const char* env)
         {
             const auto& a = game::controller::kActionTable[size_t(id) - size_t(Id::PadGas)];
@@ -226,6 +226,8 @@ namespace settings
                      .defaultValue = double(int32_t(game::controller::Input::Count)), .entries = kPadSecondaryInputEntries };
         }
 
+        // Non-#27 controller overrides: all 24 Xbox 360 hardware controls plus
+        // "default" (Primary: follow active Control Type) or "none" (Secondary).
         constexpr std::array<const char*, hid::keymap::kControls> kPadFullTokens = {
             "rt", "lt",
             "ls_left", "ls_right", "ls_up", "ls_down",
@@ -674,46 +676,76 @@ namespace settings
             KeyOption2(Id::KeyNextSong2, "next_song_2", "Next Song", "none"),
             KeyOption(Id::KeySkipCutscene, "skip_cutscene", "Skip Cutscene", "Skip in-game cutscenes and race intros.", "space"),
             KeyOption2(Id::KeySkipCutscene2, "skip_cutscene_2", "Skip Cutscene", "none"),
-            // Menu operations
-            KeyOption(Id::KeyMenuUp, "menu_up", "Up", "Move selection up in menus.", "up"),
+            // Menu & Shop operations
+            KeyOption(Id::KeyMenuUp, "menu_up", "Up", "Move up in menus & lists.", "up"),
             KeyOption2(Id::KeyMenuUp2, "menu_up_2", "Up", "none"),
-            KeyOption(Id::KeyMenuDown, "menu_down", "Down", "Move selection down in menus.", "down"),
+            KeyOption(Id::KeyMenuDown, "menu_down", "Down", "Move down in menus & lists.", "down"),
             KeyOption2(Id::KeyMenuDown2, "menu_down_2", "Down", "none"),
-            KeyOption(Id::KeyMenuLeft, "menu_left", "Left", "Move left, adjust slider, or switch World Map tabs (< >).", "left"),
+            KeyOption(Id::KeyMenuLeft, "menu_left", "Left", "Move left or adjust slider in menus.", "left"),
             KeyOption2(Id::KeyMenuLeft2, "menu_left_2", "Left", "a"),
-            KeyOption(Id::KeyMenuRight, "menu_right", "Right", "Move right, adjust slider, or switch World Map tabs (< >).", "right"),
+            KeyOption(Id::KeyMenuRight, "menu_right", "Right", "Move right or adjust slider in menus.", "right"),
             KeyOption2(Id::KeyMenuRight2, "menu_right_2", "Right", "d"),
-            KeyOption(Id::KeyMenuAccept, "menu_accept", "Accept", "Confirm selection, add to cart, or activate GPS on World Map.", "space"),
+            KeyOption(Id::KeyMenuAccept, "menu_accept", "Accept", "Confirm selection or add to cart in menus & shops.", "space"),
             KeyOption2(Id::KeyMenuAccept2, "menu_accept_2", "Accept", "none"),
-            KeyOption(Id::KeyMenuBack, "menu_back", "Back", "Go back or cancel in menus.", "backspace"),
+            KeyOption(Id::KeyMenuBack, "menu_back", "Back", "Go back or cancel in menus & shops.", "backspace"),
             KeyOption2(Id::KeyMenuBack2, "menu_back_2", "Back", "escape"),
             KeyOption(Id::KeyMenuStart, "menu_start", "Start / Help", "Menu Start action (View Cart in shops, Help, or resume).", "return"),
             KeyOption2(Id::KeyMenuStart2, "menu_start_2", "Start / Help", "none"),
-            KeyOption(Id::KeyMenuPrevTab, "menu_prev_tab", "Menu Action (LB)", "Left bumper in menus (screen-specific toggle/action).", "q"),
+            KeyOption(Id::KeyMenuTabPrev, "menu_tab_prev", "Prev Tab", "Previous category or tab in shops & garages (shown as LT on screen).", "q"),
+            KeyOption2(Id::KeyMenuTabPrev2, "menu_tab_prev_2", "Prev Tab", "none"),
+            KeyOption(Id::KeyMenuTabNext, "menu_tab_next", "Next Tab", "Next category or tab in shops & garages (shown as RT on screen).", "e"),
+            KeyOption2(Id::KeyMenuTabNext2, "menu_tab_next_2", "Next Tab", "none"),
+            KeyOption(Id::KeyMenuPrevTab, "menu_prev_tab", "Menu Action (LB)", "Screen-specific toggle or action in menus (shown as LB prompt on screen).", "f"),
             KeyOption2(Id::KeyMenuPrevTab2, "menu_prev_tab_2", "Menu Action (LB)", "none"),
-            KeyOption(Id::KeyMenuNextTab, "menu_next_tab", "Showcase / Menu (RB)", "Right bumper in menus (Showcase in shops & Car Lot, next/toggle in lists).", "e"),
+            KeyOption(Id::KeyMenuNextTab, "menu_next_tab", "Showcase / Menu (RB)", "Open Showcase in shops & Car Lot, or RB prompt action in menus.", "r"),
             KeyOption2(Id::KeyMenuNextTab2, "menu_next_tab_2", "Showcase / Menu (RB)", "none"),
-            KeyOption(Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "Context menu action (Challenge, Sort, Reset, Map Icons).", "left_shift"),
-            KeyOption2(Id::KeyMenuActionX2, "menu_action_x_2", "Menu Action (X)", "none"),
-            KeyOption(Id::KeyMenuOptionY, "menu_option_y", "Menu Option (Y)", "Secondary menu option (Visuals, Filter, Info, EA Messenger).", "left_ctrl"),
+            KeyOption(Id::KeyMenuActionX, "menu_action_x", "Menu Action (X)", "Context menu action (Challenge, Sort, Reset, Remove; X prompt on screen).", "left_shift"),
+            KeyOption2(Id::KeyMenuActionX2, "menu_action_x_2", "Menu Action (X)", "x"),
+            KeyOption(Id::KeyMenuOptionY, "menu_option_y", "Menu Option (Y)", "Secondary menu option (Visuals, Filter, Info, EA Messenger; Y prompt on screen).", "left_ctrl"),
             KeyOption2(Id::KeyMenuOptionY2, "menu_option_y_2", "Menu Option (Y)", "none"),
-            KeyOption(Id::KeyMenuZoomIn, "menu_zoom_in", "Next Tab / Zoom In", "Next category/tab in shops (RT prompt), or zoom in on World Map / vinyls.", "w"),
-            KeyOption2(Id::KeyMenuZoomIn2, "menu_zoom_in_2", "Next Tab / Zoom In", "none"),
-            KeyOption(Id::KeyMenuZoomOut, "menu_zoom_out", "Prev Tab / Zoom Out", "Previous category/tab in shops (LT prompt), or zoom out on World Map / vinyls.", "s"),
-            KeyOption2(Id::KeyMenuZoomOut2, "menu_zoom_out_2", "Prev Tab / Zoom Out", "none"),
-            KeyOption(Id::KeyMenuCamUp, "menu_cam_up", "Camera / Map Cursor Up", "Orbit car camera up in shops/garage, or move cursor up on World Map.", "o"),
-            KeyOption2(Id::KeyMenuCamUp2, "menu_cam_up_2", "Camera / Map Cursor Up", "none"),
-            KeyOption(Id::KeyMenuCamDown, "menu_cam_down", "Camera / Map Cursor Down", "Orbit car camera down in shops/garage, or move cursor down on World Map.", "l"),
-            KeyOption2(Id::KeyMenuCamDown2, "menu_cam_down_2", "Camera / Map Cursor Down", "none"),
-            KeyOption(Id::KeyMenuCamLeft, "menu_cam_left", "Camera / Map Cursor Left", "Orbit car camera left in shops/garage, or move cursor left on World Map.", "k"),
-            KeyOption2(Id::KeyMenuCamLeft2, "menu_cam_left_2", "Camera / Map Cursor Left", "none"),
-            KeyOption(Id::KeyMenuCamRight, "menu_cam_right", "Camera / Map Cursor Right", "Orbit car camera right in shops/garage, or move cursor right on World Map.", "semicolon"),
-            KeyOption2(Id::KeyMenuCamRight2, "menu_cam_right_2", "Camera / Map Cursor Right", "none"),
-            KeyOption(Id::KeyMenuTrax, "menu_trax", "EA Trax / L-Stick", "Skip track or Left Stick click in menus.", "z"),
+            KeyOption(Id::KeyMenuTrax, "menu_trax", "EA Trax / L-Stick", "Skip track or L-Stick Click prompt action in menus.", "z"),
             KeyOption2(Id::KeyMenuTrax2, "menu_trax_2", "EA Trax / L-Stick", "none"),
-            KeyOption(Id::KeyMenuExtraRS, "menu_extra_rs", "R-Stick Click", "Right Stick click in menus.", "c"),
+            KeyOption(Id::KeyMenuExtraRS, "menu_extra_rs", "R-Stick Click", "Screen-specific R-Stick Click prompt action in menus.", "c"),
             KeyOption2(Id::KeyMenuExtraRS2, "menu_extra_rs_2", "R-Stick Click", "none"),
-            // Controls > Controller (GitHub #27; game/controller_layout.h).
+            // Garage & Showcase Car Camera
+            KeyOption(Id::KeyCarCamUp, "car_cam_up", "Car Camera Up", "Orbit car camera up in shops, garage & Showcase.", "o"),
+            KeyOption2(Id::KeyCarCamUp2, "car_cam_up_2", "Car Camera Up", "none"),
+            KeyOption(Id::KeyCarCamDown, "car_cam_down", "Car Camera Down", "Orbit car camera down in shops, garage & Showcase.", "l"),
+            KeyOption2(Id::KeyCarCamDown2, "car_cam_down_2", "Car Camera Down", "none"),
+            KeyOption(Id::KeyCarCamLeft, "car_cam_left", "Car Camera Left", "Orbit car camera left in shops, garage & Showcase.", "k"),
+            KeyOption2(Id::KeyCarCamLeft2, "car_cam_left_2", "Car Camera Left", "none"),
+            KeyOption(Id::KeyCarCamRight, "car_cam_right", "Car Camera Right", "Orbit car camera right in shops, garage & Showcase.", "semicolon"),
+            KeyOption2(Id::KeyCarCamRight2, "car_cam_right_2", "Car Camera Right", "none"),
+            // Car Showcase Zoom
+            KeyOption(Id::KeyShowcaseZoomIn, "showcase_zoom_in", "Showcase Zoom In", "Zoom in inside Car Showcase (separate from shop tabs).", "w"),
+            KeyOption2(Id::KeyShowcaseZoomIn2, "showcase_zoom_in_2", "Showcase Zoom In", "equals"),
+            KeyOption(Id::KeyShowcaseZoomOut, "showcase_zoom_out", "Showcase Zoom Out", "Zoom out inside Car Showcase (separate from shop tabs).", "s"),
+            KeyOption2(Id::KeyShowcaseZoomOut2, "showcase_zoom_out_2", "Showcase Zoom Out", "minus"),
+            // World Map
+            KeyOption(Id::KeyMapCursorUp, "map_cursor_up", "Map Cursor Up", "Move cursor up on the World Map.", "up"),
+            KeyOption2(Id::KeyMapCursorUp2, "map_cursor_up_2", "Map Cursor Up", "none"),
+            KeyOption(Id::KeyMapCursorDown, "map_cursor_down", "Map Cursor Down", "Move cursor down on the World Map.", "down"),
+            KeyOption2(Id::KeyMapCursorDown2, "map_cursor_down_2", "Map Cursor Down", "none"),
+            KeyOption(Id::KeyMapCursorLeft, "map_cursor_left", "Map Cursor Left", "Move cursor left on the World Map.", "left"),
+            KeyOption2(Id::KeyMapCursorLeft2, "map_cursor_left_2", "Map Cursor Left", "none"),
+            KeyOption(Id::KeyMapCursorRight, "map_cursor_right", "Map Cursor Right", "Move cursor right on the World Map.", "right"),
+            KeyOption2(Id::KeyMapCursorRight2, "map_cursor_right_2", "Map Cursor Right", "none"),
+            KeyOption(Id::KeyMapPrevTab, "map_prev_tab", "Map Prev Tab", "Previous category on World Map (Locations / Event).", "q"),
+            KeyOption2(Id::KeyMapPrevTab2, "map_prev_tab_2", "Map Prev Tab", "none"),
+            KeyOption(Id::KeyMapNextTab, "map_next_tab", "Map Next Tab", "Next category on World Map (Locations / Event).", "e"),
+            KeyOption2(Id::KeyMapNextTab2, "map_next_tab_2", "Map Next Tab", "none"),
+            KeyOption(Id::KeyMapZoomIn, "map_zoom_in", "Map Zoom In", "Zoom in on the World Map (separate from tabs).", "w"),
+            KeyOption2(Id::KeyMapZoomIn2, "map_zoom_in_2", "Map Zoom In", "equals"),
+            KeyOption(Id::KeyMapZoomOut, "map_zoom_out", "Map Zoom Out", "Zoom out on the World Map (separate from tabs).", "s"),
+            KeyOption2(Id::KeyMapZoomOut2, "map_zoom_out_2", "Map Zoom Out", "minus"),
+            KeyOption(Id::KeyMapGps, "map_gps", "Activate GPS", "Set GPS route or jump to highlighted World Map item.", "space"),
+            KeyOption2(Id::KeyMapGps2, "map_gps_2", "Activate GPS", "return"),
+            KeyOption(Id::KeyMapIcons, "map_icons", "Toggle Icon Visibility", "Open or close the World Map Icon Visibility filter drawer.", "left_shift"),
+            KeyOption2(Id::KeyMapIcons2, "map_icons_2", "Toggle Icon Visibility", "x"),
+            KeyOption(Id::KeyMapBack, "map_back", "Map Back", "Close the World Map.", "backspace"),
+            KeyOption2(Id::KeyMapBack2, "map_back_2", "Map Back", "escape"),
+            // Controls > Controller (GitHub #27 for core Driving/HUD actions + optional
+            // controller Secondaries and non-#27 Driving/Menus/Car Camera overrides).
             PadOption(Id::PadGas, "accelerate", "Accelerate", "The gas. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_ACCELERATE"),
             PadOption(Id::PadBrake, "brake", "Brake / Reverse", "Brake, and reverse from a stop. On a trigger or a stick it goes by how far; on a button, all or nothing.", "NFSMW_PAD_BRAKE"),
             PadOption(Id::PadEbrake, "ebrake", "E-Brake", "The handbrake.", "NFSMW_PAD_EBRAKE"),
@@ -754,18 +786,31 @@ namespace settings
             PadFullSecondaryOption(Id::PadMenuAccept2, "menu_accept_2", "Menu Accept (Secondary)", "Optional second controller input for Menu Accept.", "NFSMW_PAD_MENU_ACCEPT_2"),
             PadFullSecondaryOption(Id::PadMenuBack2, "menu_back_2", "Menu Back (Secondary)", "Optional second controller input for Menu Back.", "NFSMW_PAD_MENU_BACK_2"),
             PadFullSecondaryOption(Id::PadMenuStart2, "menu_start_2", "Menu Start (Secondary)", "Optional second controller input for Menu Start.", "NFSMW_PAD_MENU_START_2"),
-            PadFullSecondaryOption(Id::PadMenuPrevTab2, "menu_prev_tab_2", "Menu Action LB (Secondary)", "Optional second controller input for Menu Action (LB).", "NFSMW_PAD_MENU_PREV_TAB_2"),
-            PadFullSecondaryOption(Id::PadMenuNextTab2, "menu_next_tab_2", "Showcase / Menu RB (Secondary)", "Optional second controller input for Showcase / Menu (RB).", "NFSMW_PAD_MENU_NEXT_TAB_2"),
+            PadFullSecondaryOption(Id::PadMenuTabPrev2, "menu_tab_prev_2", "Prev Tab (Secondary)", "Optional second controller input for Prev Tab.", "NFSMW_PAD_MENU_TAB_PREV_2"),
+            PadFullSecondaryOption(Id::PadMenuTabNext2, "menu_tab_next_2", "Next Tab (Secondary)", "Optional second controller input for Next Tab.", "NFSMW_PAD_MENU_TAB_NEXT_2"),
+            PadFullSecondaryOption(Id::PadMenuPrevTab2, "menu_prev_tab_2", "Menu Action LB (Secondary)", "Optional second controller input for Menu Action (LB prompt).", "NFSMW_PAD_MENU_PREV_TAB_2"),
+            PadFullSecondaryOption(Id::PadMenuNextTab2, "menu_next_tab_2", "Showcase / Menu RB (Secondary)", "Optional second controller input for Showcase / Menu (RB prompt).", "NFSMW_PAD_MENU_NEXT_TAB_2"),
             PadFullSecondaryOption(Id::PadMenuActionX2, "menu_action_x_2", "Menu X / Action (Secondary)", "Optional second controller input for Menu X / Action.", "NFSMW_PAD_MENU_ACTION_X_2"),
             PadFullSecondaryOption(Id::PadMenuOptionY2, "menu_option_y_2", "Menu Y / Options (Secondary)", "Optional second controller input for Menu Y / Options.", "NFSMW_PAD_MENU_OPTION_Y_2"),
-            PadFullSecondaryOption(Id::PadMenuZoomIn2, "menu_zoom_in_2", "Next Tab / Zoom In (Secondary)", "Optional second controller input for Next Tab / Zoom In.", "NFSMW_PAD_MENU_ZOOM_IN_2"),
-            PadFullSecondaryOption(Id::PadMenuZoomOut2, "menu_zoom_out_2", "Prev Tab / Zoom Out (Secondary)", "Optional second controller input for Prev Tab / Zoom Out.", "NFSMW_PAD_MENU_ZOOM_OUT_2"),
-            PadFullSecondaryOption(Id::PadMenuCamUp2, "menu_cam_up_2", "Camera / Map Cursor Up (Secondary)", "Optional second controller input for Camera / Map Cursor Up.", "NFSMW_PAD_MENU_CAM_UP_2"),
-            PadFullSecondaryOption(Id::PadMenuCamDown2, "menu_cam_down_2", "Camera / Map Cursor Down (Secondary)", "Optional second controller input for Camera / Map Cursor Down.", "NFSMW_PAD_MENU_CAM_DOWN_2"),
-            PadFullSecondaryOption(Id::PadMenuCamLeft2, "menu_cam_left_2", "Camera / Map Cursor Left (Secondary)", "Optional second controller input for Camera / Map Cursor Left.", "NFSMW_PAD_MENU_CAM_LEFT_2"),
-            PadFullSecondaryOption(Id::PadMenuCamRight2, "menu_cam_right_2", "Camera / Map Cursor Right (Secondary)", "Optional second controller input for Camera / Map Cursor Right.", "NFSMW_PAD_MENU_CAM_RIGHT_2"),
             PadFullSecondaryOption(Id::PadMenuTrax2, "menu_trax_2", "EA Trax / L-Stick (Secondary)", "Optional second controller input for EA Trax / L-Stick.", "NFSMW_PAD_MENU_TRAX_2"),
             PadFullSecondaryOption(Id::PadMenuExtraRS2, "menu_extra_rs_2", "R-Stick Click (Secondary)", "Optional second controller input for R-Stick Click.", "NFSMW_PAD_MENU_EXTRA_RS_2"),
+            PadFullSecondaryOption(Id::PadCarCamUp2, "car_cam_up_2", "Car Camera Up (Secondary)", "Optional second controller input for Car Camera Up.", "NFSMW_PAD_CAR_CAM_UP_2"),
+            PadFullSecondaryOption(Id::PadCarCamDown2, "car_cam_down_2", "Car Camera Down (Secondary)", "Optional second controller input for Car Camera Down.", "NFSMW_PAD_CAR_CAM_DOWN_2"),
+            PadFullSecondaryOption(Id::PadCarCamLeft2, "car_cam_left_2", "Car Camera Left (Secondary)", "Optional second controller input for Car Camera Left.", "NFSMW_PAD_CAR_CAM_LEFT_2"),
+            PadFullSecondaryOption(Id::PadCarCamRight2, "car_cam_right_2", "Car Camera Right (Secondary)", "Optional second controller input for Car Camera Right.", "NFSMW_PAD_CAR_CAM_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadShowcaseZoomIn2, "showcase_zoom_in_2", "Showcase Zoom In (Secondary)", "Optional second controller input for Showcase Zoom In.", "NFSMW_PAD_SHOWCASE_ZOOM_IN_2"),
+            PadFullSecondaryOption(Id::PadShowcaseZoomOut2, "showcase_zoom_out_2", "Showcase Zoom Out (Secondary)", "Optional second controller input for Showcase Zoom Out.", "NFSMW_PAD_SHOWCASE_ZOOM_OUT_2"),
+            PadFullSecondaryOption(Id::PadMapCursorUp2, "map_cursor_up_2", "Map Cursor Up (Secondary)", "Optional second controller input for Map Cursor Up.", "NFSMW_PAD_MAP_CURSOR_UP_2"),
+            PadFullSecondaryOption(Id::PadMapCursorDown2, "map_cursor_down_2", "Map Cursor Down (Secondary)", "Optional second controller input for Map Cursor Down.", "NFSMW_PAD_MAP_CURSOR_DOWN_2"),
+            PadFullSecondaryOption(Id::PadMapCursorLeft2, "map_cursor_left_2", "Map Cursor Left (Secondary)", "Optional second controller input for Map Cursor Left.", "NFSMW_PAD_MAP_CURSOR_LEFT_2"),
+            PadFullSecondaryOption(Id::PadMapCursorRight2, "map_cursor_right_2", "Map Cursor Right (Secondary)", "Optional second controller input for Map Cursor Right.", "NFSMW_PAD_MAP_CURSOR_RIGHT_2"),
+            PadFullSecondaryOption(Id::PadMapPrevTab2, "map_prev_tab_2", "Map Prev Tab (Secondary)", "Optional second controller input for Map Prev Tab.", "NFSMW_PAD_MAP_PREV_TAB_2"),
+            PadFullSecondaryOption(Id::PadMapNextTab2, "map_next_tab_2", "Map Next Tab (Secondary)", "Optional second controller input for Map Next Tab.", "NFSMW_PAD_MAP_NEXT_TAB_2"),
+            PadFullSecondaryOption(Id::PadMapZoomIn2, "map_zoom_in_2", "Map Zoom In (Secondary)", "Optional second controller input for Map Zoom In.", "NFSMW_PAD_MAP_ZOOM_IN_2"),
+            PadFullSecondaryOption(Id::PadMapZoomOut2, "map_zoom_out_2", "Map Zoom Out (Secondary)", "Optional second controller input for Map Zoom Out.", "NFSMW_PAD_MAP_ZOOM_OUT_2"),
+            PadFullSecondaryOption(Id::PadMapGps2, "map_gps_2", "Activate GPS (Secondary)", "Optional second controller input for Activate GPS.", "NFSMW_PAD_MAP_GPS_2"),
+            PadFullSecondaryOption(Id::PadMapIcons2, "map_icons_2", "Toggle Icon Visibility (Secondary)", "Optional second controller input for Toggle Icon Visibility.", "NFSMW_PAD_MAP_ICONS_2"),
+            PadFullSecondaryOption(Id::PadMapBack2, "map_back_2", "Map Back (Secondary)", "Optional second controller input for Map Back.", "NFSMW_PAD_MAP_BACK_2"),
             PadFullPrimaryOption(Id::PadSteerLeft, "steer_left", "Steer Left (Primary)", "Primary controller input override for Steer Left.", "NFSMW_PAD_STEER_LEFT"),
             PadFullPrimaryOption(Id::PadSteerRight, "steer_right", "Steer Right (Primary)", "Primary controller input override for Steer Right.", "NFSMW_PAD_STEER_RIGHT"),
             PadFullPrimaryOption(Id::PadPause, "pause", "Pause Game (Primary)", "Primary controller input override for Pause Game.", "NFSMW_PAD_PAUSE"),
@@ -778,18 +823,31 @@ namespace settings
             PadFullPrimaryOption(Id::PadMenuAccept, "menu_accept", "Menu Accept (Primary)", "Primary controller input override for Menu Accept.", "NFSMW_PAD_MENU_ACCEPT"),
             PadFullPrimaryOption(Id::PadMenuBack, "menu_back", "Menu Back (Primary)", "Primary controller input override for Menu Back.", "NFSMW_PAD_MENU_BACK"),
             PadFullPrimaryOption(Id::PadMenuStart, "menu_start", "Menu Start (Primary)", "Primary controller input override for Menu Start.", "NFSMW_PAD_MENU_START"),
-            PadFullPrimaryOption(Id::PadMenuPrevTab, "menu_prev_tab", "Menu Action LB (Primary)", "Primary controller input override for Menu Action (LB).", "NFSMW_PAD_MENU_PREV_TAB"),
-            PadFullPrimaryOption(Id::PadMenuNextTab, "menu_next_tab", "Showcase / Menu RB (Primary)", "Primary controller input override for Showcase / Menu (RB).", "NFSMW_PAD_MENU_NEXT_TAB"),
+            PadFullPrimaryOption(Id::PadMenuTabPrev, "menu_tab_prev", "Prev Tab (Primary)", "Primary controller input override for Prev Tab.", "NFSMW_PAD_MENU_TAB_PREV"),
+            PadFullPrimaryOption(Id::PadMenuTabNext, "menu_tab_next", "Next Tab (Primary)", "Primary controller input override for Next Tab.", "NFSMW_PAD_MENU_TAB_NEXT"),
+            PadFullPrimaryOption(Id::PadMenuPrevTab, "menu_prev_tab", "Menu Action LB (Primary)", "Primary controller input override for Menu Action (LB prompt).", "NFSMW_PAD_MENU_PREV_TAB"),
+            PadFullPrimaryOption(Id::PadMenuNextTab, "menu_next_tab", "Showcase / Menu RB (Primary)", "Primary controller input override for Showcase / Menu (RB prompt).", "NFSMW_PAD_MENU_NEXT_TAB"),
             PadFullPrimaryOption(Id::PadMenuActionX, "menu_action_x", "Menu X / Action (Primary)", "Primary controller input override for Menu X / Action.", "NFSMW_PAD_MENU_ACTION_X"),
             PadFullPrimaryOption(Id::PadMenuOptionY, "menu_option_y", "Menu Y / Options (Primary)", "Primary controller input override for Menu Y / Options.", "NFSMW_PAD_MENU_OPTION_Y"),
-            PadFullPrimaryOption(Id::PadMenuZoomIn, "menu_zoom_in", "Next Tab / Zoom In (Primary)", "Primary controller input override for Next Tab / Zoom In.", "NFSMW_PAD_MENU_ZOOM_IN"),
-            PadFullPrimaryOption(Id::PadMenuZoomOut, "menu_zoom_out", "Prev Tab / Zoom Out (Primary)", "Primary controller input override for Prev Tab / Zoom Out.", "NFSMW_PAD_MENU_ZOOM_OUT"),
-            PadFullPrimaryOption(Id::PadMenuCamUp, "menu_cam_up", "Camera / Map Cursor Up (Primary)", "Primary controller input override for Camera / Map Cursor Up.", "NFSMW_PAD_MENU_CAM_UP"),
-            PadFullPrimaryOption(Id::PadMenuCamDown, "menu_cam_down", "Camera / Map Cursor Down (Primary)", "Primary controller input override for Camera / Map Cursor Down.", "NFSMW_PAD_MENU_CAM_DOWN"),
-            PadFullPrimaryOption(Id::PadMenuCamLeft, "menu_cam_left", "Camera / Map Cursor Left (Primary)", "Primary controller input override for Camera / Map Cursor Left.", "NFSMW_PAD_MENU_CAM_LEFT"),
-            PadFullPrimaryOption(Id::PadMenuCamRight, "menu_cam_right", "Camera / Map Cursor Right (Primary)", "Primary controller input override for Camera / Map Cursor Right.", "NFSMW_PAD_MENU_CAM_RIGHT"),
             PadFullPrimaryOption(Id::PadMenuTrax, "menu_trax", "EA Trax / L-Stick (Primary)", "Primary controller input override for EA Trax / L-Stick.", "NFSMW_PAD_MENU_TRAX"),
             PadFullPrimaryOption(Id::PadMenuExtraRS, "menu_extra_rs", "R-Stick Click (Primary)", "Primary controller input override for R-Stick Click.", "NFSMW_PAD_MENU_EXTRA_RS"),
+            PadFullPrimaryOption(Id::PadCarCamUp, "car_cam_up", "Car Camera Up (Primary)", "Primary controller input override for Car Camera Up.", "NFSMW_PAD_CAR_CAM_UP"),
+            PadFullPrimaryOption(Id::PadCarCamDown, "car_cam_down", "Car Camera Down (Primary)", "Primary controller input override for Car Camera Down.", "NFSMW_PAD_CAR_CAM_DOWN"),
+            PadFullPrimaryOption(Id::PadCarCamLeft, "car_cam_left", "Car Camera Left (Primary)", "Primary controller input override for Car Camera Left.", "NFSMW_PAD_CAR_CAM_LEFT"),
+            PadFullPrimaryOption(Id::PadCarCamRight, "car_cam_right", "Car Camera Right (Primary)", "Primary controller input override for Car Camera Right.", "NFSMW_PAD_CAR_CAM_RIGHT"),
+            PadFullPrimaryOption(Id::PadShowcaseZoomIn, "showcase_zoom_in", "Showcase Zoom In (Primary)", "Primary controller input override for Showcase Zoom In.", "NFSMW_PAD_SHOWCASE_ZOOM_IN"),
+            PadFullPrimaryOption(Id::PadShowcaseZoomOut, "showcase_zoom_out", "Showcase Zoom Out (Primary)", "Primary controller input override for Showcase Zoom Out.", "NFSMW_PAD_SHOWCASE_ZOOM_OUT"),
+            PadFullPrimaryOption(Id::PadMapCursorUp, "map_cursor_up", "Map Cursor Up (Primary)", "Primary controller input override for Map Cursor Up.", "NFSMW_PAD_MAP_CURSOR_UP"),
+            PadFullPrimaryOption(Id::PadMapCursorDown, "map_cursor_down", "Map Cursor Down (Primary)", "Primary controller input override for Map Cursor Down.", "NFSMW_PAD_MAP_CURSOR_DOWN"),
+            PadFullPrimaryOption(Id::PadMapCursorLeft, "map_cursor_left", "Map Cursor Left (Primary)", "Primary controller input override for Map Cursor Left.", "NFSMW_PAD_MAP_CURSOR_LEFT"),
+            PadFullPrimaryOption(Id::PadMapCursorRight, "map_cursor_right", "Map Cursor Right (Primary)", "Primary controller input override for Map Cursor Right.", "NFSMW_PAD_MAP_CURSOR_RIGHT"),
+            PadFullPrimaryOption(Id::PadMapPrevTab, "map_prev_tab", "Map Prev Tab (Primary)", "Primary controller input override for Map Prev Tab.", "NFSMW_PAD_MAP_PREV_TAB"),
+            PadFullPrimaryOption(Id::PadMapNextTab, "map_next_tab", "Map Next Tab (Primary)", "Primary controller input override for Map Next Tab.", "NFSMW_PAD_MAP_NEXT_TAB"),
+            PadFullPrimaryOption(Id::PadMapZoomIn, "map_zoom_in", "Map Zoom In (Primary)", "Primary controller input override for Map Zoom In.", "NFSMW_PAD_MAP_ZOOM_IN"),
+            PadFullPrimaryOption(Id::PadMapZoomOut, "map_zoom_out", "Map Zoom Out (Primary)", "Primary controller input override for Map Zoom Out.", "NFSMW_PAD_MAP_ZOOM_OUT"),
+            PadFullPrimaryOption(Id::PadMapGps, "map_gps", "Activate GPS (Primary)", "Primary controller input override for Activate GPS.", "NFSMW_PAD_MAP_GPS"),
+            PadFullPrimaryOption(Id::PadMapIcons, "map_icons", "Toggle Icon Visibility (Primary)", "Primary controller input override for Toggle Icon Visibility.", "NFSMW_PAD_MAP_ICONS"),
+            PadFullPrimaryOption(Id::PadMapBack, "map_back", "Map Back (Primary)", "Primary controller input override for Map Back.", "NFSMW_PAD_MAP_BACK"),
             // Fixes
             { .id = Id::FixTimebug, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart,
               .table = "fixes", .key = "fix_timebug", .label = "Fix Timebug",
@@ -819,13 +877,17 @@ namespace settings
               .table = "fixes", .key = "fix_speed_camera_signs", .label = "Fix Speed Camera Signs",
               .description = "Two of the milestones' speed camera signs (Blacklist #7 and #8) can't be seen: the original game puts one under the road and one above a tunnel's ceiling. The bugfix puts both on the road.",
               .env = "NFSMW_FIX_SPEED_CAMERA_SIGNS", .defaultValue = 0 },
+            { .id = Id::FixBusDepotGlass, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
+              .table = "fixes", .key = "fix_bus_depot_glass", .label = "Fix Bus Depot Glass",
+              .description = "The glass of Rosewood's bus depot no longer glares white from inside: you see through it, as through dark glass. The original game glares too.",
+              .env = "NFSMW_FIX_BUS_DEPOT_GLASS", .defaultValue = 1 },  // on: the glare is taken for a bug by every player who wrote (project(u), 2027-01-01)
             { .id = Id::IntroVideos, .category = Category::Fixes, .type = Type::Enum, .apply = Apply::Restart,
               .table = "fixes", .key = "intro_videos", .label = "Intro Videos",
               .description = "Choose which intro videos to play on start.",
               .env = "NFSMW_FIX_INTRO_VIDEOS", .defaultValue = double(int32_t(IntroVideos::Original)), .entries = kIntroVideosEntries },
             { .id = Id::InGameTraxSkip, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
               .table = "fixes", .key = "in_game_trax_skip", .label = "Skip EA Trax™ In-Game",
-              .description = "The game lets you skip a song only in the menus. On: in a race, D-pad Up skips to the next song, and the race standings move from D-pad Up to D-pad Down. Free roam is unchanged.",
+              .description = "The original game skips only in menus. On: in a race, Enter Shop / Engage Event skips songs and Blacklist shows standings; Driving & HUD > Next Song skips in free roam and races (free roam Engage / Blacklist stays unchanged).",
               .env = "NFSMW_FIX_TRAX_SKIP", .defaultValue = 0 },
             { .id = Id::PercentComplete1Lap, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
               .table = "fixes", .key = "percent_complete_1_lap_races", .label = "Percent Complete in 1-Lap Races",
@@ -833,7 +895,7 @@ namespace settings
               .env = "NFSMW_FIX_RACE_PROGRESS", .defaultValue = 0 },
             { .id = Id::MainMenuQuit, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Restart, .hidden = !ui::quit::kOffered,
               .table = "fixes", .key = "main_menu_quit", .label = "Main Menu Quit",
-              .description = "The original in-game UI doesn't let you quit. The fix lets you quit by pressing the B button on the top-level main menu, like the Q key does in the PC version. Hidden and disabled on iPhone / iPad.",
+              .description = "The original console UI doesn't let you quit. On: quit with Menus & Shops > Back on the top-level main menu, as in the PC version. Hidden and disabled on iPhone / iPad.",
               .env = "NFSMW_FIX_MAIN_MENU_QUIT", .defaultValue = 0 },
             { .id = Id::HideXboxLiveEntry, .category = Category::Fixes, .type = Type::Bool, .apply = Apply::Live,
               .table = "fixes", .key = "hide_xbox_live_entry", .label = "Hide Xbox Live Entry",
@@ -997,7 +1059,7 @@ namespace settings
         std::mutex s_saveMutex;                    // whole saves, so the last snapshot is the last file
 
         constexpr size_t kKeySlotFirst = size_t(Id::KeyAccelerate);
-        constexpr size_t kKeySlotCount = size_t(Id::KeyMenuExtraRS2) - kKeySlotFirst + 1;
+        constexpr size_t kKeySlotCount = size_t(Id::KeyMapBack2) - kKeySlotFirst + 1;
         static_assert(kKeySlotCount == game::keys::kOperations * 2, "Key options contiguous");
         constexpr size_t kLegacyPadKeyCount = hid::keymap::kControls * 2;
         bool s_legacyKeysCarried = false;
@@ -2205,20 +2267,23 @@ namespace settings
                     else
                         setIfMissing(e.id2, legacyPad(pad, true));
                 }
-                else if (e.op != Operation::MenuBack)
+                else if (e.op != Operation::MenuBack && e.op != Operation::MapBack)
                 {
                     setIfMissing(e.id2, legacyPad(pad, true));
                 }
             }
 
-            // Menu Back secondary: keep b_2 if non-none, else carry old `back`
-            // (unless none, keeping Escape as Menu Back's secondary default).
-            if (!explicitKeys[size_t(Id::KeyMenuBack2) - kKeySlotFirst])
+            // Menu Back & Map Back secondary: keep b_2 if non-none, else carry old `back`
+            // (unless none, keeping Escape as secondary default).
+            for (Id back2Id : { Id::KeyMenuBack2, Id::KeyMapBack2 })
             {
-                if (auto b2 = legacyPad(PadInput::B, true); b2 && *b2 != double(keynames::kNone))
-                    target[size_t(Id::KeyMenuBack2)] = *b2;
-                else if (auto back = legacyPad(PadInput::Back, false); back && *back != double(keynames::kNone))
-                    target[size_t(Id::KeyMenuBack2)] = *back;
+                if (!explicitKeys[size_t(back2Id) - kKeySlotFirst])
+                {
+                    if (auto b2 = legacyPad(PadInput::B, true); b2 && *b2 != double(keynames::kNone))
+                        target[size_t(back2Id)] = *b2;
+                    else if (auto back = legacyPad(PadInput::Back, false); back && *back != double(keynames::kNone))
+                        target[size_t(back2Id)] = *back;
+                }
             }
 
             // Menu D-pad secondary fills from Left Stick when dpad_*_2 is unset/none and distinct.
@@ -2240,6 +2305,116 @@ namespace settings
             fillMenuSecondary(Id::KeyMenuLeft, Id::KeyMenuLeft2, PadInput::LeftStickLeft);
             fillMenuSecondary(Id::KeyMenuRight, Id::KeyMenuRight2, PadInput::LeftStickRight);
         }
+
+        // Aliases for key names from prior releases (v0.2.9/v0.2.10 `controller.gas`
+        // and pre-split `menu_zoom_*` / `menu_cam_*` test builds).
+        struct LegacyAlias
+        {
+            const char* table;
+            const char* oldKey;
+            Id targets[3];
+            uint8_t count;
+            const char* skipIfDefaultToken;  // nullptr = always carry unless target was set explicitly
+        };
+        constexpr LegacyAlias kLegacyAliases[] = {
+            { "controller", "gas",             { Id::PadGas }, 1, nullptr },
+            { "controller", "gas_2",           { Id::PadGas2 }, 1, nullptr },
+            { "controller", "menu_zoom_in",    { Id::PadMenuTabNext, Id::PadShowcaseZoomIn, Id::PadMapZoomIn }, 3, nullptr },
+            { "controller", "menu_zoom_in_2",  { Id::PadMenuTabNext2, Id::PadShowcaseZoomIn2, Id::PadMapZoomIn2 }, 3, nullptr },
+            { "controller", "menu_zoom_out",   { Id::PadMenuTabPrev, Id::PadShowcaseZoomOut, Id::PadMapZoomOut }, 3, nullptr },
+            { "controller", "menu_zoom_out_2", { Id::PadMenuTabPrev2, Id::PadShowcaseZoomOut2, Id::PadMapZoomOut2 }, 3, nullptr },
+            { "controller", "menu_cam_up",     { Id::PadCarCamUp, Id::PadMapCursorUp }, 2, nullptr },
+            { "controller", "menu_cam_up_2",   { Id::PadCarCamUp2, Id::PadMapCursorUp2 }, 2, nullptr },
+            { "controller", "menu_cam_down",   { Id::PadCarCamDown, Id::PadMapCursorDown }, 2, nullptr },
+            { "controller", "menu_cam_down_2", { Id::PadCarCamDown2, Id::PadMapCursorDown2 }, 2, nullptr },
+            { "controller", "menu_cam_left",   { Id::PadCarCamLeft, Id::PadMapCursorLeft }, 2, nullptr },
+            { "controller", "menu_cam_left_2", { Id::PadCarCamLeft2, Id::PadMapCursorLeft2 }, 2, nullptr },
+            { "controller", "menu_cam_right",  { Id::PadCarCamRight, Id::PadMapCursorRight }, 2, nullptr },
+            { "controller", "menu_cam_right_2",{ Id::PadCarCamRight2, Id::PadMapCursorRight2 }, 2, nullptr },
+            { "keys", "menu_zoom_in",          { Id::KeyShowcaseZoomIn, Id::KeyMapZoomIn }, 2, nullptr },
+            { "keys", "menu_zoom_in",          { Id::KeyMenuTabNext }, 1, "w" },
+            { "keys", "menu_zoom_in_2",        { Id::KeyShowcaseZoomIn2, Id::KeyMapZoomIn2, Id::KeyMenuTabNext2 }, 3, "none" },
+            { "keys", "menu_zoom_out",         { Id::KeyShowcaseZoomOut, Id::KeyMapZoomOut }, 2, nullptr },
+            { "keys", "menu_zoom_out",         { Id::KeyMenuTabPrev }, 1, "s" },
+            { "keys", "menu_zoom_out_2",       { Id::KeyShowcaseZoomOut2, Id::KeyMapZoomOut2, Id::KeyMenuTabPrev2 }, 3, "none" },
+            { "keys", "menu_cam_up",           { Id::KeyCarCamUp }, 1, nullptr },
+            { "keys", "menu_cam_up",           { Id::KeyMapCursorUp }, 1, "o" },
+            { "keys", "menu_cam_up_2",         { Id::KeyCarCamUp2, Id::KeyMapCursorUp2 }, 2, "none" },
+            { "keys", "menu_cam_down",         { Id::KeyCarCamDown }, 1, nullptr },
+            { "keys", "menu_cam_down",         { Id::KeyMapCursorDown }, 1, "l" },
+            { "keys", "menu_cam_down_2",       { Id::KeyCarCamDown2, Id::KeyMapCursorDown2 }, 2, "none" },
+            { "keys", "menu_cam_left",         { Id::KeyCarCamLeft }, 1, nullptr },
+            { "keys", "menu_cam_left",         { Id::KeyMapCursorLeft }, 1, "k" },
+            { "keys", "menu_cam_left_2",       { Id::KeyCarCamLeft2, Id::KeyMapCursorLeft2 }, 2, "none" },
+            { "keys", "menu_cam_right",        { Id::KeyCarCamRight }, 1, nullptr },
+            { "keys", "menu_cam_right",        { Id::KeyMapCursorRight }, 1, "semicolon" },
+            { "keys", "menu_cam_right_2",      { Id::KeyCarCamRight2, Id::KeyMapCursorRight2 }, 2, "none" },
+        };
+
+        // v0.2.11 had one set of menu keys for the menus, the shops and the World
+        // Map, and wrote every row into the file, the defaults too. Two of those
+        // defaults (LB's Q and RB's E) are the shop tabs' keys now: left beside
+        // them, E in a shop would change the tab and open the Showcase at once.
+        struct V211MenuKey
+        {
+            Id id;
+            const char* oldDefault;  // nullptr: a controller row, whose default is still the same
+            Id map;                  // the World Map's row that does this now (Count: none)
+        };
+        constexpr V211MenuKey kV211MenuKeys[] = {
+            { Id::KeyMenuPrevTab, "q", Id::Count },
+            { Id::KeyMenuNextTab, "e", Id::Count },
+            { Id::KeyMenuAccept, "space", Id::KeyMapGps },
+            { Id::KeyMenuAccept2, "none", Id::KeyMapGps2 },
+            { Id::KeyMenuBack, "backspace", Id::KeyMapBack },
+            { Id::KeyMenuBack2, "escape", Id::KeyMapBack2 },
+            { Id::KeyMenuActionX, "left_shift", Id::KeyMapIcons },
+            { Id::KeyMenuActionX2, "none", Id::KeyMapIcons2 },
+            { Id::KeyMenuLeft, "left", Id::KeyMapPrevTab },
+            { Id::KeyMenuLeft2, "a", Id::KeyMapPrevTab2 },
+            { Id::KeyMenuRight, "right", Id::KeyMapNextTab },
+            { Id::KeyMenuRight2, "d", Id::KeyMapNextTab2 },
+            { Id::PadMenuAccept, nullptr, Id::PadMapGps },
+            { Id::PadMenuAccept2, nullptr, Id::PadMapGps2 },
+            { Id::PadMenuBack, nullptr, Id::PadMapBack },
+            { Id::PadMenuBack2, nullptr, Id::PadMapBack2 },
+            { Id::PadMenuActionX, nullptr, Id::PadMapIcons },
+            { Id::PadMenuActionX2, nullptr, Id::PadMapIcons2 },
+            { Id::PadMenuLeft, nullptr, Id::PadMapPrevTab },
+            { Id::PadMenuLeft2, nullptr, Id::PadMapPrevTab2 },
+            { Id::PadMenuRight, nullptr, Id::PadMapNextTab },
+            { Id::PadMenuRight2, nullptr, Id::PadMapNextTab2 },
+        };
+
+        // A v0.2.11 file's menu rows: an untouched one takes this version's
+        // default (or no key, if the player uses that key for something else in
+        // the menus); a chosen one stays, and goes to the World Map as well.
+        void ApplyV211MenuKeys(std::array<std::optional<double>, kCount>& values)
+        {
+            using game::keys::Context;
+            auto usedInMenus = [&](Id self, double key) {
+                for (const game::keys::Entry& e : game::keys::kEntries)
+                    if (e.context == Context::Menu || e.context == Context::Camera)
+                        for (Id id : { e.id, e.id2 })
+                            if (id != self && values[size_t(id)] == key)
+                                return true;
+                return false;
+            };
+            for (const V211MenuKey& k : kV211MenuKeys)
+            {
+                std::optional<double>& value = values[size_t(k.id)];
+                if (!value)
+                    continue;
+                const double now = kOptions[size_t(k.id)].defaultValue;
+                if (*value != (k.oldDefault ? double(keynames::Code(k.oldDefault)) : now))
+                {
+                    if (k.map != Id::Count && !values[size_t(k.map)])
+                        values[size_t(k.map)] = value;
+                }
+                else if (*value != now)
+                    value = usedInMenus(k.id, now) ? double(keynames::kNone) : now;
+            }
+        }
     }
 
     bool Load(const std::filesystem::path& path)
@@ -2250,6 +2425,7 @@ namespace settings
         std::array<std::optional<double>, kLegacyPadKeyCount> legacyValues;
         std::array<bool, kKeySlotCount> legacyExplicit{};
         bool hasLegacy = false;
+        bool v211Menus = false, splitMenus = false;  // the file has v0.2.11's menu keys, this version's
         std::string text, readError, lastError, lastVersion;
         std::vector<int> notices;
         bool rumbleNote = false, menuHint = false;
@@ -2329,8 +2505,36 @@ namespace settings
                         continue;
                     }
                     const Option* o = Find(tableKey.str(), key.str());
+                    v211Menus |= tableKey.str() == "keys" && key.str() == "menu_zoom_in";
+                    splitMenus |= o && o->id == Id::KeyMenuTabPrev;
                     if (!o)
                     {
+                        bool matchedAlias = false;
+                        bool acceptedAlias = false;
+                        for (const LegacyAlias& a : kLegacyAliases)
+                        {
+                            if (tableKey.str() != a.table || key.str() != a.oldKey)
+                                continue;
+                            matchedAlias = true;
+                            const Option& proto = Info(a.targets[0]);
+                            std::string source = std::format("{}: {} = {}", path.filename().string(), name, NodeText(node));
+                            if (auto v = Accept(proto, RawFromToml(proto, node), source, true))
+                            {
+                                acceptedAlias = true;
+                                if (a.skipIfDefaultToken && a.table == std::string_view("keys") &&
+                                    int(*v) == int(keynames::Code(a.skipIfDefaultToken)))
+                                    continue;
+                                for (uint8_t idx = 0; idx < a.count; idx++)
+                                    if (!fileValues[size_t(a.targets[idx])])
+                                        fileValues[size_t(a.targets[idx])] = v;
+                            }
+                        }
+                        if (matchedAlias)
+                        {
+                            if (acceptedAlias)
+                                fromFile++;
+                            continue;
+                        }
                         if (tableKey.str() == "keys")
                         {
                             if (const int idx = LegacyKeyIndex(key.str()); idx >= 0)
@@ -2355,6 +2559,11 @@ namespace settings
                         fromFile++;
                     }
                 }
+            }
+            if (v211Menus && !splitMenus)
+            {
+                ApplyV211MenuKeys(fileValues);
+                fprintf(stderr, "[settings] carried over the menu keys from v0.2.11's settings.toml\n");
             }
             if (hasLegacy)
             {

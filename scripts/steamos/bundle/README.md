@@ -42,7 +42,11 @@ program needs. No `:`, `;` or `$`
 in the names of the folders it's in (not "Need for Speed: Most Wanted"): the
 game can't start from there.
 
-To update later, unpack the newer download over the same folder (the same
+To update from inside the game (v0.2.12 and newer): open the settings,
+press **Update to v...**, then **Update Now** and **Restart Now**. To
+return to the version before: Settings > Advanced > **Go Back**.
+
+To update by hand, unpack the newer download over the same folder (the same
 command, or Extract archive here, letting it overwrite). Your Steam shortcut
 keeps working, and your saves, settings and the installed game are kept
 (they're elsewhere, below, or in this folder's `data/` in portable mode,

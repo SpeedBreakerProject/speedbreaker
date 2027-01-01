@@ -71,10 +71,12 @@ namespace fixes::rules
         return raceType != 0 && laps == 1;
     }
 
-    // Skip EA Trax In-Game: the HUD action handler's actions (its switch, r11).
+    // Skip EA Trax In-Game: the HUD action handler's actions (its switch, r11;
+    // remappable in Settings > Controls > Driving & HUD).
     constexpr uint32_t kActionNone = 0;
-    constexpr uint32_t kActionEngage = 0x2E;   // D-pad Up: Engage Event; in a race, the standings
-    constexpr uint32_t kActionPadDown = 0x30;  // D-pad Down
+    constexpr uint32_t kActionEngage = 0x2E;   // Enter Shop / Engage Event (default D-pad/L-Stick Up); in a race, standings
+    constexpr uint32_t kActionPadDown = 0x30;  // Blacklist (default D-pad/L-Stick Down)
+    constexpr uint32_t kActionNextSong = 0x33; // Next Song (default L-Stick Click)
 
     struct TraxChoice
     {
@@ -82,14 +84,20 @@ namespace fixes::rules
         bool nextSong;    // and whether the next song plays
     };
 
-    // In a race, with the row on: D-pad Up plays the next song (not during a
-    // pursuit, where the game blocks Engage) and does nothing else; D-pad
-    // Down does what D-pad Up did (the standings). Anything else, anywhere
-    // else (free roam, pursuits in free roam), or with the row off: the
-    // action as it was.
+    // With the row on:
+    //   - in a race: Engage Event skips to the next song (outside pursuits,
+    //     where the game blocks Engage) and Blacklist takes the standings;
+    //   - in both free roam and races: Next Song (0x33, which sub_822A9798
+    //     normally drops because it is > 0x31) skips to the next song;
+    //   - Engage / Blacklist in free roam, everything else, or row off:
+    //     action untouched.
     constexpr TraxChoice TraxSkip(bool on, uint32_t action, bool inRace, bool inPursuit)
     {
-        if (!on || !inRace || (action != kActionEngage && action != kActionPadDown))
+        if (!on)
+            return { action, false };
+        if (action == kActionNextSong)
+            return { kActionNone, true };
+        if (!inRace || (action != kActionEngage && action != kActionPadDown))
             return { action, false };
         if (action == kActionPadDown)
             return { kActionEngage, false };

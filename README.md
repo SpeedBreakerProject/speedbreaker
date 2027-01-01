@@ -105,10 +105,12 @@ and a settings menu you can open mid-race.
   carries on where it stopped.
 - **One-button bug reports.** Logs, settings and a screenshot go into one zip file. Nothing is
   uploaded, and you decide what to send.
-- **Update notices.** Once at each launch, SpeedBreaker asks GitHub whether a newer release is
-  out; if so, a short notice says so, and the settings show what changed and open the download
-  page (or show it as a QR code for your phone). Only the question goes out. Turn it off with
-  Settings > Advanced > Check for Updates at Startup; Check for Updates still works by hand.
+- **Updates from inside the game.** When a newer release is out, the settings show what changed,
+  and one press downloads it, checks it and restarts the game into it (Mac, SteamOS, Linux and
+  Windows). The version before is kept, so you can go back. On iPhone and iPad the settings open
+  the download page. Once at each launch, SpeedBreaker asks GitHub whether a newer release is
+  out. Only the question goes out. Turn it off with Settings > Advanced > Check for Updates at
+  Startup; Check for Updates still works by hand.
 
 <table>
   <tr>
@@ -139,7 +141,7 @@ belongs to its owners.</sub>
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
-| **Windows** (beta) | [Download][dl-windows]<br>`SpeedBreaker-0.2.11-windows-x64-beta.zip`; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
+| **Windows** (beta) | [Download][dl-windows]<br>`SpeedBreaker-0.2.12-windows-x64-beta.zip`; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
 | **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. On some other phones, the game may close at the start (see [Known issues](#known-issues)): [reports welcome](#reporting-a-bug). |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
@@ -204,6 +206,7 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ### How to update
 
+- **From inside the game** (v0.2.12 and newer; Mac, SteamOS, Linux and Windows): open the settings, press **Update to v...**, then **Update Now** and **Restart Now**. To return to the version before: Settings > Advanced > **Go Back**. Or update by hand:
 - **Mac:** drag the new SpeedBreaker into Applications, choose **Replace**, then allow it once more with **Open Anyway** (see [Mac setup](#mac)).
 - **Steam Deck, Steam Machine, Steam Frame and Linux:** unpack the new download over the old folder (`~/Games/SpeedBreaker`); your Steam shortcut keeps working.
 - **Windows (beta):** extract the new zip into a new folder, run it from there, then delete the old folder.
@@ -331,7 +334,7 @@ its name>`, e.g. `NFSMW_GPU=intel %command%` in Steam's launch options.
 
 The Windows version is a **beta**: here it has been tested on one laptop with Intel UHD
 Graphics and a 60 Hz screen, and players have reported it on NVIDIA and AMD graphics cards.
-Download [`SpeedBreaker-0.2.11-windows-x64-beta.zip`][dl-windows], right-click it, choose **Extract
+Download [`SpeedBreaker-0.2.12-windows-x64-beta.zip`][dl-windows], right-click it, choose **Extract
 All**, and double-click `SpeedBreaker.exe` in the extracted folder (not inside the zip).
 SpeedBreaker isn't signed, so Windows may say **"Windows protected your PC"**: click **More info**,
 then **Run anyway**. (Smart App Control, where it's on, offers no Run anyway.) The installer then
@@ -464,15 +467,15 @@ The keyboard has its own keys for driving and for the menus:
 | Brake, reverse | S | Accept (A) | Space |
 | Steer | A / D or Left / Right | Back (B) | Backspace or Esc |
 | E-Brake | Space | Start, Help | Enter |
-| Nitrous | Backspace | X / Y | Left Shift / Left Ctrl |
-| Speedbreaker | Left Shift | LB / RB | Q / E |
-| Shift up / down | O / L | Previous / next tab, zoom out / in | S / W |
-| Change camera | E | Turn the car, move the map's cursor | O / L up and down, K / ; left and right |
-| Look back | Left Ctrl or Q | Next song | Z |
-| Reset car | Esc | | |
-| Pause | Enter | | |
-| Enter a shop, start an event | Up | | |
-| World Map / SMS / Blacklist | Left / Right / Down | | |
+| Nitrous | Backspace | X / Y | Left Shift or X / Left Ctrl |
+| Speedbreaker | Left Shift | LB / RB (RB opens the Showcase) | F / R |
+| Shift up / down | O / L | Previous / next tab in shops | Q / E |
+| Change camera | E | Turn the car | O / L up and down, K / ; left and right |
+| Look back | Left Ctrl or Q | Showcase: zoom in / out | W / S or = / - |
+| Reset car | Esc | World Map: move the cursor | Arrow keys |
+| Pause | Enter | World Map: previous / next tab, zoom in / out | Q / E, W / S or = / - |
+| Enter a shop, start an event | Up | World Map: GPS, icons, close | Space or Enter, Left Shift or X, Backspace or Esc |
+| World Map / SMS / Blacklist | Left / Right / Down | Next song | Z |
 | Next song / skip a scene | Z / Space | | |
 
 - One player: with more than one controller connected, the one you last pressed (a button, a
@@ -491,12 +494,12 @@ The keyboard has its own keys for driving and for the menus:
 - Because Back + Start opens the settings, the game sees Back a moment late: a tap arrives when
   you let go, a hold after a quarter of a second.
 - **Settings > Controls** (F1) sets keys and buttons by what they do. Every action has a row,
-  first those for driving, then those for the menus, with two buttons for the controller and two
-  keys for the keyboard. Choose a place with the D-pad or the arrow keys, press A or Enter, then
-  the button or the key you want. Start keeps the old button, Shift+Esc the old key. X or 1 puts
-  the default back, Y or 2 clears a key or a second button, and *Reset page* restores them all. A
-  key may do several things; a button that another action has changes places with it. There is no
-  mouse control in game.
+  first those for driving, then those for the menus and shops, the garage and Showcase, and the
+  World Map, with two buttons for the controller and two keys for the keyboard. Choose a place
+  with the D-pad or the arrow keys, press A or Enter, then the button or the key you want. Start
+  keeps the old button, Shift+Esc the old key. X or 1 puts the default back, Y or 2 clears a key
+  or a second button, and *Reset page* restores them all. A key may do several things; a button
+  that another action has changes places with it. There is no mouse control in game.
 - The controller's defaults follow the control type chosen in the game's own Options > Controls,
   and so do the keys: Nitrous stays Nitrous on all ten types. A change applies at once, even in a
   race, and the game's own controls pictures, on the loading screens and in Options > Controls,
@@ -608,20 +611,21 @@ other than the G29: both ends of its turn, each pedal, then a button for each co
 `left_shift`, `keypad_1`, or `none`; `runtime/user/key_names.h` lists them), the buttons in its
 `[controller]` table. Keys changed in an earlier version are carried over.
 
-**Fixes** (since v0.2.8): sixteen rows for bugs in the original game and for choices it never
-offered. Each starts at what the original game does, so nothing changes until you change one. The
-bug fixes: Fix Timebug (the race clock drifts over a long session: after 5 hours of play it runs
-about 5 % fast), Fix Stuck Weather (weather a cutscene set and never cleared), Fix Busted Scenes
-(heat levels 2 and 3 play the busted scenes meant for them, not those of level 4 and up), Fix
-Leaderboard Refresh (the race leaderboard switches between names and gaps every 3.1 seconds at
-60 fps, as it does at 30), Fix Cop Spoiler Damage (Sgt. Cross's Corvette and the unmarked
-Corvettes show damage on their spoilers), Fix Pursuit Crashes (two crashes during pursuits) and
-Fix Speed Camera Signs (two of the milestones' speed camera signs, one under a road and one above
-a tunnel, stand on the road).
-The choices: Intro Videos (which ones play at start), Subtitles (the story movies' subtitles:
-Auto, Force On or Force Off), Skip EA Trax™ In-Game (in a race, D-pad Up skips to the next song
-and the standings move to D-pad Down), Percent Complete in 1-Lap Races (the COMPLETE % meter of
-Sprint races instead of LAP 1/1), Main Menu Quit (B on the main menu quits the game; not on
+**Fixes** (since v0.2.8): seventeen rows for bugs in the original game and for choices it never
+offered. All but Fix Bus Depot Glass start at what the original game does, so nothing else changes
+until you change it. The bug fixes: Fix Timebug (the race clock drifts over a long session: after
+5 hours of play it runs about 5 % fast), Fix Stuck Weather (weather a cutscene set and never
+cleared), Fix Busted Scenes (heat levels 2 and 3 play the busted scenes meant for them, not those
+of level 4 and up), Fix Leaderboard Refresh (the race leaderboard switches between names and gaps
+every 3.1 seconds at 60 fps, as it does at 30), Fix Cop Spoiler Damage (Sgt. Cross's Corvette and
+the unmarked Corvettes show damage on their spoilers), Fix Pursuit Crashes (two crashes during
+pursuits), Fix Speed Camera Signs (two of the milestones' speed camera signs, one under a road and
+one above a tunnel, stand on the road) and Fix Bus Depot Glass (the glass of Rosewood's bus depot
+no longer glares white from inside). The choices: Intro Videos (which ones play at start),
+Subtitles (the story movies' subtitles: Auto, Force On or Force Off), Skip EA Trax™ In-Game (a
+click of the left stick skips to the next song, in free roam and in races; in a race D-pad Up does
+too, and the standings move to D-pad Down), Percent Complete in 1-Lap Races (the COMPLETE % meter
+of Sprint races instead of LAP 1/1), Main Menu Quit (B on the main menu quits the game; not on
 iPhone and iPad), Hide Xbox Live Entry, Hide ESRB Disclaimer (on the USA disc), Mirror in Chase
 Cams (Hidden takes the rear-view mirror out of the two chase cameras) and Tips on Loading Screens
 (Hidden shows neither a tip nor the gamepad layout while loading). Fix Timebug, Fix Cop Spoiler
@@ -632,7 +636,9 @@ starts.
 compiles, instead of the game stuttering), Performance Overlay (Off: fps, frame times, and CPU
 and GPU time per frame), **Save Bug Report**, Check for Updates at Startup (On: once at each
 launch the game asks GitHub whether a newer release is out; only the question goes out), and
-**Check for Updates** (the same question, when you press it). Nothing else goes online. The page
+**Check for Updates** (the same question, when you press it). **Update Now** downloads the new
+version from this project's GitHub page, and only when you press it. **Go Back** (after an update)
+restarts the game as the version before. Nothing else goes online. The page
 also shows which build you're running.
 
 </details>
@@ -795,7 +801,7 @@ SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
    Mode, or in the Desktop app on a Steam Frame), the **SpeedBreaker** folder in the Files app on
    iPhone and iPad, your **Downloads** folder on Android (Files app > Downloads), or the data folder
    above when there is no Desktop. Its name says which version you were running, for example
-   `speedbreaker-bug-report-v0.2.11-<date>_<time>.zip`.
+   `speedbreaker-bug-report-v0.2.12-<date>_<time>.zip`.
 3. Open an [issue][issues], attach the zip, and say what you were doing, what you expected, what
    happened, and roughly how long into the session it happened.
 
@@ -1134,7 +1140,7 @@ SpeedBreaker is provided "as is", without warranty of any kind, as set out in th
 Public License.
 
 [releases]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest
-[dl-windows]: https://github.com/SpeedBreakerProject/speedbreaker/releases/download/v0.2.11-windows-beta.14/SpeedBreaker-0.2.11-windows-x64-beta.zip
+[dl-windows]: https://github.com/SpeedBreakerProject/speedbreaker/releases/download/v0.2.12-windows-beta.15/SpeedBreaker-0.2.12-windows-x64-beta.zip
 [dl-steamos-x86_64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-x86_64.tar.xz
 [dl-steamos-arm64]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-steamos-arm64.tar.xz
 [dl-macos]: https://github.com/SpeedBreakerProject/speedbreaker/releases/latest/download/SpeedBreaker-macos.dmg

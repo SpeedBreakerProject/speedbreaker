@@ -45,6 +45,8 @@ sb_test(pcie_link_test)
 # memory modules of the system summary (report/linux_hardware.h): header only; issue #121.
 sb_test(gpu_sensors_test)
 sb_test(linux_hardware_test)
+# The processor clock's line in a Windows bug report (report/clock_text.h, clock_watch.cpp; issue #57).
+sb_test(clock_text_test SOURCES ${RT}/report/clock_watch.cpp)
 # Linux's /proc/<pid>/task/<tid>/stat as the [cpu] line reads it (report/proc_stat.h,
 # header only; NFSMW_CPU_LOG on SteamOS, item #71): sample texts, and on Linux this
 # test's own thread.
@@ -505,6 +507,13 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     # What the downloads' read-mes say about going online fits the setting's default.
     add_test(NAME readme_update_check COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/readme_update_check.py ${ROOT})
+    # The unzipper's deflate reader (download/inflate.h) against Python's
+    # zlib: streams of every kind, damaged ones too, the same verdict on each.
+    add_executable(inflate_test ${CMAKE_CURRENT_SOURCE_DIR}/inflate_test.cpp ${RT}/download/inflate.cpp ${RT}/download/unpack.cpp
+        ${RT}/update/json.cpp ${RT}/install/sha256.cpp)
+    target_include_directories(inflate_test PRIVATE ${RT})
+    add_test(NAME inflate_test COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/inflate_test.py
+        $<TARGET_FILE:inflate_test> ${CMAKE_CURRENT_BINARY_DIR}/inflate_cases.bin)
     # What report_zip_test wrote, read back with independent code.
     add_test(NAME report_zip_check COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/report_zip_check.py
         ${CMAKE_CURRENT_BINARY_DIR}/report_zip_out)
@@ -728,6 +737,10 @@ if(NOT WIN32)
         # SHA256SUMS), on made-up bundle folders.
         add_test(NAME launcher_leftovers_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_leftovers_test.sh
             ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
+        # Its part of an update (the swap, and the way back from a version that
+        # doesn't start), with the power cut after every change on disk.
+        add_test(NAME launcher_swap_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_swap_test.sh
+            ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
         # Its Turnip part (TU_DEBUG=sysmem on the Steam Frame), alone.
         add_test(NAME launcher_turnip_test COMMAND ${SB_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/launcher_turnip_test.sh
             ${ROOT}/scripts/steamos/bundle/speedbreaker.sh)
@@ -829,9 +842,24 @@ sb_test(json_test SOURCES ${RT}/update/json.cpp)
 # complete releases, curl's output, the release notes, and every row of
 # update-now's "Which version is newer" table (update/check.cpp, self-contained).
 sb_test(update_check_test SOURCES ${RT}/update/check.cpp)
+# Another program run to its end (platform/child.h: an update's tools).
+sb_test(child_test SOURCES $<IF:$<BOOL:${WIN32}>,${RT}/platform/win32/child.cpp,${RT}/platform/posix/child.cpp>)
+# The update list's signature (update/signature.h).
+sb_test(signature_test SOURCES ${RT}/update/signature.cpp ${RT}/thirdparty/monocypher/monocypher.c
+    ${RT}/thirdparty/monocypher/monocypher-ed25519.c)
+# The signed update list: read strictly, and which file a build may update
+# itself with (update/update_list.h).
+sb_test(update_list_test SOURCES ${RT}/update/update_list.cpp ${RT}/update/check.cpp ${RT}/update/json.cpp
+    ${RT}/download/unpack.cpp ${RT}/download/inflate.cpp ${RT}/install/sha256.cpp)
+# An update's swap: the plan's text, SHA256SUMS, what changes places, and the
+# swap, going back and the way back from a version that doesn't start, each
+# with the power cut after every change on disk (update/swap.h).
+sb_test(update_swap_test SOURCES ${RT}/update/swap.cpp ${RT}/download/unpack.cpp ${RT}/download/inflate.cpp ${RT}/update/json.cpp ${RT}/install/sha256.cpp
+    $<IF:$<BOOL:${WIN32}>,${RT}/platform/win32/file_io.cpp,${RT}/platform/posix/file_io.cpp>
+    ARGS ${CMAKE_CURRENT_BINARY_DIR}/update_swap_scratch)
 # Unpacking downloads: sha256sum lines, stored zips (checks, then a file
 # opened and extracted in a scratch folder) (download/unpack.h).
-sb_test(download_unpack_test SOURCES ${RT}/download/unpack.cpp ${RT}/update/json.cpp
+sb_test(download_unpack_test SOURCES ${RT}/download/unpack.cpp ${RT}/download/inflate.cpp ${RT}/update/json.cpp
     ARGS ${CMAKE_CURRENT_BINARY_DIR}/download_unpack_scratch)
 # Texture mods: SpeedBreaker's pack list and its checks (unlisted files
 # never opened, other bytes refused, the developer switch, the loopback-only
@@ -839,7 +867,7 @@ sb_test(download_unpack_test SOURCES ${RT}/download/unpack.cpp ${RT}/update/json
 # start, mod state and the restart a Settings row asks for (mods/mods.h,
 # mods/pack_list.h).
 sb_test(mods_test SOURCES ${RT}/mods/mods.cpp ${RT}/mods/pack_list.cpp
-    ${RT}/install/sha256.cpp ${RT}/download/unpack.cpp
+    ${RT}/install/sha256.cpp ${RT}/download/unpack.cpp ${RT}/download/inflate.cpp
     ${RT}/update/json.cpp ${SB_SETTINGS_SOURCES}
     ARGS ${CMAKE_CURRENT_BINARY_DIR}/mods_scratch)
 target_include_directories(mods_test SYSTEM PRIVATE
