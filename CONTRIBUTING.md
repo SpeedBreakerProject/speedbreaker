@@ -5,7 +5,7 @@ Thanks for helping. Here's how this project works, so your time isn't wasted.
 ## Reporting a bug
 
 1. In the game, open the settings (F1, Back + Start on a controller, or a three-finger tap on
-   iPhone and iPad), go to **Advanced** and choose **Save Bug Report**. You get one zip file
+   iPhone, iPad and Android), go to **Advanced** and choose **Save Bug Report**. You get one zip file
    with the logs, your settings and a screenshot. Nothing is uploaded.
 2. Check the [open issues](https://github.com/SpeedBreakerProject/speedbreaker/issues) first.
 3. Open a new issue and attach the zip. Say which device and download you use, what you were

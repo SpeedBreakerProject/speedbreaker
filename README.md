@@ -8,8 +8,8 @@
 <p align="center">
   <b>An unofficial static recompilation of the Xbox 360 version of <i>Need for Speed: Most Wanted</i> (2005):<br>
   a native port, not an emulator.<br>
-  Play your own copy on Steam Deck, Steam Machine and Steam Frame (SteamOS), Linux and Mac,<br>
-  and for iPhone and iPad, sideload the experimental IPA or build it yourself.</b>
+  Play your own copy on Steam Deck, Steam Machine and Steam Frame (SteamOS), Linux, Mac,<br>
+  Windows (beta) and Android (beta). On iPhone and iPad, sideload the experimental IPA or build it yourself.</b>
 </p>
 
 <p align="center">
@@ -73,17 +73,17 @@ and a settings menu you can open mid-race.
   a 120 Hz screen, and on a SteamOS or Linux PC with a 120 Hz or 90 Hz one, *Smooth Motion* draws
   up to 120 fps (off by default; not on the Steam Deck).
 - **Two-player split screen** (Quick Race > Split Screen), with two controllers.
-- **Cops in Quick Race (new).** A Cops row in Custom Race's race options (Off by default) puts the
+- **Cops in Quick Race.** A Cops row in Custom Race's race options (Off by default) puts the
   police in Circuit, Sprint, Lap Knockout and Speedtrap races, in single player.
 - **USB steering wheels (experimental).** Tested with a Logitech G29 on a Mac, force feedback
   included; the steering feel is still being tuned.
 - **Two discs: USA and European (PAL) Spanish.** One app plays either; the PAL disc brings its
   Spanish movies and police radio, and installs beside a USA install, each with its own saves.
-  The German (PAL) disc plays in a [build from source](#building-from-source) (new).
+  The German (PAL) disc plays in a [build from source](#building-from-source).
 - **Ten languages.** English, French, German, Italian, Spanish, Dutch, Swedish, Danish, Polish
   and Finnish, from the disc's own text (Settings > Game > Language). On the USA disc the movies
   and the speech stay in English; on the PAL disc they're Spanish.
-- **HDR (new).** On an HDR display (a Mac with one, SteamOS and the Steam Deck OLED with HDR on,
+- **HDR.** On an HDR display (a Mac with one, SteamOS and the Steam Deck OLED with HDR on,
   or a Windows or Linux PC in HDR) the sun, headlights and lit signs go brighter than white,
   while the rest of the picture stays as it was. Off by default.
 - **The sun glare is back.** The low sun glows in open sky and fades behind buildings, as it did
@@ -98,14 +98,14 @@ and a settings menu you can open mid-race.
 - **Your controller, or the keyboard.** Controllers work as an Xbox 360 pad, with hot-plugging
   and rumble support; with more than one connected, the one you last pressed is player 1. Every
   key and every controller button can be changed in the settings, by what it does.
-- **Achievements (new).** The 15 of the Xbox 360 game, one for each Blacklist rival.
+- **Achievements.** The 15 of the Xbox 360 game, one for each Blacklist rival.
 - **A settings menu that pauses the game.** Open it with F1, Back + Start, or a three-finger
   tap. Every change applies at once, and *Quit Game* leaves the game from a controller too.
-- **Suspend and resume on iPhone and iPad.** Switch away and the game freezes; come back and it
+- **Suspend and resume on iPhone, iPad and Android.** Switch away and the game freezes; come back and it
   carries on where it stopped.
 - **One-button bug reports.** Logs, settings and a screenshot go into one zip file. Nothing is
   uploaded, and you decide what to send.
-- **Updates from inside the game.** When a newer release is out, the settings show what changed,
+- **Updates from inside the game (new).** When a newer release is out, the settings show what changed,
   and one press downloads it, checks it and restarts the game into it (Mac, SteamOS, Linux and
   Windows). The version before is kept, so you can go back. On iPhone and iPad the settings open
   the download page. Once at each launch, SpeedBreaker asks GitHub whether a newer release is
@@ -136,13 +136,13 @@ belongs to its owners.</sub>
 
 | Platform | How to get it | Tested on |
 |---|---|---|
-| **Steam Deck** and **Steam Machine** (SteamOS) | [Download][dl-steamos-x86_64]<br>`SpeedBreaker-steamos-x86_64.tar.xz` | Steam Deck OLED (SteamOS 3.9.2). Steam Machine (SteamOS 3.8) on a 3440x1440 ultrawide. The Steam Deck LCD hasn't been tested yet. |
+| **Steam Deck** and **Steam Machine** (SteamOS) | [Download][dl-steamos-x86_64]<br>`SpeedBreaker-steamos-x86_64.tar.xz` | Steam Deck OLED (SteamOS 3.9.2). Steam Machine (SteamOS 3.9.10) on a 3440x1440 ultrawide. The Steam Deck LCD hasn't been tested yet. |
 | **Steam Frame** (SteamOS, arm64) | [Download][dl-steamos-arm64]<br>`SpeedBreaker-steamos-arm64.tar.xz` | Steam Frame (SteamOS 0.5.11). It plays as a big flat screen in the headset; it is not a VR mode. |
 | **Linux** (x86-64) | [Download][dl-steamos-x86_64] the x86-64 SteamOS build, `SpeedBreaker-steamos-x86_64.tar.xz`, or [build from source](#building-from-source) | Tested here on SteamOS. Players reported v0.1.1 working on Fedora 44 (GeForce GTX 1080 Ti) and Ubuntu 24.04 (Intel Arc 140T). Other setups: reports welcome. |
 | **Mac** (Apple silicon) | [Download][dl-macos]<br>`SpeedBreaker-macos.dmg` | MacBook Pro (M1 Pro) on macOS 27 and Mac Studio (M4 Max) on macOS 26; macOS 15.6 (Sequoia) in a virtual machine. There is no Intel Mac download; an Intel Mac can [build from source](#building-from-source), with MoltenVK 1.4.2 (the Khronos release, or Homebrew's `molten-vk` 1.4.2). Intel Macs are community-tested: a player's Core i7-9700K and Radeon RX 6600 XT on macOS 15.4. |
 | **iPhone** and **iPad** | [Sideload the IPA](#iphone-and-ipad) (experimental), `SpeedBreaker-<version>-ios.ipa` on the [release page][releases], or [build it yourself](#iphone-and-ipad) with Xcode | iPhone 15 Pro Max and iPhone 18 Pro Max (iOS 27). iPad Pro 12.9-inch (M2, iPadOS 27) with a Backbone Pro. Not on the App Store. Those were Xcode-signed builds: the IPA itself hasn't been installed on a device yet. |
 | **Windows** (beta) | [Download][dl-windows]<br>`SpeedBreaker-0.2.12-windows-x64-beta.zip`; see [Windows (beta)](#windows-beta) | Here: a laptop with Intel UHD Graphics (60 Hz). Players have reported it running on NVIDIA GeForce (GTX 1070, RTX 4090, RTX 5070 Ti) and AMD Radeon (RX 6700 XT, RX 6750 XT) graphics. Intel Arc graphics and 120/144 Hz monitors haven't been tested yet: [reports welcome](#reporting-a-bug). |
-| **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. On some other phones, the game may close at the start (see [Known issues](#known-issues)): [reports welcome](#reporting-a-bug). |
+| **Android** (beta) | [Download][dl-android]<br>`SpeedBreaker-android-arm64.apk`; see [Android (beta)](#android-beta) | Pixel 7 Pro (Android 17, Mali-G710 graphics): about 45 fps at first and about 30 once the phone is hot. A player reports a stable 60 fps on a POCO F8 Pro. On some other phones, the game may close at the start (see [Known issues](#known-issues)): [reports welcome](#reporting-a-bug). |
 
 Each link downloads the newest release. Every file and its `.sha256` checksum file are on the
 [latest release page][releases]. To check a download, put its `.sha256` file next to it and run
@@ -159,7 +159,7 @@ should say OK. What changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 - **Split screen:** two controllers.
 - **Smooth Motion** (up to 120 fps): a Mac with a 120 Hz screen (a ProMotion MacBook Pro or a
   120 Hz monitor), or a SteamOS or Linux PC (such as a Steam Machine) with a 120 Hz or 90 Hz
-  screen. Not on the Steam Deck (it stays at a steady 60), nor yet on Windows, iPhone or iPad.
+  screen. Not on the Steam Deck (it stays at a steady 60), nor yet on Windows, iPhone, iPad or Android.
 - **Steering wheels (experimental):** a USB wheel on a Mac, SteamOS or Linux. The Logitech G29
   is the one tested (on a Mac). Force feedback works on a Mac with the G29 in its PS3 position,
   the G27, G25, Driving Force GT and Pro; not yet a G29 in its PS4 position, a G920 or a G923,
@@ -341,7 +341,7 @@ then **Run anyway**. (Smart App Control, where it's on, offers no Run anyway.) T
 works as on the other platforms: it looks for your `.iso` in your user folder, Downloads, Desktop,
 Documents and Games and on your other drives, or takes one (or an extracted disc folder) you browse
 for, and puts the game in `%LOCALAPPDATA%\SpeedBreaker`, where your saves, settings and logs go too.
-`README.txt` in the zip has the details. **Check for Updates** works on Windows too (new): it tells
+`README.txt` in the zip has the details. **Check for Updates** works on Windows too: it tells
 you about the next beta as well.
 
 Please [report](#reporting-a-bug) how it runs, especially on NVIDIA, AMD and Intel Arc
@@ -414,7 +414,7 @@ The Android version is a **beta**: it has been tested on one phone, a Pixel 7 Pr
 It aims for 60 fps. A phone that can't keep up runs it at a lower frame rate, at the game's normal
 speed: on the Pixel 7 Pro, about 45 fps at first and about 30 once the phone is hot. Newer phones
 are expected to get closer to 60, but this is the only phone we can test on. On some phones with
-Snapdragon or PowerVR graphics, the game may close at the start (see [Known issues](#known-issues)).
+PowerVR graphics, the game may close at the start (see [Known issues](#known-issues)).
 Please [report](#reporting-a-bug) how it runs, with "Android beta" and your phone's model in the
 issue's title.
 
@@ -533,7 +533,7 @@ switcher).
 
 | Option | Choices | Default |
 |---|---|---|
-| Fullscreen | On / Off | Off: a 1280x720 window you can resize. The game always starts as set here; on a Mac, the window's green button switches only until you quit, and the row then says NOW FULLSCREEN or NOW WINDOWED. Always on in SteamOS Game Mode. Not shown on iPhone and iPad, which are always full screen. |
+| Fullscreen | On / Off | Off: a 1280x720 window you can resize. The game always starts as set here; on a Mac, the window's green button switches only until you quit, and the row then says NOW FULLSCREEN or NOW WINDOWED. Always on in SteamOS Game Mode. Not shown on iPhone, iPad and Android, which are always full screen. |
 | V-Sync | On / Off | On. Off can tear, but shows frames sooner. |
 | Frame Rate | Auto / 60 fps / 30 fps | 60 fps on most devices. 30 fps keeps the game at full speed. Auto runs at 60, or at a steady 30 while the game can't hold 60 (on iPhone, iPad and Mac also at once when the system reports the device as critically hot); at 30 it tries 60 again after a few minutes. |
 | Smooth Motion | On / Off | Off. On a Mac with a 120 Hz screen: up to 120 fps; on a SteamOS or Linux PC, 120 fps at 120 Hz and 90 at 90 Hz (it drops to an even 60 whenever pictures can't be shown on time; not on the Steam Deck). The game still runs at 60 steps a second, as on the console, and draws one more picture between each two; the controls answer a few milliseconds later. Heavy scenes ease off, down to an even 60 for a while. Takes effect the next time the game starts. Shown only where it works. |
@@ -542,7 +542,7 @@ switcher).
 | Brightness | -5 to +5 | 0, the picture as it is. Each step makes the shadows and mid-tones a little lighter or darker, like a TV's brightness; black and white stay put, and the menus never change. |
 | Xbox 360 Display Gamma | On / Off | On: the gamma ramp the game sets for a real Xbox 360's TV output, with slightly deeper shadows and slightly brighter mid-tones. Off: the flatter picture of v0.1.3 and earlier. |
 | Cooler Colors | On / Off | Off, the game's own colours. On: a cooler picture with less of the game's yellow (blue raised, red and green lowered a little), menus and movies included. |
-| HDR Output | On / Off | Off. On an HDR display, the game's highlights (the sun, headlights, lit signs) go brighter than white; the rest of the picture stays as in standard range, and the settings menu stays at standard brightness. Shown on a Mac, SteamOS, Linux and Windows; it takes effect where the display (or the system, in HDR mode) offers HDR. A mostly white frame, or a large bright area such as tyre smoke, is held near white, so it doesn't flash or glow. Not on iPhone and iPad. |
+| HDR Output | On / Off | Off. On an HDR display, the game's highlights (the sun, headlights, lit signs) go brighter than white; the rest of the picture stays as in standard range, and the settings menu stays at standard brightness. Shown on a Mac, SteamOS, Linux and Windows; it takes effect where the display (or the system, in HDR mode) offers HDR. A mostly white frame, or a large bright area such as tyre smoke, is held near white, so it doesn't flash or glow. Not on iPhone, iPad and Android. |
 | HDR Format | Auto / Extended Linear / HDR10 (PQ) | Auto: Extended Linear (macOS's EDR) on a display that reports HDR. HDR10 sends the PQ signal with its metadata. Mac only; elsewhere HDR is always HDR10. |
 | HDR Strength | 2x / 3x / 4x | 2x: how far the brightest highlights go above white. |
 | HDR Paper White | Auto / 100 / 200 / 300 / 400 | Auto: how bright ordinary white is in HDR10, in nits, matching the system (100 on a Mac, 200 on Windows and Linux, 400 on SteamOS and the Steam Deck). Raise it if HDR looks dimmer than the game without it. |
@@ -703,7 +703,9 @@ native app, so that code runs directly instead of being emulated. SpeedBreaker s
 game expects from the Xbox 360: its system software, graphics, audio and controllers.
 
 **Can it run above 60 fps?**
-No. 60 fps is the game's own cap.
+The game itself runs at 60 steps a second, as on the console. On a Mac with a 120 Hz screen, or a
+SteamOS or Linux PC at 120 or 90 Hz, Settings > Display > **Smooth Motion** draws one more picture
+between each two, for up to 120 fps. Not on the Steam Deck, Windows, iPhone, iPad or Android.
 
 **Can I bring my Xbox 360 saves?**
 Yes, since v0.2.6, and saves from another install too. Quit SpeedBreaker, put the save in the
@@ -778,20 +780,20 @@ the slider back to the middle, or press Y (Defaults) and choose Yes.
 **How do I quit in fullscreen without a keyboard?** Open the settings and choose *Quit Game* on
 the bottom row; it asks first.
 
-**The game ignores my touches on iPhone or iPad.** The game needs a controller or a keyboard.
+**The game ignores my touches on iPhone, iPad or Android.** The game needs a controller or a keyboard.
 Touch only works in SpeedBreaker's own screens; a three-finger tap opens the settings.
 
 **Where are my saves, settings and logs?**
 
-| | Linux and SteamOS | Mac | iPhone and iPad |
-|---|---|---|---|
-| Saves, settings, logs | `~/.local/share/speedbreaker/` | `~/Library/Application Support/SpeedBreaker/` | Inside the app (not shown in the Files app) |
-| Installed game | `game/` in that folder, `speedbreaker/game` on a drive, or the folder you chose | `game/` in that folder, `SpeedBreaker/game` on a drive, or the folder you chose | Inside the app |
-| Shader caches (safe to delete) | `~/.cache/speedbreaker/` | `~/Library/Caches/SpeedBreaker/` | Inside the app |
+| | Linux and SteamOS | Mac | Windows | iPhone, iPad and Android |
+|---|---|---|---|---|
+| Saves, settings, logs | `~/.local/share/speedbreaker/` | `~/Library/Application Support/SpeedBreaker/` | `%LOCALAPPDATA%\SpeedBreaker\` | Inside the app (not shown in the Files app) |
+| Installed game | `game/` in that folder, `speedbreaker/game` on a drive, or the folder you chose | `game/` in that folder, `SpeedBreaker/game` on a drive, or the folder you chose | `game\` in that folder, or the drive or folder you chose | Inside the app |
+| Shader caches (safe to delete) | `~/.cache/speedbreaker/` | `~/Library/Caches/SpeedBreaker/` | `Cache\` in that folder | Inside the app |
 
-Deleting that folder, or deleting the iPhone or iPad app, deletes your saves. A game you
+Deleting that folder, or deleting the app on iPhone, iPad or Android, deletes your saves. A game you
 installed in a folder of your own stays there until you delete that folder. In
-[portable mode](#steam-deck-and-steam-machine) (SteamOS and Linux) all of it is in the
+[portable mode](#steam-deck-and-steam-machine) (Windows, SteamOS and Linux) all of it is in the
 SpeedBreaker folder instead: `data/`, `data/game` and `cache/`.
 
 ### Reporting a bug
@@ -1058,6 +1060,8 @@ Run `build/main/runtime/SpeedBreaker` from the repository root. With the whole d
 - **iPhone and iPad:** `scripts/ios/build_deps.sh` builds the iOS libraries, and
   `scripts/ios/build.sh` builds, signs and installs the app. The steps, and signing with your own
   Apple developer account, are in [scripts/ios/README.md](scripts/ios/README.md).
+- **Android (beta):** [scripts/android/README.md](scripts/android/README.md) has the steps, from the
+  libraries to an APK signed with a key of your own.
 
 #### Tests
 
@@ -1095,6 +1099,7 @@ research.
 | [libmspack](https://github.com/kyz/libmspack) (Stuart Caie) | LZX decompression | LGPL-2.1 |
 | [Zstandard](https://github.com/facebook/zstd) (Meta Platforms, Inc. and affiliates) | Unpacking texture packs' `.zst` files (its single-file decoder) | BSD-3-Clause |
 | [tiny-AES-c](https://github.com/kokke/tiny-AES-c) | XEX decryption | Unlicense |
+| [Monocypher](https://monocypher.org/) (Loup Vaillant and contributors) | Checking an update's signature | BSD-2-Clause or CC0-1.0 |
 | [TinySHA1](https://github.com/mohaps/TinySHA1) (Saurav Mohapatra) | SHA-1, via XenonUtils | ISC-style |
 | [extract-xiso](https://github.com/XboxDev/extract-xiso) | Developer tool for unpacking disc images (not shipped) | Its own license |
 
